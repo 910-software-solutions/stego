@@ -44,6 +44,30 @@ type TenantGuests struct {
 	InvitationLife string `yaml:"invitation_life,omitempty" json:"InvitationLife,omitempty"`
 	// OpenInvitations is the most open invitations to rows of a tenant, from 1 to 1,000. Nil means DefaultOpenInvitations.
 	OpenInvitations *int `yaml:"open_invitations,omitempty" json:"OpenInvitations,omitempty"`
+	// NewTenants is GuestsNotAllowed when a new tenant allows no guests until its administrator says so. Empty means
+	// GuestsAllowed (ST-DECL-EN32).
+	NewTenants string `yaml:"new_tenants,omitempty" json:"NewTenants,omitempty"`
+}
+
+// The values of NewTenants.
+const (
+	GuestsAllowed    = "allowed"
+	GuestsNotAllowed = "not_allowed"
+)
+
+// InNewTenants gives the stated choice of a new tenant, or the default.
+func (g TenantGuests) InNewTenants() string { return cmp.Or(g.NewTenants, GuestsAllowed) }
+
+// TenantAdministrator gives what decides that a person is an administrator of a tenant: the permission that gives the admin
+// role, or with no declared members the admin relation of the provisioning.
+func TenantAdministrator(provisioning *TenantProvisioning, members *TenantMembers) string {
+	switch {
+	case members != nil:
+		return members.AdminGivenBy
+	case provisioning != nil:
+		return provisioning.Admin
+	}
+	return ""
 }
 
 // The numbers of the guests that a declaration does not state (ST-DECL-EN32).

@@ -3483,6 +3483,9 @@
       "User": {
         "type": "object",
         "properties": {
+          "created_by": {
+            "type": "string"
+          },
           "display_name": {
             "type": "string",
             "minLength": 1,
@@ -3505,6 +3508,9 @@
               "member",
               "viewer"
             ]
+          },
+          "updated_by": {
+            "type": "string"
           }
         },
         "required": [
@@ -3516,6 +3522,11 @@
       "UserCreateRequest": {
         "type": "object",
         "properties": {
+          "created_by": {
+            "description": "The server sets this member: a body may give it, as a read gives it, and the server ignores the value.",
+            "x-output-only": true,
+            "nullable": true
+          },
           "display_name": {
             "type": "string",
             "minLength": 1,
@@ -3557,6 +3568,11 @@
               "member",
               "viewer"
             ]
+          },
+          "updated_by": {
+            "description": "The server sets this member: a body may give it, as a read gives it, and the server ignores the value.",
+            "x-output-only": true,
+            "nullable": true
           },
           "version": {
             "description": "The server sets this member: a body may give it, as a read gives it, and the server ignores the value.",

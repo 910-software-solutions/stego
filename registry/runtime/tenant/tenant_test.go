@@ -589,6 +589,8 @@ func TestTenantIdentity(t *testing.T) {
 				_, _, err := AcceptToRow(ctx, db, "stego", zero, "x", newcomer("user:a", "a"), testLimits)
 				return err
 			},
+			"GuestSharingOf": func() error { _, err := GuestSharingOf(ctx, db, "stego", zero); return err },
+			"AllowGuests":    func() error { _, err := AllowGuests(ctx, db, "stego", zero, false); return err },
 			"SharesIn": func() error {
 				_, _, err := SharesIn(ctx, db, "stego", zero, ShareFilter{}, ShareRow{}, 1)
 				return err

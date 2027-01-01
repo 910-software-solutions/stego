@@ -124,7 +124,7 @@ name: postgres-adapter
 # unfollows (ST-SUP-RC01-OC61). It needs runtime v0.271.0.
 # Version 7.5.0 names the schema stego for the tables of the runtime, takes an entity whose table has the name of one of
 # them, and reads the setting of the move of an older database (ST-SUP-RP14-LC29). It needs a runtime version after
-# v0.271.0.
+# v0.272.0.
 version: 7.5.0
 stage: ga
 output_namespace: internal/storage

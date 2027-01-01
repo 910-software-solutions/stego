@@ -352,7 +352,7 @@ func read(ctx gen.Context) (plan, error) {
 		}
 		// The shares of a service with guests. Each is decided by the runtime: on the row, on the permission of the guests, or
 		// on nothing where it gives only what is the caller's own.
-		for _, o := range tenancy.ShareOperations(ctx.Tenancy.Guests) {
+		for _, o := range tenancy.ShareOperations(ctx.Tenancy.Guests, types.TenantAdministrator(provisioning, ctx.Tenancy.Members)) {
 			plan := tenantPlan{Operation: o.Name, Permission: o.Permission, Route: o.Route(ctx.BasePath), Tenant: "shares"}
 			if o.Permission != "" {
 				plan.ResourceType = provisioning.ResourceType

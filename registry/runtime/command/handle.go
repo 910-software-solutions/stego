@@ -364,7 +364,8 @@ type EntitySpec[T any] struct {
 	Removal *Removal
 	// TrashAbove declares that the rows follow a row that can be in the trash, or is nil.
 	TrashAbove *TrashAbove
-	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
+	// Caller are the fields that hold the subject ID of the caller who created the row, or who wrote it last
+	// (ST-SUP-RP10-LC70).
 	Caller []CallerField[T]
 	// Link is true for the link of an entity, which gives only the key of a row and of the row above it: a generated
 	// handler checks the path of a row through it (ST-SUP-RC20-OC24). It has no resource type, and it is the one entity
@@ -3678,6 +3679,7 @@ func (r *Repository[T]) writeRow(ctx context.Context, from2 view[T], value T) (T
 	var zero T
 	step := "update " + e.spec.Name
 	st := e.statements()
+	value = e.lastCaller(s, value)
 	args := st.values(value)
 	if err := r.checkAuditSize(args, &from2, value); err != nil {
 		return zero, Meta{}, err

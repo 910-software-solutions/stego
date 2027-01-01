@@ -41,11 +41,11 @@ func newParkedService(t *testing.T, selection modes.Selection) *parkedService {
 		t.Fatal(err)
 	}
 	// user:ops may resolve the messages of billing in the tenant t1 only (ST-SUP-RP01-LC17).
-	relate(t, endpoint, key, "outbox_destination", "billing", "operator", personOf(t, "ops"))
+	relate(t, f, endpoint, key, "outbox_destination", "billing", "operator", personOf(t, "ops"))
 	// And of shipping, which the release declares idempotent, of loose, which need not land, and of ledger, which the
 	// release does not declare.
 	for _, destination := range []string{"shipping", "loose", "ledger"} {
-		relate(t, endpoint, key, "outbox_destination", destination, "operator", personOf(t, "ops"))
+		relate(t, f, endpoint, key, "outbox_destination", destination, "operator", personOf(t, "ops"))
 	}
 	fixAccounts(t, f.admin)
 	newAccount(t, f.admin, "ops")

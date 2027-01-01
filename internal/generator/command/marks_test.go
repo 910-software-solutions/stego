@@ -59,6 +59,20 @@ func TestMarkedEntity(t *testing.T) {
 			t.Errorf("the runtime refuses the declarations: %v\n%s", err, output)
 		}
 	})
+	t.Run("ST-SUP-RP10-LC70-T18 Each statement of a mark stores who changes it in the fields of the latest write, and in no other field of a caller", func(t *testing.T) {
+		ctx := markContext()
+		node := &ctx.Entities[1]
+		node.Fields = append(node.Fields, types.Field{Name: "changed_by", Type: types.FieldTypeString, Optional: true, ValueFrom: types.ValueFromLastCallerID})
+		source := treeFile(t, ctx, []string{"Space", "Node"}, nil)
+		for _, mark := range []string{`\"trashed_at\" = now(), \"trashed_by\" = $4`, `\"trashed_at\" = NULL, \"trashed_by\" = NULL`, `\"archived_at\" = now(), \"archived_by\" = $4`, `\"archived_at\" = NULL, \"archived_by\" = NULL`} {
+			if strings.Count(source, mark+`, \"changed_by\" = $4, \"version\"`) != 1 {
+				t.Errorf("no statement with %s stores the caller in changed_by", mark)
+			}
+		}
+		if strings.Contains(source, `\"made_by\" = $4`) {
+			t.Error("a statement of a mark changes who made the row")
+		}
+	})
 	t.Run("ST-SUP-RP10-LC71-T31 A service with change events names an event for each change of a mark that the entity declares, and an entity with none keeps its three", func(t *testing.T) {
 		ctx := markContext()
 		ctx.ServiceName, ctx.PeerNamespaces = "work", map[string]string{KafkaComponent: "events", "outbox": "outbox"}

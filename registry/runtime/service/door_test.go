@@ -543,7 +543,7 @@ func TestDoorWithDatabase(t *testing.T) {
 	if _, err := f.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, 't1')`, personOf(t, "u-7")); err != nil {
 		t.Fatal(err)
 	}
-	relate(t, endpoint, key, "service", "todo-svc", "operator", personOf(t, "u-7"))
+	relate(t, f, endpoint, key, "service", "todo-svc", "operator", personOf(t, "u-7"))
 	signing := authntest.NewKey(t, "k1")
 	settings := Settings{DatabaseURL: f.runtimeURL(), Issuer: "https://issuer.example", Audience: "todo",
 		KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice, CursorKey: []byte(strings.Repeat("k", 32))}

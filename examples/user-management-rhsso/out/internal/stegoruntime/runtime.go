@@ -43,7 +43,7 @@ const (
 	// Service is the name of the service, which its audit rows and its telemetry carry.
 	Service = "user-management"
 	// DeclarationVersion is the SHA-256 of the declaration, which each audit row carries.
-	DeclarationVersion = "66fdf3a97b41c2f409dd1bba746cbbc46cedbbd31ec71454366880b77481fa37"
+	DeclarationVersion = "ded563da0ffae36409b76aff6696db7ea4f6b4df5bcdebb40aeba1c3e774c423"
 	// subjectType is the subject type of the schema that a verified identity maps to.
 	subjectType = "user"
 	// problemType and problemCode are the problem base and the problem code prefix of a refused credential.

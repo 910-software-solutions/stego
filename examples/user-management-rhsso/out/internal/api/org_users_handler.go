@@ -72,7 +72,7 @@ var orgUsersPatchCommand = mustCommand(command.NewCommand(command.CommandSpec[st
 
 // orgUsersSearchFields are the fields that a list search may name, with the kind of their values: the declared
 // fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).
-var orgUsersSearchFields = map[string]query.FieldKind{"email": query.KindText, "display_name": query.KindText, "role": query.KindText}
+var orgUsersSearchFields = map[string]query.FieldKind{"email": query.KindText, "display_name": query.KindText, "role": query.KindText, "created_by": query.KindText, "updated_by": query.KindText}
 
 // orgUsersCreateFields are the body fields that the fingerprint of a create covers (ST-SUP-RC30-OC03).
 var orgUsersCreateFields = []string{"email", "display_name", "role", "org_id", "metadata"}
@@ -115,7 +115,7 @@ func (h *OrgUsersHandler) deliverAfter(ctx context.Context, slot string, d outbo
 
 // orgUsersFromView gives the API value of a read-only User. A secret field is never read (ST-DECL-EN03).
 func orgUsersFromView(v data.UserView) User {
-	return User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: orgUsersJSON(v.Metadata)}
+	return User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: orgUsersJSON(v.Metadata), CreatedBy: v.CreatedBy, UpdatedBy: v.UpdatedBy}
 }
 
 // orgUsersJSON gives the API value of an optional jsonb column: nil when the column is NULL.
@@ -137,12 +137,12 @@ func orgUsersJSONBytes(v *json.RawMessage) []byte {
 
 // orgUsersToData gives the command runtime's row value of an API value of User.
 func orgUsersToData(v User) data.User {
-	return data.User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: orgUsersJSONBytes(v.Metadata)}
+	return data.User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: orgUsersJSONBytes(v.Metadata), CreatedBy: v.CreatedBy, UpdatedBy: v.UpdatedBy}
 }
 
 // orgUsersFromData gives the API value of a command runtime's row value of User.
 func orgUsersFromData(v data.User) User {
-	return User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: orgUsersJSON(v.Metadata)}
+	return User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: orgUsersJSON(v.Metadata), CreatedBy: v.CreatedBy, UpdatedBy: v.UpdatedBy}
 }
 
 // orgUsersPresented gives the response value of one User: its secret fields are cleared, so no response and no stored
@@ -166,7 +166,7 @@ func decodeOrgUsers(bodyBytes []byte) (User, error) {
 	unknown := ""
 	for member := range rawMap {
 		switch member {
-		case "kind", "id", "version", "href", "email", "display_name", "role", "org_id", "metadata":
+		case "kind", "id", "version", "href", "email", "display_name", "role", "org_id", "metadata", "created_by", "updated_by":
 		default:
 			if unknown == "" || member < unknown {
 				unknown = member
@@ -182,7 +182,7 @@ func decodeOrgUsers(bodyBytes []byte) (User, error) {
 			return User{}, &invalidRequest{problem: BadRequest("kind must be User")}
 		}
 	}
-	for _, member := range []string{"id", "href", "version"} {
+	for _, member := range []string{"id", "href", "version", "created_by", "updated_by"} {
 		delete(rawMap, member)
 	}
 	if stripped, err := json.Marshal(rawMap); err == nil {
@@ -193,6 +193,8 @@ func decodeOrgUsers(bodyBytes []byte) (User, error) {
 		return User{}, &invalidRequest{problem: BadRequest("the body does not decode into User")}
 	}
 	user.ID = ""
+	user.CreatedBy = nil
+	user.UpdatedBy = nil
 	user.OrgID = canonicalID(user.OrgID)
 	return user, nil
 }
@@ -340,11 +342,21 @@ func (h *OrgUsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return idempotency.Response{}, err
 		}
 		user.ID = id.String()
+		user.CreatedBy = ptrOf(b.Principal.Subject().ID)
+		user.UpdatedBy = ptrOf(b.Principal.Subject().ID)
 		user.OrgID = scope
 		if h.beforeCreateGate != nil {
 			metadataVal := ""
 			if user.Metadata != nil {
 				metadataVal = string(*user.Metadata)
+			}
+			created_byVal := ""
+			if user.CreatedBy != nil {
+				created_byVal = *user.CreatedBy
+			}
+			updated_byVal := ""
+			if user.UpdatedBy != nil {
+				updated_byVal = *user.UpdatedBy
 			}
 			slotReq := &slots.BeforeCreateRequest{
 				Input: &slots.CreateRequest{
@@ -355,6 +367,8 @@ func (h *OrgUsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 						"role":         user.Role,
 						"org_id":       user.OrgID,
 						"metadata":     metadataVal,
+						"created_by":   created_byVal,
+						"updated_by":   updated_byVal,
 					},
 				},
 				Caller: callerIdentity(r.Context()),
@@ -580,6 +594,8 @@ func (h *OrgUsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return idempotency.Response{}, err
 		}
 		user.ID = id
+		user.CreatedBy = stored.CreatedBy
+		user.UpdatedBy = ptrOf(b.Principal.Subject().ID)
 		user.OrgID = stored.OrgID
 		var parents []command.Ref
 		if user.OrgID != stored.OrgID {
@@ -764,12 +780,12 @@ func (h *OrgUsersHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, query.MaxLimit)
 	}
-	order, err := listOrder(parameters.Get("orderBy"), map[string]bool{"email": true, "display_name": true, "role": true, "org_id": true, "metadata": true})
+	order, err := listOrder(parameters.Get("orderBy"), map[string]bool{"email": true, "display_name": true, "role": true, "org_id": true, "metadata": true, "created_by": true, "updated_by": true})
 	if err != nil {
 		handleError(w, r, BadRequest(err.Error()))
 		return
 	}
-	fields, err := listFields(parameters.Get("fields"), map[string]bool{"email": true, "display_name": true, "role": true, "org_id": true, "metadata": true})
+	fields, err := listFields(parameters.Get("fields"), map[string]bool{"email": true, "display_name": true, "role": true, "org_id": true, "metadata": true, "created_by": true, "updated_by": true})
 	if err != nil {
 		handleError(w, r, BadRequest(err.Error()))
 		return
@@ -983,6 +999,7 @@ func (h *OrgUsersHandler) Patch(w http.ResponseWriter, r *http.Request) {
 			user.Metadata = nil
 		}
 		user.OrgID = stored.OrgID
+		user.UpdatedBy = ptrOf(b.Principal.Subject().ID)
 		var parents []command.Ref
 		if user.OrgID != stored.OrgID {
 			refs, err := data.OrganizationRepository(ch)

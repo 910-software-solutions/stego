@@ -76,6 +76,8 @@ var SchemaManifest = manifest.Manifest{Schemas: []manifest.Schema{{Name: "stego_
 				{Name: "role", Type: "text", NotNull: true},
 				{Name: "org_id", Type: "uuid", NotNull: true},
 				{Name: "metadata", Type: "jsonb", NotNull: false},
+				{Name: "created_by", Type: "text", NotNull: false},
+				{Name: "updated_by", Type: "text", NotNull: false},
 				{Name: "created_time", Type: "timestamp with time zone", NotNull: true, Default: "now()"},
 				{Name: "updated_time", Type: "timestamp with time zone", NotNull: true, Default: "now()"},
 				{Name: "version", Type: "bigint", NotNull: true, Default: "1"},
@@ -95,6 +97,8 @@ var SchemaManifest = manifest.Manifest{Schemas: []manifest.Schema{{Name: "stego_
 				{Name: "users_display_name_search", Columns: []string{"tenant_id", "display_name"}, Collations: []string{"C", "C"}, Lookup: true},
 				{Name: "users_role_search", Columns: []string{"tenant_id", "role"}, Collations: []string{"C", "C"}, Lookup: true},
 				{Name: "users_org_id_search", Columns: []string{"tenant_id", "org_id"}, Collations: []string{"C", ""}, Lookup: true},
+				{Name: "users_created_by_search", Columns: []string{"tenant_id", "created_by"}, Collations: []string{"C", "C"}, Lookup: true},
+				{Name: "users_updated_by_search", Columns: []string{"tenant_id", "updated_by"}, Collations: []string{"C", "C"}, Lookup: true},
 			},
 			RowSecurity: true,
 			Policies:    []manifest.Policy{{Name: "stego_tenant", Command: "*", Using: "(tenant_id = current_setting('app.tenant'::text, true))", WithCheck: "(tenant_id = current_setting('app.tenant'::text, true))"}},
@@ -114,4 +118,4 @@ var BackfillCopies = []lease.Copy{}
 // SchemaRelease is the name of the last migration of this release, under which each process of the release reports
 // itself in the database, so that the contract step of a schema change that this release does not know refuses
 // while it runs (ST-SUP-RP09-LC14).
-const SchemaRelease = "step_0001_organization-description-relax_expand"
+const SchemaRelease = "step_0003_add-user-updated-by_expand_index_01"

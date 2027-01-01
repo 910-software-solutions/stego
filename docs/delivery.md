@@ -415,6 +415,14 @@ While a process waits:
   the tries and the time to the next try. The line `service.start.wait_ended` tells the end of the wait.
 - `SIGTERM` ends the process at once with the exit code 0.
 
+A process of `grpc-processes` and a process of the `controller` component wait in the same way. The code of the
+application opens their database there, so they wait when `Open` or the callback gives the error of a connection, a host
+name, a time limit or a server that starts, as it is or wrapped with `%w`, and they stop for each error that they do not
+know. A controller process waits only until a controller was ready for the first time: after that, an error of the
+callback ends it, and Kubernetes starts it again. A process that stops writes one line, `rpc.process.failed` or
+`controller.process.failed`, with the stage, such as `process.open`, and the fault, the object, the remedy and the cause
+when the error names them.
+
 | The start waits for | Fault | Object |
 |---|---|---|
 | The database, the worker database or the relay database: a connection that is refused, reset or closed, or that gets no answer in 10 s; a server that starts, stops or restarts (57P03, 57P01, 57P02); a server with no free connection (53300) | `database.connection` | `database`, `worker_database`, `relay_database` |

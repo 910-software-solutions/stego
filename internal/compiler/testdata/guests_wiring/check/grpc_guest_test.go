@@ -110,6 +110,39 @@ func TestGRPCGuests(t *testing.T) {
 		cancel()
 		wantCode(t, err, codes.NotFound, "the command of the whole tenant")
 
+		// The choice of the tenant closes it for the guest as the end does, and opens it again with the same share.
+		closed := func(what string) {
+			t.Helper()
+			for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+				_, err := read(owner.tenant.ID(), shared)
+				if status.Code(err) == codes.PermissionDenied && status.Convert(err).Message() == "tenant.not_provisioned" {
+					return
+				}
+				if err == nil {
+					t.Errorf("after %s the guest reads the order", what)
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("after %s the read gives %v", what, err)
+				}
+			}
+		}
+		_, err = s.admin.Exec("UPDATE stego.stego_guest_choices SET allowed = false")
+		must(t, err)
+		if ids, _ := watch(); len(ids) != 0 {
+			t.Errorf("right after the change the stream sent %v", ids)
+		}
+		closed("the change of the choice")
+		_, err = s.admin.Exec("UPDATE stego.stego_guest_choices SET allowed = true")
+		must(t, err)
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			if ids, err := watch(); err == nil && len(ids) == 1 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the guest does not come back")
+			}
+		}
+
 		// The end, as the route of it writes it, closes the tenant for the guest: no call reaches a handler, and the key of
 		// before gives no answer.
 		_, err = s.admin.Exec("DELETE FROM stego.stego_shares")

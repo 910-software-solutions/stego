@@ -268,6 +268,12 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 		// The entities whose rows a person can share with a guest, and who may give each share (ST-DECL-EN32).
 		Guests: &service.Guests{
 			Permission: {{printf "%q" .Guests.Permission}},
+			// Who says whether a tenant allows guests (ST-SUP-RC27-OC43).
+			Administrator: {{printf "%q" .Guests.Administrator}},
+{{- if .Guests.NotInNewTenants}}
+			// A new tenant allows none until its administrator says so.
+			NotInNewTenants: true,
+{{- end}}
 			Entities: map[string]command.SharedEntity{
 {{- range .Guests.Entities}}
 				{{printf "%q" .ID}}: {ResourceType: {{printf "%q" .ResourceType}}, Relations: []string{ {{- range $i, $r := .Relations}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },

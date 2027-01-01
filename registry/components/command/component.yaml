@@ -90,7 +90,9 @@ name: command
 # Version 1.42.0 gives the repositories Trash, Restore, Archive, Unarchive and With for an entity with a trash or an
 # archive (ST-SUP-RP10-LC71), and takes the rows that follow a row with its delete (ST-SUP-RP10-LC79). It needs runtime
 # v0.271.0.
-version: 1.42.0
+# Version 1.43.0 gives a field with value_from last_caller_id the caller of each write, also of a change to the trash or
+# the archive (ST-SUP-RP10-LC70). It needs runtime v0.272.0.
+version: 1.43.0
 stage: ga
 output_namespace: commands
 

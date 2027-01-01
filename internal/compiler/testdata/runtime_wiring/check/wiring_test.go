@@ -108,6 +108,13 @@ type service struct {
 	restart func(t *testing.T)
 	// restartWith stops the service process and starts it again with the arguments given, such as --mode api.
 	restartWith func(t *testing.T, args ...string)
+	// beside starts the release binary beside the running service, on the same database, and gives its address and
+	// what stops it.
+	beside func(t *testing.T, binary string) (base string, stop func())
+	// email is the address that the provider says it verified, in each token that as mints, and empty for none.
+	email string
+	// client is the client ID of a program that signs in as itself, in each token that as mints, and empty for a person.
+	client string
 	// ring is the key ring file of the secret fields that each start gives the service, and ringDir the folder of
 	// the key ring files of the test, which lives as long as the whole check (ST-SUP-RP14-LC12). firstKey is the
 	// throwaway key of the first ring.
@@ -305,6 +312,9 @@ func run(binary string, env []string, args ...string) runResult {
 // runBinary is the release that the next start of a process runs; the check of a rename changes it.
 var runBinary = os.Getenv("STEGO_WIRING_BINARY")
 
+// beforeNext runs on the service before the migration job of the next release; the check of a move of fields sets it.
+var beforeNext func(t *testing.T, s *service)
+
 // start prepares the database and runs the binary: the migration job with TLS that does not verify the server, on
 // a database that holds a foreign table, and twice on its own database; the service with TLS that does not verify
 // the server, and then the service with verified TLS, until it answers. It then runs the migration job of the next
@@ -436,18 +446,18 @@ func start(t *testing.T) *service {
 	s.allModes = run(next, noDatabase, "--mode", "all")
 	s.declaredDefault = run(next, noDatabase)
 
-	// start starts the service process with args, in all modes when args is empty, and waits until it answers
-	// /readyz; stop stops it and waits.
-	var stop func()
-	start := func(t *testing.T, args ...string) {
+	// launch starts a process of the release binary on port with args, in all modes when args is empty, waits until it
+	// answers /readyz, and gives what stops it and waits.
+	launch := func(t *testing.T, binary, port string, args ...string) func() {
 		t.Helper()
-		process := exec.Command(runBinary, args...)
-		process.Env = append(append(os.Environ(), serviceEnv("verify-full")...), noTestMode)
+		base := "http://127.0.0.1:" + port
+		process := exec.Command(binary, args...)
+		process.Env = append(append(os.Environ(), serviceEnv("verify-full")...), noTestMode, "PORT="+port)
 		process.Stdout, process.Stderr = s.log, s.log
 		must(t, process.Start())
 		exited := make(chan struct{})
 		go func() { _ = process.Wait(); close(exited) }()
-		stop = func() {
+		stop := func() {
 			_ = process.Process.Signal(os.Interrupt)
 			select {
 			case <-exited:
@@ -457,12 +467,12 @@ func start(t *testing.T) *service {
 			}
 		}
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			response, err := http.Get(s.base + "/readyz")
+			response, err := http.Get(base + "/readyz")
 			status := 0
 			if err == nil {
 				response.Body.Close()
 				if status = response.StatusCode; status == http.StatusOK {
-					break
+					return stop
 				}
 			}
 			select {
@@ -475,8 +485,16 @@ func start(t *testing.T) *service {
 			}
 		}
 	}
+	// start starts the service process, and stop stops it.
+	var stop func()
+	start := func(t *testing.T, args ...string) {
+		t.Helper()
+		stop = launch(t, runBinary, port, args...)
+	}
 	t.Cleanup(func() {
-		stop()
+		if stop != nil {
+			stop()
+		}
 		if t.Failed() {
 			t.Logf("service log:\n%s", s.log)
 		}
@@ -492,6 +510,15 @@ func start(t *testing.T) *service {
 		t.Helper()
 		stop()
 		start(t, args...)
+	}
+	s.beside = func(t *testing.T, binary string) (string, func()) {
+		t.Helper()
+		other := freePort(t)
+		stopOther := launch(t, binary, other)
+		return "http://127.0.0.1:" + other, stopOther
+	}
+	if beforeNext != nil {
+		beforeNext(t, s)
 	}
 	schema, err := v1.NewSchemaServiceClient(s.spice).ReadSchema(s.ctx, &v1.ReadSchemaRequest{})
 	must(t, err)
@@ -524,6 +551,12 @@ func (s *service) as(subject, tenantID string, aud ...string) caller {
 		claims["aud"] = aud[0]
 	}
 	claims["exp"] = time.Now().Add(time.Hour).Unix()
+	if s.email != "" {
+		claims["email"], claims["email_verified"] = s.email, true
+	}
+	if s.client != "" {
+		claims["azp"], claims["client_id"] = s.client, s.client
+	}
 	token := authntest.Mint(t, authntest.Header("k1"), claims, s.key)
 	keys, err := authn.ParseKeys(authntest.Document(s.key.JWK()))
 	must(t, err)

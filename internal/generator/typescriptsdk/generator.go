@@ -197,7 +197,7 @@ var operationCodes = map[string][]string{
 	"joinTenant":             {"join.not_open", "member.limit", "tenant.company_sign_in"},
 	"setCompanySignIn":       {"company_sign_in.not_yours"},
 	"connectTenantDirectory": {"directory.exists", "directory.sign_in", "directory.not_found", "directory.limit", "directory.admin_role", "member.last_admin"},
-	"shareRow":               {"invitation.limit"},
+	"shareRow":               {"invitation.limit", "share.guests_not_allowed"},
 	"acceptShare":            {"invitation.not_valid", "share.exists", "share.limit", "share.list_too_large"},
 }
 

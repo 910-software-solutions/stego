@@ -138,7 +138,7 @@ func startCaptured(t *testing.T, start func()) (string, string) {
 }
 
 // relate writes a relationship of the tenant t1 to SpiceDB: the subject holds relation on the resource key.
-func relate(t *testing.T, endpoint, key, resourceType, resourceKey, relation, subject string) {
+func relate(t *testing.T, f *fixture, endpoint, key, resourceType, resourceKey, relation, subject string) {
 	t.Helper()
 	conn, err := DialSpiceDB(SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true})
 	if err != nil {
@@ -150,14 +150,33 @@ func relate(t *testing.T, endpoint, key, resourceType, resourceKey, relation, su
 		t.Fatal(err)
 	}
 	subjectType, subjectID, _ := strings.Cut(subject, ":")
-	write := func(client v1.PermissionsServiceClient, operation v1.RelationshipUpdate_Operation) error {
-		_, err := client.WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{
+	write := func(client v1.PermissionsServiceClient, operation v1.RelationshipUpdate_Operation) (*v1.WriteRelationshipsResponse, error) {
+		return client.WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{
 			Updates: []*v1.RelationshipUpdate{{Operation: operation, Relationship: &v1.Relationship{
 				Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: id}, Relation: relation,
 				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: subjectType, ObjectId: subjectID}}}}}})
-		return err
 	}
-	if err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_TOUCH); err != nil {
+	// The floor is raised to the relation under its lock, as the relay of the service does, so each check sees it.
+	tx, err := f.admin.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec("SELECT token FROM stego.authz_floor WHERE only_row FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	written, err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_TOUCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("UPDATE stego.authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text()); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	// The tests of the package share one SpiceDB, so the tuple goes with its test.
@@ -168,7 +187,7 @@ func relate(t *testing.T, endpoint, key, resourceType, resourceKey, relation, su
 			return
 		}
 		defer conn.Close()
-		if err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_DELETE); err != nil {
+		if _, err := write(v1.NewPermissionsServiceClient(conn), v1.RelationshipUpdate_OPERATION_DELETE); err != nil {
 			t.Error(err)
 		}
 	})
@@ -182,8 +201,8 @@ func TestNew(t *testing.T) {
 		if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
 			t.Fatal(err)
 		}
-		relate(t, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
-		relate(t, endpoint, key, "order", "o1", "owner", "user:u-7")
+		relate(t, f, endpoint, key, "service", "todo-svc", "operator", "user:u-7")
+		relate(t, f, endpoint, key, "order", "o1", "owner", "user:u-7")
 		// The tenant t1 is in the tenant list, as its tenant key needs (ST-SUP-Q124 (a)).
 		if _, err := f.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO public.orders (tenant_id, id, status) VALUES ('t1', 'o1', 'open')`); err != nil {
 			t.Fatal(err)

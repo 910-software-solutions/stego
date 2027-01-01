@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
@@ -154,6 +155,20 @@ func TestTrashGuests(t *testing.T) {
 	firstModes = []string{"--mode", "api", "--mode", "worker"}
 	defer func() { firstModes = nil }()
 	w := startShelf(t)
+
+	t.Run("ST-SUP-RP04-LC24-T05 In a service whose new tenants allow no guests and that has no members, a tenant starts with none, and who holds the admin relation allows them", func(t *testing.T) {
+		body := fmt.Sprintf(`{"entity":"Document","id":%q,"as":"partner"}`, w.document("before"))
+		if a := w.in(w.a, "ann", http.MethodPost, "/stego/share-invitations", body); a.status != http.StatusConflict || !strings.Contains(a.text, "share.guests_not_allowed") {
+			t.Errorf("an invitation in a new tenant answered %d %s", a.status, a.text)
+		}
+		if a := w.ok("ann", http.MethodGet, "/stego/guest-sharing", ""); a.text != `{"allowed":false,"guests":0,"shares":0,"open_invitations":0}` {
+			t.Errorf("the choice of a new tenant is %s", a.text)
+		}
+		if a := w.ok("ann", http.MethodPost, "/stego/guest-sharing", `{"allowed":true}`); !strings.Contains(a.text, `"allowed":true`) {
+			t.Errorf("the change answered %s", a.text)
+		}
+		w.ok("ann", http.MethodPost, "/stego/share-invitations", body)
+	})
 
 	t.Run("ST-SUP-RP04-LC23-T19 The end of the time in the trash ends the shares, the invitations and the stored answers of the guests of the document, of the document below it and of the note that follows, and a document with time left keeps its share", func(t *testing.T) {
 		stays, kept, top, alone := w.document("stays"), w.document("kept"), w.document("top"), w.document("alone")

@@ -131,6 +131,34 @@ func TestFeedGeneration(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC70-T25 An activity names no field that STEGO fills or filled: none with value_from, and none with the name or the permanent ID created_by or updated_by that keeps its old values", func(t *testing.T) {
+		c := crudContext()
+		mark := &c.Entities[slices.IndexFunc(c.Entities, func(e types.Entity) bool { return e.Name == "Mark" })]
+		kept := func(name, label string) types.Field {
+			return types.Field{Name: name, Label: label, Type: types.FieldTypeString, Default: "", Writable: types.WritableNever}
+		}
+		mark.Fields = append(mark.Fields, kept("created_by", ""), kept("updated_by", "editor"), kept("old_author", "created_by"),
+			types.Field{Name: "created_by_id", Type: types.FieldTypeString, Optional: true, ValueFrom: types.ValueFromCallerID},
+			types.Field{Name: "updated_by_id", Type: types.FieldTypeString, Optional: true, ValueFrom: types.ValueFromLastCallerID},
+			types.Field{Name: "made_by", Type: types.FieldTypeString})
+		var fields []string
+		for _, content := range crudFiles(t, c) {
+			_, feed, ok := strings.Cut(string(content), "query.NewFeed(data.EntityMarkView(), ")
+			if !ok {
+				continue
+			}
+			_, feed, _ = strings.Cut(feed, "[]query.FeedField{")
+			line, _, _ := strings.Cut(feed, "\n")
+			for _, part := range strings.Split(line, `Column: "`)[1:] {
+				column, _, _ := strings.Cut(part, `"`)
+				fields = append(fields, column)
+			}
+		}
+		if want := []string{"card_id", "label", "note", "made_by"}; !slices.Equal(fields, want) {
+			t.Errorf("the activity of a mark can name the fields %v, want %v", fields, want)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC70-T14 A service that declares neither operation gets no route, no feed and no record of a view", func(t *testing.T) {
 		c := crudContext()
 		for i := range c.Collections {

@@ -20,7 +20,7 @@ var allUsersListQuery = mustQuery(query.NewListQuery("list", data.EntityUserView
 
 // allUsersSearchFields are the fields that a list search may name, with the kind of their values: the declared
 // fields that are not pii, secret or implicit, of a text, number or bool type (ST-SUP-RP11-LC20).
-var allUsersSearchFields = map[string]query.FieldKind{"email": query.KindText, "display_name": query.KindText, "role": query.KindText}
+var allUsersSearchFields = map[string]query.FieldKind{"email": query.KindText, "display_name": query.KindText, "role": query.KindText, "created_by": query.KindText, "updated_by": query.KindText}
 
 // AllUsersHandler serves the collection all-users on the command and the query runtime (ST-SUP-RC20-OC37): each
 // operation calls the Run of its generated command or query, and the handler holds no store.
@@ -36,7 +36,7 @@ func NewAllUsersHandler(rt *Runtime) *AllUsersHandler {
 
 // allUsersFromView gives the API value of a read-only User. A secret field is never read (ST-DECL-EN03).
 func allUsersFromView(v data.UserView) User {
-	return User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: allUsersJSON(v.Metadata)}
+	return User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: allUsersJSON(v.Metadata), CreatedBy: v.CreatedBy, UpdatedBy: v.UpdatedBy}
 }
 
 // allUsersJSON gives the API value of an optional jsonb column: nil when the column is NULL.
@@ -58,12 +58,12 @@ func allUsersJSONBytes(v *json.RawMessage) []byte {
 
 // allUsersToData gives the command runtime's row value of an API value of User.
 func allUsersToData(v User) data.User {
-	return data.User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: allUsersJSONBytes(v.Metadata)}
+	return data.User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: allUsersJSONBytes(v.Metadata), CreatedBy: v.CreatedBy, UpdatedBy: v.UpdatedBy}
 }
 
 // allUsersFromData gives the API value of a command runtime's row value of User.
 func allUsersFromData(v data.User) User {
-	return User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: allUsersJSON(v.Metadata)}
+	return User{ID: v.ID, Email: v.Email, DisplayName: v.DisplayName, Role: v.Role, OrgID: v.OrgID, Metadata: allUsersJSON(v.Metadata), CreatedBy: v.CreatedBy, UpdatedBy: v.UpdatedBy}
 }
 
 // allUsersPresented gives the response value of one User: its secret fields are cleared, so no response and no stored
@@ -101,12 +101,12 @@ func (h *AllUsersHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = min(n, query.MaxLimit)
 	}
-	order, err := listOrder(parameters.Get("orderBy"), map[string]bool{"email": true, "display_name": true, "role": true, "org_id": true, "metadata": true})
+	order, err := listOrder(parameters.Get("orderBy"), map[string]bool{"email": true, "display_name": true, "role": true, "org_id": true, "metadata": true, "created_by": true, "updated_by": true})
 	if err != nil {
 		handleError(w, r, BadRequest(err.Error()))
 		return
 	}
-	fields, err := listFields(parameters.Get("fields"), map[string]bool{"email": true, "display_name": true, "role": true, "org_id": true, "metadata": true})
+	fields, err := listFields(parameters.Get("fields"), map[string]bool{"email": true, "display_name": true, "role": true, "org_id": true, "metadata": true, "created_by": true, "updated_by": true})
 	if err != nil {
 		handleError(w, r, BadRequest(err.Error()))
 		return

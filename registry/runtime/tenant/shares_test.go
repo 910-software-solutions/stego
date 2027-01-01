@@ -26,7 +26,7 @@ func newSharesPG(t *testing.T) *pgEnv {
 
 func (e *pgEnv) addShares(t *testing.T) {
 	t.Helper()
-	text, err := SharesMigration("stego", e.runtime)
+	text, err := SharesMigration("stego", e.runtime, true)
 	if err != nil {
 		t.Fatal(err)
 	}

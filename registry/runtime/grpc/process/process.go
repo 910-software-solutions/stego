@@ -2,16 +2,18 @@ package process
 
 import (
 	"context"
-	"encoding/json"
-	"io"
+	"errors"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"google.golang.org/grpc"
 
 	"github.com/910-software-solutions/stego/registry/runtime/grpc/transport"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/failure"
 	"github.com/910-software-solutions/stego/registry/runtime/tracing"
 )
 
@@ -22,8 +24,10 @@ type Application interface {
 	Close() error
 }
 
-// Open uses a bounded initialization context. It must close partial resources
-// on error. A successful application transfers resource ownership to Main.
+// Open makes the application. Its context has a deadline of ten seconds and ends when Open returns, so the application
+// must not keep it. Open must close partial resources on error, because after an outage that ends by itself it runs again. To let the
+// process wait, it returns the error of the database or the network as it is, or wraps it with %w. A successful
+// application transfers resource ownership to Main.
 type Open func(context.Context) (Application, error)
 
 // Options is what varies with the service: the generated process package of grpc-processes gives it.
@@ -38,8 +42,36 @@ type Options struct {
 	IdentityInfo func(context.Context) (string, time.Time)
 }
 
+// The stages of the process that the line rpc.process.failed names.
+const (
+	stageArguments     = "process.arguments"
+	stageProbe         = "process.probe"
+	stageMonitor       = "process.monitor"
+	stageTelemetry     = "process.telemetry"
+	stageAuthenticator = "process.authenticator"
+	stageOpen          = "process.open"
+	stageRegister      = "process.register"
+	stageServe         = "process.serve"
+	stageClose         = "process.close"
+	stageStop          = "process.stop"
+	// stageAbort is a panic or a goroutine exit of a callback. The record says nothing of its value.
+	stageAbort = "process.abort"
+)
+
+// errUsage is a wrong argument or monitor address: the exit code 2.
+var errUsage = errors.New("process: the arguments or the monitor address are wrong")
+
+var (
+	errAborted       = errors.New("process: a callback ended with a panic or ended its goroutine")
+	errNoVerifier    = errors.New("process: the options give no verifier")
+	errNoApplication = errors.New("process: Open gave no application and no error")
+	errStuck         = errors.New("process: a callback did not return in its time")
+)
+
 // Main supplies the process boundary. Call it only from a generated main.
-// Startup has ten seconds. Shutdown has twenty seconds, including domain cleanup
+// Open has ten seconds and runs again after an outage that ends by itself, such
+// as a database that restarts: the process is then alive and not ready (health.Await).
+// Each other error ends the process. Shutdown has twenty seconds, including domain cleanup
 // and telemetry flush. A callback that does not stop cannot keep the process alive.
 func Main(open Open, options Options) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -47,85 +79,102 @@ func Main(open Open, options Options) {
 	if address == "" {
 		address = "127.0.0.1:9082"
 	}
-	code := processCommand(ctx, os.Args[1:], address, open, options)
+	err := processCommand(ctx, os.Args[1:], address, open, options)
 	stop()
-	if code != 0 {
-		written := make(chan struct{})
-		// The one form of each line of the runtime (walkthrough 25, L-1).
-		service := options.Service
-		if service == "" {
-			service = "unknown_service"
-		}
-		// The name as a JSON string (security review of PR #496, I4).
-		name, _ := json.Marshal(service)
-		line := "{\"timestamp\":\"" + time.Now().UTC().Format(time.RFC3339Nano) + "\",\"severity\":\"ERROR\",\"service.name\":" + string(name) + ",\"event.name\":\"rpc.process.failed\",\"message\":\"RPC process failed\"}\n"
-		go func() { _, _ = io.WriteString(os.Stderr, line); close(written) }()
-		select {
-		case <-written:
-		case <-time.After(100 * time.Millisecond):
-		}
+	if err != nil {
+		failure.Report(os.Stderr, failure.Record{Service: options.Service, Event: "rpc.process.failed", Message: "RPC process failed"}, err)
 	}
-	os.Exit(code)
+	os.Exit(exitCode(err))
 }
 
-func superviseWork(parent context.Context, startup, shutdown time.Duration, work func(context.Context, chan struct{}, chan struct{}) int) int {
+func exitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errUsage):
+		return 2
+	}
+	return 1
+}
+
+// startLimit bounds each callback of the start. Open can take it again for each try, and no time counts while the
+// process waits between two tries.
+type startLimit struct {
+	timer *time.Timer
+	each  time.Duration
+	stage atomic.Pointer[string] // the callback that runs, for the record when it does not return
+}
+
+func (l *startLimit) begin(stage string, d time.Duration) {
+	l.stage.Store(&stage)
+	l.timer.Reset(d)
+}
+func (l *startLimit) end() { l.timer.Stop() }
+
+// superviseWork runs work, which calls the callbacks of the domain, on a goroutine of its own, so a callback that
+// panics, ends its goroutine or never returns does not keep the process.
+func superviseWork(parent context.Context, startup, shutdown time.Duration, work func(context.Context, *startLimit, chan struct{}, chan struct{}) error) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	ready, stopping := make(chan struct{}), make(chan struct{})
-	done := make(chan int, 1)
+	done := make(chan error, 1)
+	limit := &startLimit{timer: time.NewTimer(startup), each: startup}
+	limit.begin(stageMonitor, startup)
+	defer limit.end()
 	go func() {
 		returned := false
-		code := 1
+		var err error
 		defer func() {
 			if !returned {
 				recover()
-				code = 1
+				err = failure.At(stageAbort, errAborted)
 			}
-			done <- code
+			done <- err
 		}()
-		code = work(ctx, ready, stopping)
+		err = work(ctx, limit, ready, stopping)
 		returned = true
 	}()
-	timer := time.NewTimer(startup)
-	defer timer.Stop()
-	failed := false
+	var failed error
 	select {
-	case code := <-done:
-		return code
+	case err := <-done:
+		return err
 	case <-ready:
-		timer.Stop()
+		limit.end()
 		select {
-		case code := <-done:
-			return code
+		case err := <-done:
+			return err
 		case <-stopping:
 		case <-parent.Done():
 		}
 	case <-stopping:
 	case <-parent.Done():
-	case <-timer.C:
-		failed = true
+	case <-limit.timer.C:
+		failed = failure.At(*limit.stage.Load(), errStuck)
 	}
 	cancel()
 	stop := time.NewTimer(shutdown)
 	defer stop.Stop()
 	select {
-	case code := <-done:
-		if failed {
-			return 1
+	case err := <-done:
+		if failed != nil {
+			return failed
 		}
-		return code
+		return err
 	case <-stop.C:
-		return 1
+		if failed != nil {
+			return failed
+		}
+		return failure.At(stageStop, errStuck)
 	}
 }
 
-func run(ctx context.Context, open Open, options Options, startup time.Duration, ready, stopping chan struct{}) (code int) {
-	code = 1
+func run(ctx context.Context, open Open, options Options, limit *startLimit, ready, stopping chan struct{}) (result error) {
+	result = failure.At(stageAbort, errAborted)
 	var cleanup []func()
 	var telemetry *tracing.Runtime
 	defer func() {
 		if telemetry != nil {
-			if code != 0 {
+			if result != nil {
 				telemetry.LogServiceEvent(ctx, tracing.ServiceFailed)
 			}
 			telemetry.Close()
@@ -141,8 +190,8 @@ func run(ctx context.Context, open Open, options Options, startup time.Duration,
 			defer func() {
 				completed := false
 				defer func() {
-					if !completed {
-						code = 1
+					if !completed && result == nil {
+						result = failure.At(stageAbort, errAborted)
 					}
 				}()
 				release()
@@ -150,49 +199,65 @@ func run(ctx context.Context, open Open, options Options, startup time.Duration,
 			}()
 		}
 	}()
-	var err error
-	telemetry, err = tracing.NewTracingRuntime(options.Service)
+	limit.begin(stageTelemetry, limit.each)
+	telemetry, err := tracing.NewTracingRuntime(options.Service)
 	if err != nil {
-		return 1
+		return failure.At(stageTelemetry, err)
 	}
 	ctx = telemetry.Context(ctx)
 	if options.Authenticate == nil {
-		return 1
+		return failure.At(stageAuthenticator, errNoVerifier)
 	}
+	limit.begin(stageAuthenticator, limit.each)
 	authenticate, err := options.Authenticate()
-	if err != nil || authenticate == nil {
-		return 1
+	if err == nil && authenticate == nil {
+		err = errNoVerifier
 	}
-	initialization, cancel := context.WithTimeout(ctx, startup)
-	defer cancel()
-	application, err := open(initialization)
-	if err != nil || application == nil {
-		return 1
+	if err != nil {
+		return failure.At(stageAuthenticator, err)
+	}
+	application, err := openWaiting(ctx, open, limit)
+	if errors.Is(err, health.ErrStopped) {
+		return nil
+	}
+	if err != nil {
+		return failure.At(stageOpen, err)
 	}
 	cleanup = append(cleanup, func() {
-		if application.Close() != nil {
-			code = 1
+		if err := application.Close(); err != nil && result == nil {
+			result = failure.At(stageClose, err)
 		}
 	})
-	if initialization.Err() != nil {
-		return 1
-	}
+	limit.begin(stageRegister, limit.each)
 	runtime, err := transport.New(authenticate, application.Register, transport.Options{
 		TraceRPC:     telemetry.TraceRPC,
 		IdentityInfo: options.IdentityInfo,
 	})
 	if err != nil {
-		return 1
+		return failure.At(stageRegister, err)
 	}
 	cleanup = append(cleanup, runtime.Close)
-	if initialization.Err() != nil {
-		return 1
-	}
-	cancel()
 	telemetry.LogServiceEvent(ctx, tracing.ServiceReady)
 	close(ready)
-	if runtime.Run(ctx) != nil {
-		return 1
+	if err := runtime.Run(ctx); err != nil {
+		return failure.At(stageServe, err)
 	}
-	return 0
+	return nil
+}
+
+// openWaiting calls open until it gives the application, as the start of a service does: after an outage that ends
+// by itself it tries again without end, and it gives each other error at once. Each try has limit.each. An open that
+// does not return in as much time again after the end of its context fails the process, as nobody else can end it.
+func openWaiting(ctx context.Context, open Open, limit *startLimit) (Application, error) {
+	stage := func(error) string { return stageOpen }
+	release := func(application Application) { _ = application.Close() }
+	return health.AwaitWhole(ctx, limit.each, stage, release, func(ctx context.Context) (Application, error) {
+		limit.begin(stageOpen, 2*limit.each)
+		defer limit.end()
+		application, err := open(ctx)
+		if err == nil && application == nil {
+			err = errNoApplication
+		}
+		return application, err
+	})
 }

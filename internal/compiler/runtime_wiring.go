@@ -571,7 +571,7 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
 	}
 	// The shares of a service with guests.
-	for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests) {
+	for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests, types.TenantAdministrator(svc.Tenancy.Provisioning, svc.Tenancy.Members)) {
 		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
 	}
 	// The caller's own account and the changes of its sign-ins (ST-SUP-RC27-OC34).
