@@ -22,7 +22,7 @@ definition stock_item {
 	permission manage = warehouse->manage
 
 	relation tenant: tenant
-	permission fulfill = tenant->worker_fulfill_orders
+	permission fulfill = tenant->worker_fulfill_orders + tenant->worker_pack_orders
 	permission scan = tenant->worker_low_stock_scan
 	permission ship = tenant->worker_ship_orders
 }
@@ -34,7 +34,7 @@ definition order {
 	permission manage = warehouse->manage
 
 	relation tenant: tenant
-	permission fulfill = tenant->worker_fulfill_orders
+	permission fulfill = tenant->worker_fulfill_orders + tenant->worker_pack_orders
 	permission ship = tenant->worker_ship_orders
 }
 
@@ -52,6 +52,8 @@ definition service_account {}
 
 definition tenant {
 	relation worker_fulfill_orders: service_account
+	// The relation of the worker when it has no id.
+	relation worker_pack_orders: service_account
 	relation worker_low_stock_scan: service_account
 	relation worker_ship_orders: service_account
 }
