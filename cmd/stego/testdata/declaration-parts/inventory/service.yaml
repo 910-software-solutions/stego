@@ -88,6 +88,7 @@ commands:
     fill: place-order
     route: POST /orders/{order_id}/place
     effects:
+      - {name: note, destination: picking}
       - {name: pick, id: fulfill, destination: picking}
     refusals:
       - {name: short_stock, code: stock.short, status: 409}
@@ -176,6 +177,7 @@ workers:
     fill: ship-orders
     effects:
       - {name: pack, id: wrap, destination: picking}
+      - {name: label, destination: picking}
     lists:
       - name: fulfilled-orders
         entity: Order
