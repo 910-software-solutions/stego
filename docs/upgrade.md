@@ -863,6 +863,10 @@ SpiceDB. Its failure record has the fault `runtime_schema.not_moved`, and the
 line `migrate.step.refused` before it names each table. The new pods stay alive
 and not ready, and the pods of the release before go on.
 
+Generate the service again with this release, as the procedure says. Do not raise
+the version of the runtime library alone: the code of an older generator refuses
+the row that the move writes into the migration ledger.
+
 The service must stop for the move, because the release before reads the tables
 at their old place. The move itself copies no row, so it takes seconds, also for
 a large database. Do the steps in this order:

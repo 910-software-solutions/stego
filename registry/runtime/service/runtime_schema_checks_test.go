@@ -118,12 +118,13 @@ UNION SELECT 'body of ' || p.proname FROM pg_proc p WHERE p.pronamespace = 'steg
 			t.Errorf("the ledger of money is in the schemas %v, want stego alone", got)
 		}
 		other := newMovedFixture(t)
-		other.exec("CREATE TABLE public.accounts (id bigint, name text); CREATE VIEW public.entries AS SELECT 1 AS n")
+		other.exec("CREATE TABLE public.accounts (id bigint, name text); CREATE VIEW public.entries AS SELECT 1 AS n; SET ROLE " + other.owner +
+			"; CREATE FUNCTION public.ledger_text(integer) RETURNS text LANGUAGE sql AS 'SELECT $1::text'; RESET ROLE")
 		if err := other.job(true); err != nil {
 			t.Fatalf("the job with a table accounts of somebody else: %v", err)
 		}
-		if got := other.list("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname <> 'stego_audit_sink' AND c.relname IN ('accounts', 'entries') ORDER BY 1"); !slices.Equal(got, []string{"public.accounts", "public.entries"}) {
-			t.Errorf("the tables of somebody else are %v, want them in public", got)
+		if got := other.list("SELECT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname <> 'stego_audit_sink' AND c.relname IN ('accounts', 'entries') UNION SELECT n.nspname || '.' || p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.proname = 'ledger_text' ORDER BY 1"); !slices.Equal(got, []string{"public.accounts", "public.entries", "public.ledger_text"}) {
+			t.Errorf("the tables and the function of somebody else are %v, want them in public", got)
 		}
 	})
 

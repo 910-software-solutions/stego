@@ -376,7 +376,7 @@ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') ORDER BY 1`, strings.Join
 			return 0, err
 		}
 	}
-	functions, err := oldFunctions(ctx, tx, m)
+	functions, err := oldFunctions(ctx, tx, m, names)
 	if err != nil {
 		return 0, err
 	}
@@ -398,13 +398,18 @@ func functionOwners(m Migration) []string {
 }
 
 // oldFunctions gives the functions of publicFunctions in the schema public that a role of the service owns. The trigger
-// function of a table that stays is one of an entity with such a name, so it stays too.
-func oldFunctions(ctx context.Context, db catalog, m Migration) ([]publicFunction, error) {
+// function of a table that stays is one of an entity with such a name, so it stays too. The
+// functions of the ledger of money have common names, so they move only with a table of it.
+func oldFunctions(ctx context.Context, db catalog, m Migration, moved []string) ([]publicFunction, error) {
+	names := publicFunctions
+	if !slices.ContainsFunc(publicTables, func(t publicTable) bool { return t.common && slices.Contains(moved, t.name) }) {
+		names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return strings.HasPrefix(name, "ledger_") })
+	}
 	rows, err := db.QueryContext(ctx, `SELECT p.proname::text, pg_catalog.quote_ident(p.proname) || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', r.rolname::text
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
 WHERE n.nspname = 'public' AND p.prokind = 'f' AND p.proname = ANY(pg_catalog.string_to_array($1, ',')) AND r.rolname = ANY(pg_catalog.string_to_array($2, ','))
   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid WHERE t.tgfoid = p.oid AND c.relnamespace = n.oid)
-ORDER BY 1, 2`, strings.Join(publicFunctions, ","), strings.Join(functionOwners(m), ","))
+ORDER BY 1, 2`, strings.Join(names, ","), strings.Join(functionOwners(m), ","))
 	if err != nil {
 		return nil, err
 	}
