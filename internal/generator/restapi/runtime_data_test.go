@@ -1845,7 +1845,8 @@ func TestChangeEvents(t *testing.T) {
 				`ChangeEvents: []command.ChangeEvents{{Entity: "Setting", Created: "crud.setting.created", Updated: "crud.setting.updated", Deleted: "crud.setting.deleted"}, {Entity: "Folder", Created: "crud.folder.created", Updated: "crud.folder.updated", Deleted: "crud.folder.deleted"}}`: 1,
 			},
 		} {
-			source := string(files[name])
+			// gofmt aligns the values of the declaration of a command by its longest name.
+			source := regexp.MustCompile(`: +`).ReplaceAllString(string(files[name]), ": ")
 			for w, n := range want {
 				if strings.Count(source, w) != n {
 					t.Errorf("%s holds %d times %s, want %d", name, strings.Count(source, w), w, n)
@@ -2074,5 +2075,35 @@ func TestUnavailableAnswer(t *testing.T) {
 			t.Fatalf("the rest-api component emits %d files with answerUndecided, want 1", helpers)
 		}
 		checkAnswer(t, files, "TestUnavailable")
+	})
+}
+
+// TestGuestDeclarations proves what the generated handlers tell the runtime for a guest.
+func TestGuestDeclarations(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC78-T06 The generated upsert names the permission that its fill decides on the stored row, and the links of a path are marked as links", func(t *testing.T) {
+		files := crudFiles(t, crudContext())
+		spaces := regexp.MustCompile(`: +`)
+		stored, upserts := 0, 0
+		for name, source := range files {
+			text := spaces.ReplaceAllString(string(source), ": ")
+			if name == "api/folder_settings_handler.go" {
+				if n := strings.Count(text, `StoredPermission: "edit",`); n != 1 {
+					t.Errorf("the upsert of the settings names its stored permission %d times, want once", n)
+				}
+				if !strings.Contains(text, `ch.Authz().Evaluate(ctx, "edit", from, nil)`) {
+					t.Error("the fill of the upsert does not decide the permission that the declaration names")
+				}
+			}
+			stored += strings.Count(text, "StoredPermission:")
+			upserts += strings.Count(text, "UpsertKey},")
+		}
+		if stored == 0 || stored != upserts {
+			t.Errorf("%d commands name a stored permission, want the %d upserts alone", stored, upserts)
+		}
+		links := spaces.ReplaceAllString(string(files["api/data/links.go"]), ": ")
+		views, entities := strings.Count(links, "query.Spec{"), strings.Count(links, "command.EntitySpec[")
+		if views == 0 || strings.Count(links, "Link: true,") != views+entities {
+			t.Errorf("links.go marks %d of %d declarations as links", strings.Count(links, "Link: true,"), views+entities)
+		}
 	})
 }

@@ -61,8 +61,22 @@ func (a *Authz) Evaluate(ctx context.Context, action string, value LoadedValue) 
 	if err != nil {
 		return false, err
 	}
+	c.decide(result.Allowed)
 	return result.Allowed, nil
 }
+
+// decide records a decision that gives a guest an answer: an allow on a row, and a list or a search of a protected
+// entity, which is decided row by row also when it holds none.
+func (c *core) decide(gives bool) {
+	if gives {
+		c.decided.Store(true)
+	}
+}
+
+// nothingDecided reports whether the fill of a guest answers although no decision of the query gave it an answer, such as
+// from a read whose refusal it dropped, a cache or another service. The guest gets not found (ST-SUP-RP11-LC31), as in a
+// command (ST-SUP-RP10-LC78).
+func (c *core) nothingDecided() bool { return c.principal.IsGuest() && !c.decided.Load() }
 
 // resource is the resource at the provider of the row id of entity e in the handle's tenant: its ID is the
 // tenant-qualified form that the authorization runtime builds (ST-SUP-RP06-LC22, ST-SUP-RC29-OC22).
@@ -71,10 +85,11 @@ func (c *core) resource(e *entity, id string) (authz.Resource, error) {
 }
 
 // allowRead decides the read permission that the entity declares on the row id, whose token is token, at the floor
-// (ST-SUP-RP11-LC06). An entity with no resource type is not protected, and its rows need no decision.
+// (ST-SUP-RP11-LC06). An entity with no resource type is not protected, and its rows need no decision; a guest reads none
+// of them (hiddenFromGuest).
 func (c *core) allowRead(ctx context.Context, e *entity, id string, token authz.Token) (bool, error) {
 	if e.spec.ResourceType == "" {
-		return true, nil
+		return !c.hiddenFromGuest(e), nil
 	}
 	resource, err := c.resource(e, id)
 	if err != nil {
@@ -84,7 +99,14 @@ func (c *core) allowRead(ctx context.Context, e *entity, id string, token authz.
 	if err != nil {
 		return false, err
 	}
+	c.decide(result.Allowed)
 	return result.Allowed, nil
+}
+
+// hiddenFromGuest reports whether no read of e decides a permission and the principal is a guest, who then reads no row
+// of e; only the link by which a generated handler checks the path of a row stays readable (ST-SUP-RP11-LC31).
+func (c *core) hiddenFromGuest(e *entity) bool {
+	return c.principal.IsGuest() && e.spec.ResourceType == "" && !e.spec.Link
 }
 
 // Cursor is the position of a list: the zero Cursor is its start, and a ListResult gives the next one. A list in an
@@ -383,6 +405,10 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, error) {
 		c.abandoned(ctx, e)
 		return nil, nil
 	}
+	if errors.Is(err, ErrTooManyKeys) && !e.spec.Search {
+		c.abandoned(ctx, e)
+		return nil, nil // A guest of a large entity, which a list pages for each member too.
+	}
 	if errors.Is(err, ErrTooManyKeys) {
 		overBound.warn(ctx, e.spec.Name)
 		if c.overBound != nil {
@@ -525,6 +551,9 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	}
 	defer c.life.leave()
 	e := &r.entity.e
+	if c.hiddenFromGuest(e) {
+		return ListResult[T]{}, ErrNotFound
+	}
 	read, err := e.pageOf(request, filterDigest(request.Where))
 	if err != nil {
 		return ListResult[T]{}, err
@@ -537,7 +566,9 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 	// each row comes once although the search can give it more than once (ST-SUP-RP11-LC20, ST-SUP-Q111 c). A provider
 	// with no search pages the table, and so does a search that mostly gives rows of other tenants: both ways read in
 	// one order with one form of cursor, so a list may change between them at any page.
-	if e.spec.ResourceType != "" && e.spec.Search && c.authz != nil {
+	// A guest holds few rows, of an entity of each size, so each list of a guest reads only the rows of the search: a page
+	// of the table with few values would tell them how many rows of the tenant they may not see (ST-SUP-RP11-LC31).
+	if e.spec.ResourceType != "" && (e.spec.Search || c.principal.IsGuest()) && c.authz != nil {
 		found, err := r.searchKeys(ctx)
 		if err != nil && !errors.Is(err, authz.ErrNoSearch) {
 			return ListResult[T]{}, err
@@ -545,6 +576,7 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 		read.keys, read.searched = found, found != nil
 	}
 	result, _, err := r.tablePage(ctx, read)
+	c.decide(err == nil && e.spec.ResourceType != "")
 	return result, err
 }
 

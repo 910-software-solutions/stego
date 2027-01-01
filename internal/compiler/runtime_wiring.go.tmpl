@@ -22,7 +22,7 @@ import (
 {{if .Versions}}	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 {{end}}	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands .Members .Trees}}
+{{- if or .API .Commands .Members .Trees .Guests}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}
@@ -259,6 +259,22 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 			// The directory of a company says who comes into its tenant, with which of these roles, and who goes.
 			DirectoryRoles: []string{ {{- range $i, $r := .Members.DirectoryRoles}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
 {{- end}}
+		},
+{{- end}}
+{{- if .Guests}}
+		// The entities whose rows a person can share with a guest, and who may give each share (ST-DECL-EN32).
+		Guests: &service.Guests{
+			Permission: {{printf "%q" .Guests.Permission}},
+			Entities: map[string]command.SharedEntity{
+{{- range .Guests.Entities}}
+				{{printf "%q" .ID}}: {ResourceType: {{printf "%q" .ResourceType}}, Relations: []string{ {{- range $i, $r := .Relations}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
+					GivenBy: map[string]string{ {{- range $i, $g := .Gives}}{{if $i}}, {{end}}{{printf "%q" $g.Name}}: {{printf "%q" $g.GivenBy}}{{end -}} },
+					LockRow: {{printf "%q" .LockRow}}},
+{{- end}}
+			},
+			MaxGuests: {{.Guests.MaxGuests}}, MaxPeople: {{.Guests.MaxPeople}},
+			SignInWithin: {{.Guests.Within.Nanoseconds}} /* {{.Guests.Within}} */, SignInProof: {{printf "%q" .Guests.Proof}},
+			Life: {{.Guests.Life.Nanoseconds}} /* {{.Guests.Life}} */, OpenInvitations: {{.Guests.Open}},
 		},
 {{- end}}
 		Limits: limits,
@@ -701,6 +717,11 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		case "members":
 			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
 			rt.routes.Handle(o.Route, svc.MemberRoute(o.Operation))
+{{- end}}
+{{- if .Guests}}
+		case "shares":
+			// The shares of the rows of a tenant and the caller's own ones.
+			rt.routes.Handle(o.Route, svc.ShareRoute(o.Operation))
 {{- end}}
 		case "account":
 			// The own account of the caller and the changes of its sign-ins (ST-SUP-RC27-OC34).

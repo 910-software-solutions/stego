@@ -156,6 +156,7 @@ type relationship struct {
 	relation, subjectType string
 	field                 *entityField
 	resource              bool
+	guest                 bool // the relation admits a guest who creates the row
 }
 
 // referrer is the composite key of a reference of another entity to this one: the key name, the reference as
@@ -218,6 +219,9 @@ var goTypes = map[types.FieldType]string{
 type Relations struct {
 	names  map[string][]string
 	tenant map[string]bool
+	// guests are the relations, such as note#author, that admit the plain type guest in a service with guests
+	// (ST-DECL-EN32): a guest who creates a row gets the relation of the caller only there.
+	guests map[string]bool
 	// children is true when a command or a worker of the service declares creates_with_children: each reference
 	// then gives the runtime its declared field and whether it is required (ST-SUP-RP10-LC59).
 	children bool
@@ -261,7 +265,7 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
 	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities}
-	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities}
+	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, guests: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities}
 	for _, e := range ctx.Entities {
 		if e.Tree != nil {
 			if relations.removable == nil {
@@ -272,6 +276,11 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 		if e.ResourceType != "" {
 			relations.names[e.ResourceType] = schema.Relations(e.ResourceType)
 			relations.tenant[e.ResourceType] = schema.RelationAdmits(e.ResourceType, tenantRelation, tenantSubject)
+			for _, relation := range relations.names[e.ResourceType] {
+				if ctx.Tenancy != nil && ctx.Tenancy.Guests != nil && schema.AdmitsPlainGuest(e.ResourceType, relation) {
+					relations.guests[e.ResourceType+"#"+relation] = true
+				}
+			}
 		}
 	}
 	return relations, nil
@@ -503,6 +512,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 			}
 		} else {
 			rel.resource = false
+			rel.guest = relations.guests[e.ResourceType+"#"+r.Relation]
 		}
 		p.relationships = append(p.relationships, rel)
 	}
@@ -1234,6 +1244,10 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 		w.f("\tLockAtMost: %d,\n", bound)
 		w.f("\tDeleteRows: %q,\n", fmt.Sprintf("DELETE FROM public.%s WHERE %s = $1 AND \"id\" = ANY($2::uuid[])", quote(e.table), quote(tenantKey)))
 	}
+	if len(e.decl.Shares) > 0 {
+		// Each delete of a row ends its shares and its open invitations (ST-SUP-RP04-LC23).
+		w.f("\tEndShares: %q,\n", fmt.Sprintf("SELECT * FROM \"public\".stego_end_shares_of($1, '%s', $2)", e.decl.Name))
+	}
 	renderFiles(w, e)
 	w.f("\tSelect: %q,\n\tSelectForUpdate: %q,\n\tSelectForDelete: %q,\n", selectRow, forUpdate, forDelete)
 	w.f("\tInsert: %q,\n\tUpdate: %q,\n\tDelete: %q,\n", insert, update, remove)
@@ -1393,6 +1407,9 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 				if r.resource {
 					w.f(", Resource: true")
 				}
+			}
+			if r.guest {
+				w.f(", Guest: true")
 			}
 			w.f("},\n")
 		}

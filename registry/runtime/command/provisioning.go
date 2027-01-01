@@ -119,6 +119,9 @@ type TenantSpec struct {
 	// Roles are the declared roles of the members beside the admin relation. A Retire deletes the tuples of each on the
 	// service-level resource of the tenant (ST-DECL-EN29).
 	Roles []string
+	// Shares are the shares of a service with guests, or nil. A change of the administrators ends those of each person
+	// whom it takes out, and a Retire ends them all (ST-SUP-RP04-LC15, ST-SUP-RC27-OC12).
+	Shares *SharesSpec
 	// Holders reads who holds the admin relation on the service-level resource of a tenant. The change of the
 	// administrators needs it (ST-SUP-RC27-OC21).
 	Holders AdminReader
@@ -488,6 +491,9 @@ func (s TenantSpec) check(rt *Runtime) error {
 	}
 	if _, err := authz.ParseRelation(s.ResourceType + "#" + s.AdminRelation); err != nil {
 		return fmt.Errorf("command: the admin relation %q of the tenant provisioning is no relation of %s: %w", s.AdminRelation, s.ResourceType, err)
+	}
+	if err := s.Shares.check(); err != nil {
+		return err
 	}
 	return checkWorkers(s.Workers)
 }
@@ -897,6 +903,11 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 				return idempotency.Response{}, err
 			}
 			changed = append(changed, removed...)
+			if !spec.opening && spec.Action != tenant.RetireAction {
+				if _, _, err := spec.Shares.settle(ctx, rt, tx, q, req.Principal, t); err != nil {
+					return idempotency.Response{}, err
+				}
+			}
 			event, err := tenantEvent(ctx, rt, spec, req, t, len(admins))
 			if err != nil {
 				return idempotency.Response{}, err
@@ -1041,7 +1052,7 @@ func changeTenant(ctx context.Context, rt *Runtime, spec TenantSpec, req Request
 			return replayed, tenantRevocation{}, nil
 		}
 		return Result{}, made, &errTenantState{code: code}
-	case startAgain(err), !hooked && sqlState(err) == "55P03":
+	case startAgain(err), !hooked && (sqlState(err) == "55P03" || sqlState(err) == "40P01"):
 		// Another call holds the lock of the tenant, of the person or of the openings: nothing committed, and a retry
 		// gets the answer of the tenant list.
 		return Result{}, made, unavailablef("the lock of the tenant was not taken in time")

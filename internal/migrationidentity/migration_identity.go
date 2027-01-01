@@ -264,7 +264,7 @@ var partsClassifiedFor = map[string]string{
 // partsClassifiedFor) does not read: the job reads only Release and WorkerNames (the release identity row), Senders
 // (the record of the destinations), Schema, the roles, AuthzSchema, Grants, Activity and ViewersKept (the index of the
 // activity of a row and the tables of the viewers), Workers and Files (the joined schema manifest, the tenant keys, the
-// grants of the worker role, the tables of the files), and Members (the tables of the invitations and the roles). The
+// grants of the worker role, the tables of the files), Members (the tables of the invitations and the roles), and Guests (the tables of the shares). The
 // value of a field of this list, in the Parts literal of the wiring, is not part of the identity when it runs no code (it
 // has no call). Every other field is, so a field that a later runtime adds is part of the identity until it is
 // classified.

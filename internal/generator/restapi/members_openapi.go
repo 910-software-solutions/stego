@@ -41,36 +41,10 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	page := func(item openAPISchema) openAPISchema {
 		return object([]string{"items"}, map[string]openAPISchema{"items": {Type: "array", Items: &item}, "next_cursor": text("The cursor of the next page, when there is one")})
 	}
-	recent := "problem code auth.sign_in_not_recent: the sign-in of the caller is older than the service asks for, or the token does not tell its time. " +
-		"The WWW-Authenticate header has the error insufficient_user_authentication and max_age (RFC 9470); behind the browser backend the body has login_url"
 	operation := func(summary, id string, recentSignIn bool, success string, answer openAPISchema, refusals map[string]string) openAPIOperation {
-		op := openAPIOperation{Summary: summary, OperationID: id, Tags: []string{memberTag}, Responses: map[string]openAPIResponse{
-			success: {Description: "Done", Content: jsonContent(answer)},
-			"400":   {Description: "Bad request"}, "401": {Description: "Unauthorized"}, "404": {Description: "Not found: the caller may not do this"},
-			"500": {Description: "Internal error"}, "503": {Description: "Service unavailable: send the request again after Retry-After"},
-		}}
-		if recentSignIn {
-			refusals["401"] = recent
-		}
-		for status, text := range refusals {
-			response := op.Responses[status]
-			if response.Description != "" {
-				text = response.Description + "; " + text
-			}
-			response.Description = text
-			op.Responses[status] = response
-		}
-		return op
+		return peopleOperation(memberTag, summary, id, recentSignIn, success, answer, refusals)
 	}
-	change := func(op openAPIOperation, body *openAPISchema) openAPIOperation {
-		op.Parameters = append(op.Parameters,
-			openAPIParam{Name: "Idempotency-Key", In: "header", Required: true, Description: "A structured string that holds a key, such as a quoted UUID; a second request with the same key changes nothing more", Schema: openAPISchema{Type: "string"}},
-			preferParam("wait=N: wait at most N seconds until the change of the grants is written (RFC 7240)"))
-		if body != nil {
-			op.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(*body)}
-		}
-		return op
-	}
+	change := peopleChange
 	names := func(of []string, description string) openAPISchema {
 		return list(openAPISchema{Type: "string", Enum: of}, description)
 	}
@@ -110,7 +84,8 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 		base + tenancy.LeaveTenantPath: {"post": change(operation("Leave the tenant", "leaveTenant", false, "200", one, map[string]string{"409": lastAdmin}), nil)},
 	}
 	accept := operation("Accept an invitation and become a member of its tenant", "acceptTenantInvitation", false, "200", one, map[string]string{
-		"409": "Conflict: problem code member.exists, the caller is a member already, or member.limit, the tenant or the caller has as many members or tenants as it may; the invitation stays open"})
+		"409": "Conflict: problem code member.exists, the caller is a member already, or member.limit, the tenant or the caller has as many members or tenants as it may; the invitation stays open",
+		"429": acceptLimitText})
 	accept.Responses["404"] = openAPIResponse{Description: "Not found: problem code invitation.not_valid, the one answer to each secret that admits the caller to nothing"}
 	accept.Parameters = []openAPIParam{preferParam("wait=N: wait at most N seconds until the grants of the caller are written (RFC 7240)")}
 	accept.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
@@ -128,4 +103,44 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 // preferParam gives the header Prefer of a change of the grants.
 func preferParam(description string) openAPIParam {
 	return openAPIParam{Name: "Prefer", In: "header", Description: description, Schema: openAPISchema{Type: "string"}}
+}
+
+// recentSignInText describes the refusal of a sign-in that is too old.
+const recentSignInText = "problem code auth.sign_in_not_recent: the sign-in of the caller is older than the service asks for, or the token does not tell its time. " +
+	"The WWW-Authenticate header has the error insufficient_user_authentication and max_age (RFC 9470); behind the browser backend the body has login_url"
+
+// acceptLimitText describes the fixed limit of each caller on the acceptance of an invitation.
+const acceptLimitText = "Too many requests: problem code rate.caller_limited, the caller tried more than 10 secrets in a minute"
+
+// peopleOperation gives an operation of the members or of the shares of a tenant: recentSignIn tells that it needs a
+// recent sign-in, and refusals describe the answers by their status.
+func peopleOperation(tag, summary, id string, recentSignIn bool, success string, answer openAPISchema, refusals map[string]string) openAPIOperation {
+	op := openAPIOperation{Summary: summary, OperationID: id, Tags: []string{tag}, Responses: map[string]openAPIResponse{
+		success: {Description: "Done", Content: jsonContent(answer)},
+		"400":   {Description: "Bad request"}, "401": {Description: "Unauthorized"}, "404": {Description: "Not found: the caller may not do this"},
+		"500": {Description: "Internal error"}, "503": {Description: "Service unavailable: send the request again after Retry-After"},
+	}}
+	if recentSignIn {
+		refusals["401"] = recentSignInText
+	}
+	for status, text := range refusals {
+		response := op.Responses[status]
+		if response.Description != "" {
+			text = response.Description + "; " + text
+		}
+		response.Description = text
+		op.Responses[status] = response
+	}
+	return op
+}
+
+// peopleChange makes op a change with an Idempotency-Key and with body, or with no body for nil.
+func peopleChange(op openAPIOperation, body *openAPISchema) openAPIOperation {
+	op.Parameters = append(op.Parameters,
+		openAPIParam{Name: "Idempotency-Key", In: "header", Required: true, Description: "A structured string that holds a key, such as a quoted UUID; a second request with the same key changes nothing more", Schema: openAPISchema{Type: "string"}},
+		preferParam("wait=N: wait at most N seconds until the change of the grants is written (RFC 7240)"))
+	if body != nil {
+		op.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(*body)}
+	}
+	return op
 }

@@ -1145,6 +1145,8 @@ type Tenancy struct {
 	// Members are the declared roles of the members and the limits of the invitations (ST-DECL-EN29), or nil when the
 	// declaration states none.
 	Members *types.TenantMembers
+	// Guests are the declared guests (ST-DECL-EN32), or nil for a service with none.
+	Guests *types.TenantGuests
 }
 
 // TenancyComponent is the name of the tenancy component (ST-SUP-RC27).

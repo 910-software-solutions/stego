@@ -50,11 +50,11 @@ var errCompanySignIn = errors.New("command: the sign-in of the administrator is 
 func (m *members) getCompanySignIn(ctx context.Context, q tenant.Querier, _ *http.Request, b Bound) ([]byte, error) {
 	on, err := tenant.AnySignIn(ctx, q, m.Schema, b.Tenant)
 	if err != nil {
-		return nil, m.failed(err, "the switch of the sign-ins was not read")
+		return nil, memberFailed(err, "the switch of the sign-ins was not read")
 	}
 	notices, err := m.noticeItems(ctx, q, b.Tenant)
 	if err != nil {
-		return nil, m.failed(err, "the notices of the tenant were not read")
+		return nil, memberFailed(err, "the notices of the tenant were not read")
 	}
 	return json.Marshal(struct {
 		AnySignIn bool         `json:"any_sign_in"`
@@ -211,7 +211,7 @@ func (m *members) newProof(ctx context.Context, req Request, identity authn.Iden
 	// The tenants of the person come from the list, so an ID that is not one of them names nothing.
 	places, err := m.Members.Places(ctx, req.Principal, "")
 	if err != nil {
-		return proofItem{}, m.failed(err, "the tenants of the person were not read")
+		return proofItem{}, memberFailed(err, "the tenants of the person were not read")
 	}
 	var target tenant.Tenant
 	for _, p := range places {
@@ -284,7 +284,7 @@ func (m *members) changeProof(ctx context.Context, req Request, target tenant.Te
 	}})
 	m.Members.Forget(person)
 	if err != nil {
-		return m.changeError(err, hooked)
+		return memberChangeError(err, hooked)
 	}
 	return nil
 }
@@ -320,7 +320,7 @@ func (m *members) useProof(ctx context.Context, req Request, id string) (proofIt
 		return proofItem{}, err
 	}
 	if err != nil {
-		return proofItem{}, m.failed(err, "the proof was not read")
+		return proofItem{}, memberFailed(err, "the proof was not read")
 	}
 	target, challenge := proof.Tenant, proof.Challenge
 	_, name, _ := strings.Cut(challenge.Name, ".")

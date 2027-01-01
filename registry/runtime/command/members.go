@@ -120,6 +120,8 @@ type MembersSpec struct {
 	Accounts *account.Accounts
 	// Members is the reader of the list of members, which a change makes forget the person.
 	Members *tenant.Members
+	// Shares are the shares of a service with guests, which follow each change of the members, or nil.
+	Shares *SharesSpec
 	// Cursors seal the cursor of the list of members.
 	Cursors MemberCursors
 	// Retention is how long the answer of a key stays.
@@ -183,6 +185,9 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 	case spec.Life < tenant.MinInvitationLife || spec.Life > tenant.MaxInvitationLife || spec.OpenInvitations < 1 || spec.OpenInvitations > tenant.MaxOpenInvitations ||
 		spec.MaxMembers < 1 || spec.MaxMembers > tenant.MaxMembers:
 		return nil, errors.New("command: a limit of the members is out of its range")
+	}
+	if err := spec.Shares.check(); err != nil {
+		return nil, err
 	}
 	if _, ok := spec.Roles[spec.AdminRelation]; !ok || spec.AdminRelation == "" || len(spec.Roles) < 2 {
 		return nil, errors.New("command: the routes of the members need the admin role and one role or more beside it")
@@ -387,7 +392,7 @@ func (m *members) decide(ctx context.Context, change *memberChange, req Request)
 	err = m.inRead(ctx, req, func(ctx context.Context, tx *sql.Tx) error {
 		caller := req.Principal.Subject().String()
 		if held, err = tenant.RolesOf(ctx, sqlQuerier{tx}, m.Schema, req.Tenant, caller); err != nil {
-			return m.failed(err, "the roles of the caller were not read")
+			return memberFailed(err, "the roles of the caller were not read")
 		}
 		if len(held) == 0 {
 			return ErrDenied
@@ -397,7 +402,7 @@ func (m *members) decide(ctx context.Context, change *memberChange, req Request)
 		case errors.Is(err, tenant.ErrNoInvitation):
 			return ErrDenied
 		case err != nil:
-			return m.failed(err, "the roles of the change were not read")
+			return memberFailed(err, "the roles of the change were not read")
 		}
 		return m.allow(ctx, tx, req, needs)
 	})
@@ -436,14 +441,14 @@ func (m *members) allow(ctx context.Context, tx *sql.Tx, req Request, permission
 func (m *members) inRead(ctx context.Context, req Request, read func(ctx context.Context, tx *sql.Tx) error) error {
 	tx, err := tenant.Begin(ctx, m.rt.cfg.DB, req.Tenant, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
 	if err != nil {
-		return m.failed(err, "the transaction of the members did not begin")
+		return memberFailed(err, "the transaction of the members did not begin")
 	}
 	defer func() { _ = tx.Rollback() }()
 	return read(ctx, tx)
 }
 
-// failed gives the outcome of a failed statement: 503 for a database that cannot serve now, else 500.
-func (m *members) failed(err error, text string) error {
+// memberFailed gives the outcome of a failed statement: 503 for a database that cannot serve now, else 500.
+func memberFailed(err error, text string) error {
 	if unavailableDB(err) {
 		return unavailablef("%s", text)
 	}
@@ -488,6 +493,9 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 			}
 			if persons = nil; written.person != "" {
 				persons = append(persons, written.person)
+				if err := m.shares(ctx, tx, q, t, req.Principal, written.person); err != nil {
+					return idempotency.Response{}, err
+				}
 			}
 			if err := m.record(ctx, tx, req, t, change.command, change.resourceType, change.resource, written.before, written.after); err != nil {
 				return idempotency.Response{}, err
@@ -539,7 +547,7 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 	case errors.Is(err, errAnswered):
 		return result, tenantRevocation{}, nil
 	}
-	return Result{}, tenantRevocation{}, m.changeError(err, hooked)
+	return Result{}, tenantRevocation{}, memberChangeError(err, hooked)
 }
 
 // after does what written says beside its own member: it takes out each of ends, and sets the members right.
@@ -584,18 +592,27 @@ func (m *members) after(ctx context.Context, tx *sql.Tx, q tenant.Querier, req R
 	return done, nil
 }
 
-// changeError gives the outcome of a failed tenant.ChangeMembers. hooked tells that the failure is one of the COMMIT,
+// shares brings the shares of person in line with the change of their membership (ST-SUP-RP04-LC15). The tuples join the
+// revocation of the transaction.
+func (m *members) shares(ctx context.Context, tx *sql.Tx, q tenant.Querier, t tenant.Tenant, by authz.Principal, person string) error {
+	_, _, err := m.Shares.settle(ctx, m.rt, tx, q, by, t, person)
+	return err
+}
+
+// memberChangeError gives the outcome of a failed tenant.ChangeMembers. hooked tells that the failure is one of the COMMIT,
 // whose outcome may not be known.
-func (m *members) changeError(err error, hooked bool) error {
+func memberChangeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
-		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned,
+		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned, tenant.ErrNoShare,
+		tenant.ErrShareExists, tenant.ErrShareLimit,
 		tenant.ErrNoDomain, tenant.ErrDomainExists, tenant.ErrDomainLimit, tenant.ErrNotOpen,
 		tenant.ErrNoDirectory, tenant.ErrDirectoryExists, tenant.ErrDirectoryLimit, tenant.ErrDirectoryUser, errDirectorySignIn, errDirectoryAdmin, errVersion, errCompanySignIn} {
 		if errors.Is(err, known) {
 			return known
 		}
 	}
-	if startAgain(err) || !hooked && (sqlState(err) == "55P03" || unavailableDB(err)) {
+	// A deadlock with the delete of a shared row ended this transaction, so a retry can pass, as after a lock wait.
+	if state := sqlState(err); startAgain(err) || !hooked && (state == "55P03" || state == "40P01" || unavailableDB(err)) {
 		return unavailablef("the members of the tenant were not changed")
 	}
 	return internalf("the members of the tenant were not changed")
@@ -608,7 +625,7 @@ func memberOutcome(err error) Outcome {
 		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
 	}
 	switch {
-	case errors.Is(err, tenant.ErrNoMember), errors.Is(err, tenant.ErrBlocked), errors.Is(err, tenant.ErrNoDomain):
+	case errors.Is(err, tenant.ErrNoMember), errors.Is(err, tenant.ErrBlocked), errors.Is(err, tenant.ErrNoDomain), errors.Is(err, tenant.ErrNoShare):
 		return tenantOutcome(ErrDenied)
 	case errors.Is(err, tenant.ErrDomainExists):
 		return conflict(ErrorCodeDomainExists)
@@ -628,6 +645,10 @@ func memberOutcome(err error) Outcome {
 		return conflict(ErrorCodeDirectoryAdmin)
 	case errors.Is(err, tenant.ErrNotOpen):
 		return Outcome{Status: http.StatusNotFound, Code: ErrorCodeNotOpen, Audit: audit.OutcomeDenied}
+	case errors.Is(err, tenant.ErrShareExists):
+		return conflict(ErrorCodeShareExists)
+	case errors.Is(err, tenant.ErrShareLimit):
+		return conflict(ErrorCodeShareLimit)
 	case errors.Is(err, tenant.ErrLastAdmin):
 		return conflict(ErrorCodeLastAdmin)
 	case errors.Is(err, tenant.ErrInvitationLimit):
@@ -1049,7 +1070,7 @@ func (m *members) redeem(ctx context.Context, req Request, caller authn.Identity
 	case errors.Is(err, tenant.ErrNoInvitation):
 		return Result{}, tenantRevocation{}, tenant.ErrNoInvitation
 	case err != nil:
-		return Result{}, tenantRevocation{}, m.failed(err, "the invitation was not read")
+		return Result{}, tenantRevocation{}, memberFailed(err, "the invitation was not read")
 	}
 	result, made, err := m.admit(ctx, req, caller, target, AcceptCommand, func(ctx context.Context, q tenant.Querier, t tenant.Tenant, who tenant.Newcomer) (admitted, error) {
 		accepted, err := tenant.Accept(ctx, q, m.Schema, t, digest, who, m.declared, m.MaxMembers)
@@ -1101,6 +1122,9 @@ func (m *members) admit(ctx context.Context, req Request, caller authn.Identity,
 			return err
 		}
 		if !in.already {
+			if err := m.shares(ctx, tx, q, t, req.Principal, person); err != nil {
+				return err
+			}
 			after := states(in.roles)
 			maps.Copy(after, in.source)
 			if err := m.record(ctx, tx, req, t, command, MemberResourceType, person, nil, after); err != nil {
@@ -1119,7 +1143,7 @@ func (m *members) admit(ctx context.Context, req Request, caller authn.Identity,
 		m.Members.Forget(person)
 	}
 	if err != nil {
-		return Result{}, tenantRevocation{}, m.changeError(err, hooked)
+		return Result{}, tenantRevocation{}, memberChangeError(err, hooked)
 	}
 	return result, made, nil
 }
@@ -1130,11 +1154,7 @@ func signInDigest(identity authn.Identity) [tenant.SignInDigestSize]byte {
 }
 
 // invitationSecret tells whether text has the form of a secret that invite makes.
-func invitationSecret(text string) bool {
-	random, ok := strings.CutPrefix(text, InvitationPrefix)
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(random)
-	return ok && err == nil && len(decoded) == invitationSecretSize
-}
+func invitationSecret(text string) bool { return secretOf(InvitationPrefix, text) }
 
 // memberItem is one member of the list of members.
 type memberItem struct {
@@ -1214,7 +1234,7 @@ func (m *members) listMembers(ctx context.Context, q tenant.Querier, r *http.Req
 	}
 	rows, more, err := tenant.MembersOf(ctx, q, m.Schema, b.Tenant, after, limit)
 	if err != nil {
-		return nil, m.failed(err, "the members were not read")
+		return nil, memberFailed(err, "the members were not read")
 	}
 	caller := b.Principal.Subject().String()
 	items := make([]memberItem, len(rows))
@@ -1240,7 +1260,7 @@ func (m *members) listMembers(ctx context.Context, q tenant.Querier, r *http.Req
 func (m *members) listInvitations(ctx context.Context, q tenant.Querier, _ *http.Request, b Bound) ([]byte, error) {
 	rows, err := tenant.OpenInvitations(ctx, q, m.Schema, b.Tenant)
 	if err != nil {
-		return nil, m.failed(err, "the invitations were not read")
+		return nil, memberFailed(err, "the invitations were not read")
 	}
 	items := make([]invitationItem, len(rows))
 	for i, row := range rows {

@@ -25,7 +25,7 @@ import (
 // Tenant gives the tenant with the ID id.
 func Tenant(tb testing.TB, id string) tenant.Tenant {
 	tb.Helper()
-	tenants, err := members(tb, id).Of(context.Background(), member{seal.NewPrincipalMark("user:tenanttest")})
+	tenants, err := members(tb, id, false).Of(context.Background(), member{seal.NewPrincipalMark("user:tenanttest")})
 	if err != nil || len(tenants) != 1 {
 		tb.Fatalf("tenanttest: the tenant %q was not made: %v", id, err)
 	}
@@ -36,7 +36,14 @@ func Tenant(tb testing.TB, id string) tenant.Tenant {
 // tenant tenantID, to which principal belongs. A request of another principal gets no tenant from it.
 func Context(tb testing.TB, ctx context.Context, principal authz.Principal, tenantID string) context.Context {
 	tb.Helper()
-	membership, err := members(tb, tenantID).Select(ctx, principal, "", tenantID)
+	return admitted(tb, ctx, principal, tenantID, false)
+}
+
+// admitted gives ctx with the membership of principal in the tenant tenantID, or with guest the one of a person who has a
+// share there.
+func admitted(tb testing.TB, ctx context.Context, principal authz.Principal, tenantID string, guest bool) context.Context {
+	tb.Helper()
+	membership, err := members(tb, tenantID, guest).Select(ctx, principal, "", tenantID)
 	if err != nil {
 		tb.Fatalf("tenanttest: the membership in the tenant %q was not made: %v", tenantID, err)
 	}
@@ -50,6 +57,18 @@ func Context(tb testing.TB, ctx context.Context, principal authz.Principal, tena
 // Verified is Context for the person whom an authentication runtime verified for ctx, as a subject of subjectType.
 func Verified(tb testing.TB, ctx context.Context, subjectType, tenantID string) context.Context {
 	tb.Helper()
+	return Context(tb, ctx, verified(tb, ctx, subjectType), tenantID)
+}
+
+// Guest is Verified for a person with a share in the tenant tenantID and no membership, whom the tenant check of a service
+// with guests lets in as a guest (ST-SUP-RP04-LC23). authz.OfRequest gives the guest as the principal of the request.
+func Guest(tb testing.TB, ctx context.Context, subjectType, tenantID string) context.Context {
+	tb.Helper()
+	return admitted(tb, ctx, verified(tb, ctx, subjectType), tenantID, true)
+}
+
+func verified(tb testing.TB, ctx context.Context, subjectType string) authz.Principal {
+	tb.Helper()
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		tb.Fatal("tenanttest: the context holds no verified identity")
@@ -58,7 +77,7 @@ func Verified(tb testing.TB, ctx context.Context, subjectType, tenantID string) 
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return Context(tb, ctx, principal, tenantID)
+	return principal
 }
 
 // Handler gives next as the tenant check of a service that admits each verified person to the tenant tenantID only: it
@@ -71,11 +90,15 @@ func Handler(tb testing.TB, subjectType, tenantID string, next http.Handler) htt
 
 type member struct{ seal.PrincipalMark }
 
-func members(tb testing.TB, id string) *tenant.Members {
+func members(tb testing.TB, id string, guest bool) *tenant.Members {
 	tb.Helper()
 	db := sql.OpenDB(list(id))
 	tb.Cleanup(func() { _ = db.Close() })
-	m, err := tenant.NewMembers(db, "public", tenant.MaxMembersAge)
+	read := tenant.NewMembers
+	if guest {
+		read = tenant.NewMembersAndGuests
+	}
+	m, err := read(db, "public", tenant.MaxMembersAge)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -99,21 +122,27 @@ func (l list) QueryContext(_ context.Context, query string, _ []driver.NamedValu
 	if !strings.Contains(query, "stego_tenants_of($1)") {
 		return nil, errStandIn
 	}
+	if strings.Contains(query, "stego_guest_tenants_of($1)") {
+		return &rows{id: string(l), guest: true}, nil
+	}
 	return &rows{id: string(l)}, nil
 }
 
 type rows struct {
-	id   string
-	done bool
+	id          string
+	guest, done bool
 }
 
-func (*rows) Columns() []string { return []string{"tenant_id"} }
-func (*rows) Close() error      { return nil }
+func (r *rows) Columns() []string {
+	return []string{"tenant_id", "sign_ins", "guest"}
+}
+
+func (*rows) Close() error { return nil }
 
 func (r *rows) Next(dest []driver.Value) error {
 	if r.done {
 		return io.EOF
 	}
-	r.done, dest[0] = true, r.id
+	r.done, dest[0], dest[1], dest[2] = true, r.id, "", r.guest
 	return nil
 }

@@ -367,6 +367,7 @@ func CheckAuthorization(service *types.ServiceDeclaration, project fs.FS) []Vali
 	faults = append(faults, validateSystemPrincipal(service, schema)...)
 	faults = append(faults, checkProvisioningSchema(service, schema)...)
 	faults = append(faults, checkTenantServiceRelation(service, schema)...)
+	faults = append(faults, checkGuestsSchema(service, schema)...)
 	faults = append(faults, checkServiceFeeds(service, schema)...)
 	faults = append(faults, checkOutboxDestination(schema)...)
 	faults = append(faults, droppedSchemaNames(service, schema)...)
@@ -1104,9 +1105,10 @@ func (s *AuthzSchema) rewriteGate(g *reachGraph, typeName string, rewrite *core.
 		case c.GetUsersetRewrite() != nil:
 			g.input(gate, s.rewriteGate(g, typeName, c.GetUsersetRewrite()))
 		default:
-			// A part that never reaches a wildcard, such as nil. In the graph of tuples, only nil is never true.
+			// A part that never reaches a wildcard, such as nil. In the graph of tuples and in that of
+			// the guests, only nil is never true.
 			part := g.gate(false)
-			if _, never := c.GetChildType().(*core.SetOperation_Child_XNil); g.tuples && !never {
+			if _, never := c.GetChildType().(*core.SetOperation_Child_XNil); (g.tuples || g.guests) && !never {
 				g.start(part)
 			}
 			g.input(gate, part)
@@ -1127,6 +1129,9 @@ func (s *AuthzSchema) arrowGate(g *reachGraph, typeName, tupleset, computed stri
 	gate := g.gate(false)
 	g.arrows[key] = gate
 	for _, subject := range s.definitions[typeName].subjects[tupleset] {
+		if g.guests && subject.wildcard {
+			continue // a tuple of a wildcard leads to no row
+		}
 		if subject.wildcard {
 			g.start(gate)
 		} else {
@@ -1143,8 +1148,9 @@ func (s *AuthzSchema) arrowGate(g *reachGraph, typeName, tupleset, computed stri
 	return gate
 }
 
-// reachGraph is the AND/OR graph of wildcardReach and of grantable.
+// reachGraph is the AND/OR graph of wildcardReach, of grantable and of guestReach.
 type reachGraph struct {
+	guests  bool           // whether it follows the relations of a guest (guestReach)
 	tuples  bool           // whether an arrow also needs a tuple of its tupleset (grantable)
 	and     []bool         // whether each gate is an AND gate
 	unset   []int          // the inputs of each gate that are not set yet

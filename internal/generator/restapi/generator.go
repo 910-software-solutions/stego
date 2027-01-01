@@ -1926,12 +1926,17 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 	if tenants != nil {
 		// What the members do with each other in the tenant of the request, and the acceptance, which selects none.
 		inTenant, accept := memberOperations(basePath, tenants.Members, tenancy.AdminRelation(tenants.Provisioning))
-		if err := mergeRoutes(&spec, inTenant); err != nil {
-			return gen.File{}, err
+		shares, ownShares := shareOperations(basePath, tenants.Guests, entities)
+		for _, operations := range []map[string]map[string]openAPIOperation{inTenant, shares} {
+			if err := mergeRoutes(&spec, operations); err != nil {
+				return gen.File{}, err
+			}
 		}
 		requireTenant(&spec, tenants.Members != nil && tenants.Members.Joins())
-		if err := mergeRoutes(&spec, accept); err != nil {
-			return gen.File{}, err
+		for _, operations := range []map[string]map[string]openAPIOperation{accept, ownShares} {
+			if err := mergeRoutes(&spec, operations); err != nil {
+				return gen.File{}, err
+			}
 		}
 		own := ownTenantOperations(tenancy.SelfService(tenants.Provisioning) != nil, tenants.Members != nil && tenants.Members.Joins())
 		if err := mergeRoutes(&spec, ownAccountOperations(strings.TrimSuffix(basePath, "/"), own)); err != nil {

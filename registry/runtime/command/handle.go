@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -256,6 +257,10 @@ type EntitySpec[T any] struct {
 	// DeleteRows deletes the rows of the IDs $2, a text array, of the tenant $1, for DeleteAll (ST-SUP-RP10-LC64). An
 	// entity that declares Lock at most has it.
 	DeleteRows string
+	// EndShares ends the shares and the open invitations of the rows of the IDs $2, a text array, of the tenant $1
+	// (tenant.EndSharesOf). An entity whose rows can be shared has it, and each delete of a row runs it, so no share and
+	// no guest outlives the row (ST-SUP-RP04-LC23).
+	EndShares string
 
 	Select, SelectForUpdate, SelectForDelete, Insert, Update, Delete string
 	// Unchanged counts the rows of the IDs $2, a text array, that still have the versions $3, a bigint array of the same
@@ -344,6 +349,10 @@ type EntitySpec[T any] struct {
 	Tree *Tree
 	// Caller are the fields that hold the subject ID of the caller who created the row (ST-SUP-RP10-LC70).
 	Caller []CallerField[T]
+	// Link is true for the link of an entity, which gives only the key of a row and of the row above it: a generated
+	// handler checks the path of a row through it (ST-SUP-RC20-OC24). It has no resource type, and it is the one entity
+	// with no resource type that a guest reads with no decision (ST-SUP-RP10-LC78).
+	Link bool
 }
 
 // Relationship is one declared relationship of an entity: the relation of the entity's resource type, the subject
@@ -363,6 +372,15 @@ type Relationship[T any] struct {
 	// Resource is true when SubjectType is a resource type of this service, so the subject's ID is tenant-qualified
 	// as the ID of a referenced row is (ST-SUP-RP06-LC22).
 	Resource bool
+	// Guest is true when the relation admits a guest too (authz.GuestType). Only a relationship whose subject is the
+	// caller takes it: the create of a guest then writes the tuple with the subject guest:<ID>. With false, the create
+	// of a guest writes no tuple of the relationship (ST-SUP-RP10-LC05).
+	Guest bool
+}
+
+// ofCaller reports whether a create writes the tuple of the relationship r for the principal p as its subject.
+func (r Relationship[T]) ofCaller(p authz.Principal) bool {
+	return r.Field == nil && (r.Guest || !p.IsGuest())
 }
 
 // Reference is one reference of a row of an entity to a row of another entity, as the declaration states it
@@ -506,8 +524,11 @@ func (r *Repository[T]) subjects(value T, create bool) ([]declaredTuple, error) 
 		case rel.Field == nil && !create:
 			continue
 		case rel.Field == nil:
+			if !rel.ofCaller(s.principal) {
+				continue
+			}
 			subject = s.principal.Subject()
-			if subject.Type != rel.SubjectType {
+			if !s.principal.IsGuest() && subject.Type != rel.SubjectType {
 				return nil, s.breakWith(internalf("the caller of the create of %s is a %s, and the relationship %s takes a %s", e.spec.Name, subject.Type, rel.Relation, rel.SubjectType))
 			}
 		default:
@@ -588,10 +609,16 @@ func (s *state) writeTuple(ctx context.Context, op authz.Operation, tuple authz.
 	return nil
 }
 
-// writeTuples enqueues the kept tuple writes of a call over many rows in one step, and ends the keeping.
+// writeTuples enqueues the kept tuple writes of a call over many rows in one step, after it ended the shares of the rows
+// that the call deleted, and ends the keeping.
 func (s *state) writeTuples(ctx context.Context) error {
-	writes := *s.tuples
-	s.tuples = nil
+	writes, unshared := *s.tuples, s.unshared
+	s.tuples, s.unshared = nil, nil
+	for _, statement := range slices.Sorted(maps.Keys(unshared)) {
+		if err := s.endShares(ctx, statement, unshared[statement]...); err != nil {
+			return err
+		}
+	}
 	if len(writes) == 0 {
 		return nil
 	}
@@ -790,8 +817,14 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 		return nil, err
 	}
 	spec.Files = slices.Clone(spec.Files)
-	if err := checkDeleteRows(spec.Name, spec.DeleteRows); err != nil {
+	if err := checkRowsStatement(spec.Name, "DeleteRows", spec.DeleteRows); err != nil {
 		return nil, err
+	}
+	if err := checkRowsStatement(spec.Name, "EndShares", spec.EndShares); err != nil {
+		return nil, err
+	}
+	if spec.EndShares != "" && spec.ResourceType == "" {
+		return nil, fmt.Errorf("command: the entity %s has shares and no resource type", spec.Name)
 	}
 
 	if spec.ResourceType != "" && spec.ReadPermission == "" {
@@ -829,6 +862,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 		if _, err := authz.ParseRelation(spec.ResourceType + "#" + r.Relation); err != nil {
 			return nil, fmt.Errorf("command: the relationship of %s: %w", spec.Name, err)
 		}
+		if r.Guest && r.Field != nil {
+			return nil, fmt.Errorf("command: the relationship %s of %s takes its subject from a field, which never names a guest", r.Relation, spec.Name)
+		}
 		if (r.Field == nil) != (r.FieldName == "") {
 			return nil, fmt.Errorf("command: the relationship %s of %s needs the field name with the field, and only then", r.Relation, spec.Name)
 		}
@@ -857,6 +893,9 @@ func NewEntity[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	if spec.Caller, err = checkCaller(spec); err != nil {
 		return nil, err
 	}
+	if spec.Link && (spec.ResourceType != "" || len(spec.Parent) > 0) {
+		return nil, fmt.Errorf("command: the link %s has a resource type or a parent, and a link is read with no decision", spec.Name)
+	}
 	spec.Parent = slices.Clone(spec.Parent)
 	spec.Relationships = slices.Clone(spec.Relationships)
 	spec.Relations = slices.Clone(spec.Relations)
@@ -872,8 +911,8 @@ func newReadOnly[T any](spec EntitySpec[T]) (*Entity[T], error) {
 	}
 	if spec.SelectForUpdate != "" || spec.SelectForDelete != "" || spec.Insert != "" || spec.Update != "" || spec.Delete != "" ||
 		spec.Values != nil || spec.State != nil || spec.KeyChanged != nil || spec.Sealed || len(spec.Relationships) > 0 ||
-		len(spec.Relations) > 0 || spec.Tenant || spec.LockAtMost != 0 || spec.EventData != nil {
-		return nil, fmt.Errorf("command: the read-only entity %s has a statement other than Select, a write function, a sealed field, a relation, events or a Lock at most", spec.Name)
+		len(spec.Relations) > 0 || spec.Tenant || spec.Link || spec.LockAtMost != 0 || spec.EventData != nil {
+		return nil, fmt.Errorf("command: the read-only entity %s has a statement other than Select, a write function, a sealed field, a relation, events, a Lock at most or the mark of a link", spec.Name)
 	}
 	if spec.ResourceType != "" && spec.ReadPermission == "" {
 		return nil, fmt.Errorf("command: the entity %s has a resource type and no read permission", spec.Name)
@@ -1545,6 +1584,9 @@ func (e *Entity[T]) rowToken(ctx context.Context, s *state, id string) (token st
 // reference takes no parent (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). It gives the moved references and their new rows.
 func (r *Repository[T]) decideMove(ctx context.Context, parents []Ref, from, value T) ([]moved, error) {
 	s, e := r.st, r.entity
+	if err := r.guestMove(from, value); err != nil {
+		return nil, err
+	}
 	if r.isChild() || len(e.spec.Parent) == 0 {
 		if err := r.decideParents(ctx, "update", parents, from, value); err != nil {
 			return nil, err
@@ -2055,7 +2097,13 @@ type state struct {
 	// the version of the row when the command was decided (ST-SUP-RP10-LC77).
 	versioned       string
 	resourceVersion int64
-	writes          map[Declared]bool
+	// storedPermission is the permission that the fill of an upsert decides on the stored row (CommandSpec.
+	// StoredPermission), and storedRows holds each row on which the fill decided it with an allow. allows counts the
+	// decisions of the attempt that allowed. They hold what a guest may do (ST-SUP-RP10-LC78).
+	storedPermission string
+	storedRows       map[rowKey]bool
+	allows           int
+	writes           map[Declared]bool
 	// reads are the read-only entities that a worker or a command declares it reads (ST-SUP-RP10-LC53).
 	reads map[Declared]bool
 	// attempts are the counts that the call resets when it commits, by row, and chargeFailed is set when a charge of a
@@ -2121,6 +2169,10 @@ type state struct {
 	// tuples, when it is not nil, collects the tuple writes of a CreateAll or a DeleteAll, which writes them in one
 	// step at its end.
 	tuples *[]authz.TupleWrite
+	// unshared are the rows that such a call deleted, by the statement that ends their shares.
+	unshared map[string][]string
+	// unguested are the guests who lost a share with a row that the attempt deleted, whose stored answers it closes.
+	unguested []string
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
 	// witnesses is the frozen witness table of a command or a worker that declares creates_with_children, and nil
@@ -2500,6 +2552,7 @@ func (r *Repository[T]) GetForDelete(ctx context.Context, id string, parent ...R
 
 func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, parents []Ref) (Loaded[T], error) {
 	s, e := r.st, r.entity
+	allows := s.allows
 	var decided map[parentDecision]bool
 	if lock != lockNone && r.isChild() {
 		if err := r.checkParents(parents); err != nil {
@@ -2581,6 +2634,9 @@ func (r *Repository[T]) read(ctx context.Context, id string, lock lockMode, pare
 		// The lock holds, at a token that the command's permission allows: a check of this row may run (decision
 		// ST-SUP-Q209 (d); security review of PR #491, L2).
 		s.decide(e.spec.ResourceType, meta.ID)
+	}
+	if err := r.guestRead(allows); err != nil {
+		return nil, err
 	}
 	if err := s.auditRead(ctx, e.spec.PII, e.auditType(), meta.ID); err != nil {
 		return nil, err
@@ -2691,6 +2747,7 @@ func (r *Repository[T]) List(ctx context.Context, l *List[T], limit int, args ..
 	if l == nil || l.entity != r.entity || limit < 1 {
 		return nil, fmt.Errorf("command: a list of %s needs its own list and a limit of at least 1", r.entity.spec.Name)
 	}
+	allows := r.st.allows
 	args, bound, empty, err := r.listArgs(ctx, l, args)
 	if err != nil || empty {
 		return nil, err
@@ -2699,6 +2756,10 @@ func (r *Repository[T]) List(ctx context.Context, l *List[T], limit int, args ..
 	// (ST-SUP-RP10-LC38, security review of PR #416, M1).
 	if r.isChild() && bound == nil {
 		return nil, r.st.breakWith(internalf("the list %s of the child entity %s takes its parent row, which decides it", l.spec.Name, r.entity.spec.Name))
+	}
+	// The parent of the list is decided by now, and the rows of an entity with no resource type take no other decision.
+	if err := r.guestRead(allows); err != nil {
+		return nil, err
 	}
 	rows, err := r.readList(ctx, l, limit, args)
 	if err != nil {
@@ -2745,6 +2806,7 @@ func (r *Repository[T]) lockList(ctx context.Context, l *List[T], parent Ref, bo
 	if l == nil || l.entity != e || l.spec.Lock == "" || e.spec.LockAtMost == 0 {
 		return nil, false, fmt.Errorf("command: %s has no locked list of that name: the entity declares no Lock at most", e.spec.Name)
 	}
+	allows := s.allows
 	args, bound, empty, err := r.listArgs(ctx, l, args)
 	if err != nil || empty {
 		return nil, false, err
@@ -2796,6 +2858,12 @@ func (r *Repository[T]) lockList(ctx context.Context, l *List[T], parent Ref, bo
 	}
 	if len(allowed) == 0 && parent != nil && !r.isChild() {
 		return nil, false, s.breakWith(internalf("a locked list of %s takes no parent", e.spec.Name))
+	}
+	// A child whose loaded parent has no row decided nothing, and has nothing to tell.
+	if len(allowed) > 0 || parent == nil {
+		if err := r.guestRead(allows); err != nil {
+			return nil, false, err
+		}
 	}
 	first := map[string]string{}
 	for _, row := range allowed {
@@ -3171,6 +3239,7 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	// A create decides on each row that the new row refers to, and an optional reference that is not set is not
 	// decided (ST-SUP-RP10-LC05, ST-SUP-RP10-LC17). A reference to a row that a Create of this attempt wrote is decided
 	// by the record of that create when the declaration opts in and the schema proves it (ST-SUP-RP10-LC59).
+	allowed := false
 	for i, p := range rows {
 		at := createDecision{ref: refs[i], write: p.write}
 		allows, done := decided[at]
@@ -3182,10 +3251,16 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 				decided[at] = allows
 			}
 		}
+		allowed = allowed || len(allows) > 0 || s.wrote(p.entity, p.id)
 		for _, a := range allows {
 			records = append(records, witnessRecord{subject: a.subject, permission: a.permission, resourceType: p.resourceType,
 				resourceID: p.id, field: refs[i].field, relation: refs[i].relation})
 		}
+	}
+	// The create of a guest in a command that declares no permission goes under a row that was decided, or that this
+	// attempt created (ST-SUP-RP10-LC78).
+	if s.guest() && s.commandPermission == "" && !allowed {
+		return nil, nil, fmt.Errorf("%w: %s", ErrNotFound, e.spec.Name)
 	}
 	// A reference held within a field is compared with its loaded referenced row before the row statement
 	// (ST-SUP-RP10-LC37). A worker's create that gives no parent is held by the composite key alone.
@@ -3244,7 +3319,7 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	if s.witnesses != nil {
 		// Each caller relationship tuple that the create enqueued is a witness record of the row (ST-SUP-RP10-LC59).
 		for _, rel := range e.spec.Relationships {
-			if rel.Field == nil {
+			if rel.ofCaller(s.principal) {
 				records = append(records, witnessRecord{relationship: true, subject: s.principal.Subject().String(), relation: rel.Relation})
 			}
 		}
@@ -3281,6 +3356,9 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	}
 	if e.spec.KeyChanged(from2.value, value) && from2.lock != lockDelete {
 		return nil, s.breakWith(internalf("an update of a key column of %s needs a value that GetForDelete locked", e.spec.Name))
+	}
+	if err := s.guestWrite(e.spec.Name, from2.meta.ID); err != nil {
+		return nil, err
 	}
 	// An update that keeps the parent of a row of a tree changes no place in it and takes no lock of it. A move takes the
 	// lock before each decision (ST-SUP-RP10-LC66).
@@ -3399,6 +3477,9 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	if from2.lock == lockUpdate {
 		return s.breakWith(internalf("a delete of %s needs a value that GetForDelete locked, not GetForUpdate", e.spec.Name))
 	}
+	if err := s.guestWrite(e.spec.Name, from2.meta.ID); err != nil {
+		return err
+	}
 	if e.spec.Tree != nil {
 		if err := r.lockTree(ctx, false); err != nil {
 			return err
@@ -3463,6 +3544,9 @@ func (r *Repository[T]) deleted(ctx context.Context, value T, meta Meta) error {
 		if err := query.ForgetViews(ctx, stepExec{s}, s.tenant, e.spec.ResourceType, meta.ID); err != nil {
 			return s.fail(ctx, "delete the viewers of "+e.spec.Name, err)
 		}
+	}
+	if err := s.endShares(ctx, e.spec.EndShares, meta.ID); err != nil {
+		return err
 	}
 	if err := r.unrelateAll(ctx, meta.ID); err != nil {
 		return err

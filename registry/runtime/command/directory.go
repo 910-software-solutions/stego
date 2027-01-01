@@ -236,6 +236,9 @@ func (m *members) endByDirectory(ctx context.Context, tx *sql.Tx, q tenant.Queri
 	if err := tenant.EndByDirectory(ctx, q, m.Schema, t, person); err != nil {
 		return err
 	}
+	if err := m.shares(ctx, tx, q, t, by.principal, person); err != nil {
+		return err
+	}
 	return m.directoryRoles(ctx, tx, req, by, t, DirectoryEndCommand, person, held, nil)
 }
 
@@ -301,7 +304,7 @@ func (m *members) settleRest(ctx context.Context, by actor, t tenant.Tenant) err
 			m.Members.Forget(person)
 		}
 		if err != nil {
-			return m.changeError(err, false)
+			return memberChangeError(err, false)
 		}
 		if !done.more {
 			return nil
@@ -721,19 +724,19 @@ func (m *members) standingItem(s tenant.Standing) standing {
 func (m *members) getBackups(ctx context.Context, q tenant.Querier, _ *http.Request, b Bound) ([]byte, error) {
 	s, err := tenant.StandingOf(ctx, q, m.Schema, b.Tenant)
 	if err != nil {
-		return nil, m.failed(err, "the administrators were not read")
+		return nil, memberFailed(err, "the administrators were not read")
 	}
 	item := m.standingItem(s)
 	if s.Administrators == 0 {
 		if item.Claims, err = m.claimItems(ctx, q, b.Tenant); err != nil {
-			return nil, m.failed(err, "the claims of the admin role were not read")
+			return nil, memberFailed(err, "the claims of the admin role were not read")
 		}
 		if len(item.Claims) > 0 {
 			item.Warnings = append(item.Warnings, "admin_claim")
 		}
 	}
 	if item.Notices, err = m.noticeItems(ctx, q, b.Tenant); err != nil {
-		return nil, m.failed(err, "the notices of the tenant were not read")
+		return nil, memberFailed(err, "the notices of the tenant were not read")
 	}
 	return json.Marshal(item)
 }
@@ -744,7 +747,7 @@ func (m *members) getDirectory(ctx context.Context, q tenant.Querier, _ *http.Re
 		return nil, err
 	}
 	if err != nil {
-		return nil, m.failed(err, "the directory was not read")
+		return nil, memberFailed(err, "the directory was not read")
 	}
 	return json.Marshal(item)
 }
@@ -797,11 +800,11 @@ func (m *members) directoryPage(ctx context.Context, q tenant.Querier, r *http.R
 		return nil, err
 	}
 	if err != nil {
-		return nil, m.failed(err, "the directory was not read")
+		return nil, memberFailed(err, "the directory was not read")
 	}
 	items, count, total, err := read(d.ID, tenant.DirectoryFilter{Offset: offset, Limit: limit})
 	if err != nil {
-		return nil, m.failed(err, "a list of the directory was not read")
+		return nil, memberFailed(err, "a list of the directory was not read")
 	}
 	next := ""
 	if offset+count < total && count > 0 {

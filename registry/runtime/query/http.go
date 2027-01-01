@@ -348,11 +348,7 @@ func BindContext[P any](ctx context.Context, probes Probes, subjectType string, 
 	if !ok {
 		return Bound[P]{}, errors.New("query: the request holds no verified identity")
 	}
-	p, err := authz.Person(subjectType, id)
-	if err != nil {
-		return Bound[P]{}, err
-	}
-	t, err := tenant.OfRequest(ctx, p)
+	t, p, err := authz.OfRequest(ctx, subjectType, id)
 	if err != nil {
 		return Bound[P]{}, err
 	}

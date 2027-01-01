@@ -86,18 +86,7 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_invitations (
 DELETE FROM {{schema}}.stego_invitations AS i USING {{schema}}.stego_tenants AS t
 	WHERE t.tenant_id = i.tenant_id AND t.retired_at IS NOT NULL;
 
-CREATE OR REPLACE FUNCTION {{schema}}.stego_lock_members(p_tenant text) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-	IF p_tenant IS NULL OR p_tenant = '' OR p_tenant IS DISTINCT FROM pg_catalog.current_setting('app.tenant', true) THEN
-		RAISE EXCEPTION 'stego_lock_members: the tenant % is not the tenant of the transaction', p_tenant;
-	END IF;
-	PERFORM pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('stego.tenant-list:' || p_tenant, 0));
-	PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.members:' || p_tenant, 0));
-	RETURN EXISTS (SELECT 1 FROM {{schema}}.stego_tenants WHERE tenant_id = p_tenant AND retired_at IS NULL);
-END
-$$;
-
+` + lockMembersText + `
 CREATE OR REPLACE FUNCTION {{schema}}.stego_add_member(p_person text, p_tenant text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE

@@ -357,6 +357,7 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 	if !result.Allowed || !within {
 		return false, ErrNotFound
 	}
+	c.decide(true)
 	return found, nil
 }
 

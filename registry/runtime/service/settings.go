@@ -251,7 +251,7 @@ func settingComponent(variable, auth string) string {
 		return "query"
 	case KeyRingFileSetting, RateLimitsSetting:
 		return "command"
-	case DomainSightSetting, DomainLapseSetting, OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting:
+	case DomainSightSetting, DomainLapseSetting, OperatorsSetting, OperatorsFileSetting, OpenersSetting, OpenersFileSetting, PersonSharesSetting, ShareTenantsSetting:
 		return "tenancy"
 	}
 	if strings.HasPrefix(variable, "STEGO_FILES_") {

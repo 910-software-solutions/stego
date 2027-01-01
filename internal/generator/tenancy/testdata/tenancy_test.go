@@ -1145,10 +1145,10 @@ func TestIsolation(t *testing.T) {
 		// index of an invariant and the triggers of a sum_limit (postgres-adapter 6.40.0 and 6.41.0).
 		for what, query := range map[string]string{
 			"the lower-case copy tags.label_lower": `SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute WHERE attrelid = 'public.tags'::regclass AND attname = 'label_lower' AND attgenerated = 's'`,
-			"the prefix index of tags":            `SELECT pg_catalog.count(*) FROM pg_catalog.pg_indexes WHERE schemaname = 'public' AND tablename = 'tags' AND indexdef LIKE '%label_lower%'`,
-			"the partial unique index of orders":     `SELECT pg_catalog.count(*) FROM pg_catalog.pg_index WHERE indrelid = 'public.orders'::regclass AND indisunique AND indpred IS NOT NULL`,
-			"the sum_limit trigger of orders":        `SELECT pg_catalog.count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.orders'::regclass AND tgname LIKE '%within_capacity%'`,
-			"the sum_limit trigger of widgets":       `SELECT pg_catalog.count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.widgets'::regclass AND tgname LIKE '%within_capacity%'`,
+			"the prefix index of tags":             `SELECT pg_catalog.count(*) FROM pg_catalog.pg_indexes WHERE schemaname = 'public' AND tablename = 'tags' AND indexdef LIKE '%label_lower%'`,
+			"the partial unique index of orders":   `SELECT pg_catalog.count(*) FROM pg_catalog.pg_index WHERE indrelid = 'public.orders'::regclass AND indisunique AND indpred IS NOT NULL`,
+			"the sum_limit trigger of orders":      `SELECT pg_catalog.count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.orders'::regclass AND tgname LIKE '%within_capacity%'`,
+			"the sum_limit trigger of widgets":     `SELECT pg_catalog.count(*) FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.widgets'::regclass AND tgname LIKE '%within_capacity%'`,
 		} {
 			var n int
 			if err := admin.QueryRow(query).Scan(&n); err != nil || n == 0 {

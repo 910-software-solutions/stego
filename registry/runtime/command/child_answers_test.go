@@ -142,7 +142,7 @@ func newLockedReads(t *testing.T) *lockedReads {
 		r := httptest.NewRequest(http.MethodPost, "/orders/o7/cancel", strings.NewReader(`{"order_id":"o7"}`))
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
-		verifier.Middleware(tenanttest.Handler(t, "user", "t1", handler)).ServeHTTP(w, r)
+		tenantInToken(t, verifier, handler).ServeHTTP(w, r)
 		if !reached || (w.Code == http.StatusOK) != (got != nil) {
 			t.Fatalf("the locked read of %s (reached: %t) gave the row %v and the answer %d %s", id, reached, got, w.Code, w.Body)
 		}

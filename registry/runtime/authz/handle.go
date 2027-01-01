@@ -25,6 +25,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/internal/authzclock"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/catalogfirst"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/staging"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -346,6 +347,8 @@ type Handle struct {
 	tenant    tenant.Tenant
 	principal Principal
 	allowed   map[Relation]bool
+	// shares is true for the handle of BindShares.
+	shares bool
 }
 
 // Bind returns the handle of tx, the open transaction of tenant t, for principal p. allowed is the set of relations
@@ -367,6 +370,22 @@ func (r *Runtime) Bind(tx *sql.Tx, t tenant.Tenant, p Principal, allowed []Relat
 		set[relation] = true
 	}
 	return &Handle{runtime: r, tx: tx, tenant: t, principal: p, allowed: set}, nil
+}
+
+// BindShares is Bind for the command runtime's writes of the shares, whose handle may write and delete a tuple with the
+// subject type guest of any person: a share gives one, and its end or a new membership of its person takes it
+// (ST-SUP-RP04-LC23, ST-SUP-RP04-LC15). key is the staging key, which only the command runtime makes, so no fill and no
+// other package gets such a handle.
+func (r *Runtime) BindShares(key staging.Staging, tx *sql.Tx, t tenant.Tenant, p Principal, allowed []Relation) (*Handle, error) {
+	if !staging.Valid(key) {
+		return nil, errors.New("authz: the handle of the shares needs the staging key")
+	}
+	h, err := r.Bind(tx, t, p, allowed)
+	if err != nil {
+		return nil, err
+	}
+	h.shares = true
+	return h, nil
 }
 
 // Principal returns the principal of the handle.
@@ -812,13 +831,31 @@ func tupleKey(t tenant.Tenant, tuple Tuple) (string, error) {
 
 // CheckSubject checks a direct subject of a tuple of tenant t before the tuple is built, with the checks that Relate
 // and Unrelate make of it: a type and an ID that a provider can hold, no wildcard, and, when the ID has the shape of
-// a tenant-qualified resource ID, the tenant t (ST-SUP-RP06-LC07, ST-SUP-RP06-LC22). The command runtime checks the
-// subject of each declared relationship of a row so before the row is written (ST-SUP-Q118).
+// a tenant-qualified resource ID, the tenant t (ST-SUP-RP06-LC07, ST-SUP-RP06-LC22). It refuses a guest, whom no field of
+// a row names. The command runtime checks the subject of each declared relationship of a row so before the row is
+// written (ST-SUP-Q118).
 func CheckSubject(t tenant.Tenant, subject Subject) error {
 	if err := subject.valid(); err != nil {
 		return err
 	}
+	if subject.isGuest() {
+		return errGuestSubject
+	}
 	return subjectIn(t, subject, "")
+}
+
+// errGuestSubject is the error of a tuple whose subject is a guest and that is not the caller's own of a create.
+var errGuestSubject = errors.New("authz: a relationship cannot name a guest, except the caller of a create")
+
+// isGuest reports whether s is a guest (GuestType). A resource type of a service can have the name guest too: its
+// subjects are rows, whose IDs are tenant-qualified (ST-SUP-RP06-LC22), which the ID of a person never is.
+func (s Subject) isGuest() bool { return s.Type == GuestType && !s.IsRow() }
+
+// IsRow reports whether s is a row, whose ID is tenant-qualified (ST-SUP-RP06-LC22), and not a person, a guest or a
+// service account.
+func (s Subject) IsRow() bool {
+	_, _, row := splitResourceID(s.ID)
+	return row
 }
 
 // subjectIn checks that a subject that is a resource is of tenant t: a subject set always, a direct subject when
@@ -922,11 +959,23 @@ func (h *Handle) write(ctx context.Context, operation Operation, tuple Tuple) (R
 	if err := tuple.valid(); err != nil {
 		return Revocation{}, err
 	}
+	if err := h.guest(operation, tuple); err != nil {
+		return Revocation{}, err
+	}
 	key, err := tupleKey(h.tenant, tuple)
 	if err != nil {
 		return Revocation{}, err
 	}
 	return h.enqueue(ctx, operation, tuple, key)
+}
+
+// guest refuses a write of a tuple whose subject is a guest, which gives a guest a right: only the runtime writes one, for
+// the caller of a create and, with the handle of BindShares, for a share (ST-SUP-RP06-LC07, ST-SUP-RP10-LC05).
+func (h *Handle) guest(operation Operation, tuple Tuple) error {
+	if tuple.Subject.isGuest() && !h.shares && (operation != OperationTouch || tuple.Subject != h.principal.subject) {
+		return errGuestSubject
+	}
+	return nil
 }
 
 // enqueue records the tuple write in the transaction's revocation and enqueues it for the relay, under the outbox
@@ -1003,6 +1052,9 @@ func (h *Handle) WriteAll(ctx context.Context, writes []TupleWrite) (Revocation,
 		switch w.Operation {
 		case OperationTouch, OperationDelete:
 			if err = w.Tuple.valid(); err == nil {
+				err = h.guest(w.Operation, w.Tuple)
+			}
+			if err == nil {
 				keys[i], err = tupleKey(h.tenant, w.Tuple)
 			}
 		case OperationDeleteRelation:

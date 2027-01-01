@@ -159,6 +159,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Service = append(faults.Service, validateTenancyKey(service)...)
 	faults.Service = append(faults.Service, validateMembers(service)...)
 	faults.Service = append(faults.Service, validateProvisioning(service)...)
+	faults.Service = append(faults.Service, validateGuests(service)...)
 	faults.Entities = append(faults.Entities, validateEntityTenants(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateLockAtMost(service.Entities)...)
 	faults.Service = append(faults.Service, validateTenantlessPaths(service)...)

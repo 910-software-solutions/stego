@@ -112,7 +112,9 @@ type runtimeWiringData struct {
 	// inboxes the worker mode runs (ST-SUP-RC38).
 	Inbox string
 	// Members are the declared roles of the members and the limits of the invitations, or nil (ST-DECL-EN29).
-	Members                                                            *wiredMembers
+	Members *wiredMembers
+	// Guests are the shares of a service with guests, or nil (ST-DECL-EN32).
+	Guests                                                             *wiredGuests
 	Service, DeclarationVersion, SubjectType, ProblemType, ProblemCode string
 	// Telemetry is true when the service has the component otel-tracing: NewService then takes its runtime, whose
 	// instance identity the runtime of the service takes, so each line of one process names one instance (core49
@@ -367,6 +369,11 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 		}
 		data.Members = members
 	}
+	if svc.Tenancy.Guests != nil {
+		if data.Guests, err = wireGuests(svc); err != nil {
+			return nil, ComponentWiring{}, err
+		}
+	}
 	data.Modes = declaredModes(svc.Modes)
 	data.BasePath = strings.TrimSuffix(svc.BasePath, "/")
 	versions, err := apiVersions(svc, in.Wirings)
@@ -475,6 +482,10 @@ func runtimeWiring(in runtimeWiringInput) ([]gen.File, ComponentWiring, error) {
 	tenantRoutes = append(tenantRoutes, tenancy.AdminsRoute(svc.BasePath), tenancy.MyTenantsRoute(svc.BasePath))
 	// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
 	for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
+		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
+	}
+	// The shares of a service with guests.
+	for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests) {
 		tenantRoutes = append(tenantRoutes, o.Route(svc.BasePath))
 	}
 	// The caller's own account and the changes of its sign-ins (ST-SUP-RC27-OC34).

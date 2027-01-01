@@ -150,9 +150,7 @@ func newDownloads(t *testing.T, places int) *downloads {
 		claims["tenant"] = tenantID
 		d.tokens[tenantID] = authntest.Mint(t, authntest.Header("k1"), claims, key)
 	}
-	served := verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		tenanttest.Handler(t, "user", tenantOf(t, r), mux).ServeHTTP(w, r)
-	}))
+	served := tenantInToken(t, verifier, mux)
 	d.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.busy.Add(1)
 		defer d.busy.Add(-1)
@@ -243,7 +241,11 @@ func (d *downloads) reads(t *testing.T, operation string) int {
 // person is the principal of the tokens of the test.
 func (d *downloads) person(t *testing.T) authz.Principal {
 	t.Helper()
-	return mustPrincipal(t, "user:"+accounttest.ID("https://issuer.example", "u-7"))
+	subject, err := authz.AccountSubject("user", accounttest.ID("https://issuer.example", "u-7"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mustPrincipal(t, subject.String())
 }
 
 // idle waits until no request is served: each connection of the server is idle or closed.
@@ -989,24 +991,19 @@ func TestLargeDownload(t *testing.T) {
 	})
 }
 
-// tenantOf gives the tenant that the token of the request names, which the tenant check of a test takes (its middleware
-// has verified the token).
-func tenantOf(t *testing.T, r *http.Request) string {
-	t.Helper()
-	var claims struct {
-		Tenant string `json:"tenant"`
-	}
-	parts := strings.Split(r.Header.Get("Authorization"), ".")
-	if len(parts) != 3 {
-		t.Error("the request has no token of three parts")
-		return ""
-	}
-	text, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err == nil {
-		err = json.Unmarshal(text, &claims)
-	}
-	if err != nil || claims.Tenant == "" {
-		t.Errorf("the token names no tenant: %v", err)
-	}
-	return claims.Tenant
+// tenantInToken serves next behind verifier and the tenant check of a person who belongs to the tenant that the claim
+// tenant of their token names, a claim that only this test reads.
+func tenantInToken(tb testing.TB, verifier *authn.Verifier, next http.Handler) http.Handler {
+	return verifier.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var claims struct {
+			Tenant string `json:"tenant"`
+		}
+		parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
+		payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil || json.Unmarshal(payload, &claims) != nil {
+			tb.Error("the token of the test has no claims")
+			return
+		}
+		tenanttest.Handler(tb, "user", claims.Tenant, next).ServeHTTP(w, r)
+	}))
 }

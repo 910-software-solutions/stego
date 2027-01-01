@@ -18,13 +18,12 @@ import (
 
 // The import paths of the runtime library that the generated code uses.
 const (
-	queryImport  = "github.com/910-software-solutions/stego/registry/runtime/query"
-	auditImport  = "github.com/910-software-solutions/stego/registry/runtime/audit"
-	filesImport  = "github.com/910-software-solutions/stego/registry/runtime/files"
-	authnImport  = "github.com/910-software-solutions/stego/registry/runtime/authn"
-	authzImport  = "github.com/910-software-solutions/stego/registry/runtime/authz"
-	otelImport   = "github.com/910-software-solutions/stego/registry/runtime/otel"
-	tenantImport = "github.com/910-software-solutions/stego/registry/runtime/tenant"
+	queryImport = "github.com/910-software-solutions/stego/registry/runtime/query"
+	auditImport = "github.com/910-software-solutions/stego/registry/runtime/audit"
+	filesImport = "github.com/910-software-solutions/stego/registry/runtime/files"
+	authnImport = "github.com/910-software-solutions/stego/registry/runtime/authn"
+	authzImport = "github.com/910-software-solutions/stego/registry/runtime/authz"
+	otelImport  = "github.com/910-software-solutions/stego/registry/runtime/otel"
 	// commandImport gives ValidUUID, the check of the key form of every entity (ST-SUP-RP10-LC33).
 	commandImport = "github.com/910-software-solutions/stego/registry/runtime/command"
 	protoImport   = "google.golang.org/protobuf/proto"
@@ -533,7 +532,7 @@ func renderServe(m *model) []byte {
 		imports = append(imports, commandImport)
 	}
 	if hasHTTP {
-		imports = append(imports, otelImport, queryImport, tenantImport)
+		imports = append(imports, otelImport, queryImport)
 	} else {
 		imports = append(imports, queryImport)
 	}
@@ -923,12 +922,7 @@ func (h *Handlers) awaitWrite(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		p, err := authz.Person(h.cfg.SubjectType, id)
-		if err != nil {
-			next.ServeHTTP(w, r)
-			return
-		}
-		t, err := tenant.OfRequest(r.Context(), p)
+		t, p, err := authz.OfRequest(r.Context(), h.cfg.SubjectType, id)
 		if err != nil {
 			next.ServeHTTP(w, r)
 			return

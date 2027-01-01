@@ -26,8 +26,9 @@ func checkAccounts(ctx context.Context, db *sql.DB, service, schema string) erro
 }
 
 // checkMembers refuses a database that lacks the list of members that this release reads (ST-SUP-RP04-LC12).
-// With roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15), and for each way to join that they have.
-func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles *MemberRoles) error {
+// With roles it asks for the roles and the invitations too (ST-SUP-RP04-LC15), for each way to join that they have,
+// and with guests for the shares (ST-SUP-RP04-LC23).
+func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles *MemberRoles, guests bool) error {
 	for _, part := range []struct {
 		needed      bool
 		ready       func(ctx context.Context, db *sql.DB, schema string) (bool, error)
@@ -38,6 +39,7 @@ func checkMembers(ctx context.Context, db *sql.DB, service, schema string, roles
 		{roles != nil && len(roles.DomainRoles) > 0, tenant.DomainsReady, "the domains by which people join a tenant", "stego_domains"},
 		{roles != nil && len(roles.DirectoryRoles) > 0, tenant.DirectoryReady, "the directories of the companies", "stego_directories"},
 		{roles.joins(), tenant.CompanyReady, "the sign-ins that open a tenant of a company", "stego_company_sign_in"},
+		{guests, tenant.SharesReady, "the shares of rows and their invitations", "stego_shares"},
 	} {
 		if !part.needed {
 			continue
@@ -71,7 +73,8 @@ var errTenantRequired = errors.New("service: the request names no tenant")
 // tenantRequiredDetail tells a client what is missing, so a proxy that drops the header shows at once.
 const tenantRequiredDetail = "The request must name one tenant in the header " + tenant.Header + ". GET /stego/my-tenants under the base path lists the tenants of the caller."
 
-// admitMember gives ctx with the membership of the verified person of ctx in the tenant that selected names, the values
+// admitMember gives ctx with the membership, or in a service with guests the share, of the verified person of ctx in the
+// tenant that selected names, the values
 // of the header or the metadata key of the request. It never picks a tenant for a request that names none, also when the
 // person has only one. A tenant that the person does not belong to is refused as one that does not exist, and a failed
 // read of the list is an error, so the check fails closed.

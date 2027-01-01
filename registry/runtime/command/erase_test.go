@@ -673,17 +673,17 @@ func TestServeErasedAnswer(t *testing.T) {
 			r.Header.Set("Authorization", "Bearer "+token)
 			r.Header.Set(idempotency.KeyHeader, `"k-serve"`)
 			w := httptest.NewRecorder()
-			verifier.Middleware(tenanttest.Handler(t, "user", "t1", handler)).ServeHTTP(w, r)
+			tenantInToken(t, verifier, handler).ServeHTTP(w, r)
 			return w
 		}
 		call := func() error {
 			var err error
 			r := httptest.NewRequest(http.MethodPost, "/", nil)
 			r.Header.Set("Authorization", "Bearer "+token)
-			verifier.Middleware(tenanttest.Handler(t, "user", "t1", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			tenantInToken(t, verifier, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 				message, _ := structpb.NewStruct(map[string]any{"id": "serve-2"})
 				_, err = rpc(metadata.NewIncomingContext(r.Context(), metadata.Pairs(RPCKeyMetadata, `"k-rpc"`)), message)
-			}))).ServeHTTP(httptest.NewRecorder(), r)
+			})).ServeHTTP(httptest.NewRecorder(), r)
 			return err
 		}
 		if w := post(); w.Code != http.StatusCreated {

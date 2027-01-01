@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
@@ -63,6 +64,10 @@ type Spec struct {
 	// ResourceType is the authorization resource type of the entity. Empty means the entity is not protected: a
 	// declaration that binds an authorization provider gives every entity one (ST-STD-TXN-R18).
 	ResourceType string
+	// Link is true for the link of an entity, which gives only the key of a row and of the row above it: a generated
+	// handler checks the path of a row through it (ST-SUP-RC20-OC24). It has no resource type, and it is the one entity
+	// with no resource type that a guest reads (ST-SUP-RP11-LC31).
+	Link bool
 	// ReadPermission is the permission that the entity declares for read; ListPermission the one for list.
 	ReadPermission string
 	ListPermission string
@@ -476,6 +481,9 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 	if spec.ResourceType != "" && (spec.ReadPermission == "" || spec.ListPermission == "") {
 		return nil, fmt.Errorf("query: the protected entity %s needs a read and a list permission", spec.Name)
 	}
+	if spec.Link && spec.ResourceType != "" {
+		return nil, fmt.Errorf("query: the link %s has a resource type, and a link is read with no decision", spec.Name)
+	}
 	selectList := strings.Join(spec.Columns, ", ")
 	if spec.ResourceType != "" {
 		selectList += ", " + spec.TokenColumn
@@ -637,6 +645,8 @@ type core struct {
 	authz     *authz.Handle
 	audit     *auditor
 	requestID string
+	// decided tells that a decision gave a guest an answer (core.decide).
+	decided atomic.Bool
 	// download is the entity whose file a download route gives, or nil for each other call, and personalFile tells that
 	// the file is personal data.
 	download     *entity

@@ -98,16 +98,20 @@ func (m *MemberRoles) check(p *Provisioning) error {
 	return nil
 }
 
-// serve makes the routes of the members on the command runtime of the provisioning.
+// serve makes the routes of the members on the command runtime of the provisioning, and fixes the limit of the acceptance.
 func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 	recent, err := authn.NewRecentSignIn(m.SignInWithin, m.SignInProof, svc.parts.ProblemType)
 	if err != nil {
 		return nil, fmt.Errorf("service: the sign-in of the members: %w", err)
 	}
 	p := svc.parts.Provisioning
+	if err := svc.door.fixAccept("accept-invitation", p.memberRoute(AcceptInvitationPath)); err != nil {
+		return nil, err
+	}
 	spec := command.MembersSpec{ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
 		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Former: m.Former, Recent: recent,
 		Life: m.Life, OpenInvitations: m.OpenInvitations, MaxMembers: m.MaxMembers, Events: m.Events, Accounts: svc.accounts, Members: svc.tenants.members,
+		Shares:  svc.parts.Guests.spec(svc.parts.Workers.TenantSchema),
 		Cursors: svc.queries}
 	if len(m.DomainRoles) > 0 {
 		spec.Domains = &command.DomainJoin{Roles: m.DomainRoles, Times: svc.domainTimes, AdminClaimWait: m.AdminClaimWait}

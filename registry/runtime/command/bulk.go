@@ -140,6 +140,9 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	}
 	values, ids := make([]view[T], len(rows)), make([]string, len(rows))
 	for i, row := range rows {
+		if err := s.guestWrite(e.spec.Name, row.meta.ID); err != nil {
+			return 0, false, err
+		}
 		values[i], ids[i] = view[T]{value: row.value, meta: row.meta}, row.meta.ID
 		if err := s.changesResource(e.spec.Name, row.meta.ID); err != nil {
 			return 0, false, err
@@ -177,10 +180,10 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	return all, more, nil
 }
 
-// checkDeleteRows refuses a statement DeleteRows that does not take the tenant and the IDs alone.
-func checkDeleteRows(entity, statement string) error {
+// checkRowsStatement refuses the statement name of an entity that does not take the tenant and the IDs alone.
+func checkRowsStatement(entity, name, statement string) error {
 	if statement != "" && (!strings.Contains(statement, "$1") || !strings.Contains(statement, "$2") || strings.Contains(statement, "$3")) {
-		return fmt.Errorf("command: the statement DeleteRows of %s does not take the tenant as $1 and the IDs as $2 alone", entity)
+		return fmt.Errorf("command: the statement %s of %s does not take the tenant as $1 and the IDs as $2 alone", name, entity)
 	}
 	return nil
 }

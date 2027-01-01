@@ -9,6 +9,7 @@
 {"record_id":"ST-DECL-INV121-RL","file":"internal/declaration/role_cover.go"}
 {"record_id":"ST-DECL-INV124-RL","file":"internal/declaration/rate_limit_changes.go"}
 {"record_id":"ST-DECL-INV129-RL","file":"internal/types/api_version.go"}
+{"record_id":"ST-DECL-INV133-RL","file":"internal/compiler/base_shares.go"}
 {"record_id":"ST-DECL-INV22-RL","file":"internal/declaration/granted.go"}
 {"record_id":"ST-DECL-INV37-RL","file":"internal/declaration/operation.go"}
 {"record_id":"ST-DECL-QRY01-H","file":"internal/declaration/old_names.go"}
@@ -83,6 +84,8 @@
 {"record_id":"ST-GL04","file":"internal/openapicontract/resume.go"}
 {"record_id":"ST-GL19","file":"internal/slot/proto.go"}
 {"record_id":"ST-GL19","file":"internal/slot/scaffold.go"}
+{"record_id":"ST-GL22","file":"internal/compiler/guest_wiring.go"}
+{"record_id":"ST-GL22","file":"internal/compiler/guests_test_build.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/member_wiring.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/rate_limits.go"}
 {"record_id":"ST-GL22","file":"internal/compiler/runtime_wiring.go.tmpl"}
@@ -124,6 +127,7 @@
 {"record_id":"ST-SUP-RC20-G01","file":"internal/generator/restapi/writable.go"}
 {"record_id":"ST-SUP-RC20-G04","file":"internal/generator/restapi/join_openapi.go"}
 {"record_id":"ST-SUP-RC20-G04","file":"internal/generator/restapi/members_openapi.go"}
+{"record_id":"ST-SUP-RC20-G04","file":"internal/generator/restapi/shares_openapi.go"}
 {"record_id":"ST-SUP-RC24-G01","file":"cmd/stego/testdata/tree_clients/plain.mts"}
 {"record_id":"ST-SUP-RC24-G01","file":"cmd/stego/testdata/tree_clients/usage.mts"}
 {"record_id":"ST-SUP-RC24-G01","file":"internal/generator/typescriptsdk/testdata/usage.mts"}

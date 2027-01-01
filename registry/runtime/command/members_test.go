@@ -63,7 +63,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	spec := MembersSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", Permission: "manage_members", View: "see_members",
 		Roles: map[string]MemberRole{"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}}, "manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},
 			"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Contributor"}},
-		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Accounts: f.accounts, Cursors: cursors}
+		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Accounts: f.accounts, Cursors: cursors, Shares: orderShares()}
 	if change != nil {
 		change(&spec)
 	}

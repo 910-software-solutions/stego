@@ -487,6 +487,9 @@ func (d *deriver) dataModel() {
 		for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
 			m.Actions = append(m.Actions, ArchAction{ID: memberAction(o), Kind: memberActionKind(o), Name: o.Name, Fills: []string{}, Source: ArchSource{Declaration: "tenancy.members"}})
 		}
+		for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests) {
+			m.Actions = append(m.Actions, ArchAction{ID: memberAction(o), Kind: memberActionKind(o), Name: o.Name, Fills: []string{}, Source: ArchSource{Declaration: "tenancy.guests"}})
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package declaration
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -84,27 +85,6 @@ func validateMembers(service *types.ServiceDeclaration) []ValidationError {
 			fault(rolePath(role)+".label", label, "the label of the role %s has a control character, a space at an end, or more than %d bytes", role, maxRoleLabelSize)
 		}
 	}
-	for _, d := range []struct {
-		path, stated, value string
-		low, high           time.Duration
-		text                string
-	}{
-		{membersPath + ".recent_sign_in.within", members.RecentSignIn.Within, members.RecentSignIn.Age(), minSignInWithin, maxSignInWithin, "the age of a recent sign-in is from 1m to 24h, in whole seconds"},
-		{membersPath + ".invitation_life", members.InvitationLife, members.Life(), minInvitationLife, maxInvitationLife, "the life of an invitation is from 1h to 168h, in whole seconds"},
-	} {
-		if value, err := time.ParseDuration(d.value); err != nil || value < d.low || value > d.high || value%time.Second != 0 {
-			fault(d.path, d.stated, "%s, and the declaration states %q", d.text, d.stated)
-		}
-	}
-	for _, n := range []struct {
-		key  string
-		n    int
-		high int
-	}{{"open_invitations", members.Open(), maxOpenInvitations}, {"max_members", members.Most(), maxTenantMembers}} {
-		if n.n < 1 || n.n > n.high {
-			fault(membersPath+"."+n.key, strconv.Itoa(n.n), "%s is from 1 to %d", n.key, n.high)
-		}
-	}
 	if members.Join != nil {
 		domain, directory := members.Join.Domain, members.Join.Directory
 		if domain == nil && directory == nil {
@@ -120,13 +100,46 @@ func validateMembers(service *types.ServiceDeclaration) []ValidationError {
 			faults = append(faults, joinFaults(members, provisioning.Admin, "directory", directory.Roles)...)
 		}
 	}
-	const proof = membersPath + ".recent_sign_in.proof"
-	switch recent := members.RecentSignIn; {
+	return append(faults, invitationFaults(membersPath, members.RecentSignIn, members.InvitationLife, []invitationCount{{"open_invitations", members.Open(), maxOpenInvitations}, {"max_members", members.Most(), maxTenantMembers}})...)
+}
+
+// invitationCount is one number of the members or of the guests, from 1 to high.
+type invitationCount struct {
+	key     string
+	n, high int
+}
+
+// invitationFaults holds the demand of a recent sign-in, the life of an invitation and counts, which the members and the
+// guests of a tenant state alike at path (ST-DECL-INV122).
+func invitationFaults(path string, recent types.RecentSignIn, life string, counts []invitationCount) []ValidationError {
+	var faults []ValidationError
+	fault := func(path, found, format string, args ...any) {
+		faults = append(faults, membersFault("service", path, found, format, args...))
+	}
+	for _, d := range []struct {
+		path, stated, value string
+		low, high           time.Duration
+		text                string
+	}{
+		{path + ".recent_sign_in.within", recent.Within, recent.Age(), minSignInWithin, maxSignInWithin, "the age of a recent sign-in is from 1m to 24h, in whole seconds"},
+		{path + ".invitation_life", life, cmp.Or(life, types.DefaultInvitationLife), minInvitationLife, maxInvitationLife, "the life of an invitation is from 1h to 168h, in whole seconds"},
+	} {
+		if value, err := time.ParseDuration(d.value); err != nil || value < d.low || value > d.high || value%time.Second != 0 {
+			fault(d.path, d.stated, "%s, and the declaration states %q", d.text, d.stated)
+		}
+	}
+	for _, n := range counts {
+		if n.n < 1 || n.n > n.high {
+			fault(path+"."+n.key, strconv.Itoa(n.n), "%s is from 1 to %d", n.key, n.high)
+		}
+	}
+	proof := path + ".recent_sign_in.proof"
+	switch {
 	case recent.ProofClaim() != types.SignInByAuthTime && recent.ProofClaim() != types.SignInByIssuedAt:
 		fault(proof, recent.Proof, "the proof %q of a recent sign-in is not auth_time or issued_at", recent.Proof)
 		faults[len(faults)-1].Allowed = []string{types.SignInByAuthTime, types.SignInByIssuedAt}
 	case recent.ProofClaim() == types.SignInByIssuedAt && strings.TrimSpace(recent.Reason) == "":
-		fault(membersPath+".recent_sign_in.reason", "", "the proof issued_at takes the age of the token, and a thief who can renew a token passes it; state the reason in recent_sign_in.reason, or take the proof auth_time")
+		fault(path+".recent_sign_in.reason", "", "the proof issued_at takes the age of the token, and a thief who can renew a token passes it; state the reason in recent_sign_in.reason, or take the proof auth_time")
 	}
 	return faults
 }

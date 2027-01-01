@@ -48,6 +48,7 @@ func tenancySettings(service *types.ServiceDeclaration) []Setting {
 		settings = append(settings, key)
 	}
 	settings = append(settings, memberSettings(tenancy.Members)...)
+	settings = append(settings, guestSettings(tenancy.Guests)...)
 	settings = append(settings, stated("tenancy.reason", tenancy.Reason)...)
 	if p := tenancy.Provisioning; p != nil && p.Omitted {
 		for _, part := range [][2]string{{"resource_type", p.ResourceType}, {"provision", p.Provision}, {"retire", p.Retire}, {"admin", p.Admin},
@@ -126,15 +127,7 @@ func memberSettings(members *types.TenantMembers) []Setting {
 		settings = append(settings, resolved(path+"roles."+role+".given_by", members.Roles[role].GivenBy, members.Permission))
 		settings = append(settings, stated(path+"roles."+role+".label", members.Roles[role].Label)...)
 	}
-	number := func(n *int) string {
-		if n == nil {
-			return ""
-		}
-		return strconv.Itoa(*n)
-	}
-	settings = append(settings, resolved(path+"recent_sign_in.within", members.RecentSignIn.Within, types.DefaultSignInWithin),
-		resolved(path+"recent_sign_in.proof", members.RecentSignIn.Proof, types.SignInByAuthTime))
-	settings = append(settings, stated(path+"recent_sign_in.reason", members.RecentSignIn.Reason)...)
+	settings = append(settings, invitationSettings(path, members.RecentSignIn, members.InvitationLife, members.OpenInvitations)...)
 	if roles := members.DomainRoles(); len(roles) > 0 {
 		settings = append(settings, stated(path+"join.domain.roles", strings.Join(roles, ", "))...)
 		settings = append(settings, resolved(path+"join.domain.admin_claim_wait", members.Join.Domain.AdminClaimWait, "0s"))
@@ -142,7 +135,32 @@ func memberSettings(members *types.TenantMembers) []Setting {
 	if roles := members.DirectoryRoles(); len(roles) > 0 {
 		settings = append(settings, stated(path+"join.directory.roles", strings.Join(roles, ", "))...)
 	}
-	return append(settings, resolved(path+"invitation_life", members.InvitationLife, types.DefaultInvitationLife),
-		resolved(path+"open_invitations", number(members.OpenInvitations), strconv.Itoa(types.DefaultOpenInvitations)),
-		resolved(path+"max_members", number(members.MaxMembers), strconv.Itoa(types.DefaultMaxMembers)))
+	return append(settings, numberSetting(path+"max_members", members.MaxMembers, types.DefaultMaxMembers))
+}
+
+// guestSettings resolves the guests of a tenant, or nothing for a service with none (ST-DECL-EN32).
+func guestSettings(guests *types.TenantGuests) []Setting {
+	if guests == nil {
+		return nil
+	}
+	const path = "tenancy.guests."
+	settings := append(stated(path+"permission", guests.Permission), invitationSettings(path, guests.RecentSignIn, guests.InvitationLife, guests.OpenInvitations)...)
+	return append(settings, numberSetting(path+"max_guests", guests.MaxGuests, types.DefaultMaxGuests), numberSetting(path+"max_people", guests.MaxPeople, types.DefaultMaxPeople))
+}
+
+// invitationSettings resolves the sign-in and the limits of the invitations, which the members and the guests state
+// alike at path.
+func invitationSettings(path string, recent types.RecentSignIn, life string, open *int) []Setting {
+	settings := []Setting{resolved(path+"recent_sign_in.within", recent.Within, types.DefaultSignInWithin), resolved(path+"recent_sign_in.proof", recent.Proof, types.SignInByAuthTime)}
+	settings = append(settings, stated(path+"recent_sign_in.reason", recent.Reason)...)
+	return append(settings, resolved(path+"invitation_life", life, types.DefaultInvitationLife), numberSetting(path+"open_invitations", open, types.DefaultOpenInvitations))
+}
+
+// numberSetting resolves a number that a declaration may leave out.
+func numberSetting(path string, n *int, preset int) Setting {
+	text := ""
+	if n != nil {
+		text = strconv.Itoa(*n)
+	}
+	return resolved(path, text, strconv.Itoa(preset))
 }

@@ -463,6 +463,8 @@ type Place struct {
 type place struct {
 	tenant  Tenant
 	signIns string
+	// guest tells that the person has a share there and is no member.
+	guest bool
 }
 
 // opens tells whether signIn, the permanent ID of a sign-in or empty, opens p.

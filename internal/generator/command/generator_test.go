@@ -580,6 +580,23 @@ func TestContract(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-DECL-INV133-T A relation of the caller that admits a guest says so to the runtime, in a service with guests only", func(t *testing.T) {
+		ctx := commandContext(t, declaration(t), commandSlot)
+		schema := strings.Replace(schemaZed, "relation creator: user\n", "relation creator: user | guest\n", 1)
+		if schema == schemaZed {
+			t.Fatal("the schema has no relation creator: user")
+		}
+		ctx.Inputs = map[string][]byte{"proto/orders.proto": []byte(ordersProto), "authz/schema.zed": []byte("definition guest {}\n" + schema)}
+		const marked, plain = `{Relation: "creator", SubjectType: "user", Guest: true},`, `{Relation: "creator", SubjectType: "user"},`
+		if contract := string(generated(t, ctx)["commands/commands.go"]); !strings.Contains(contract, plain) || strings.Contains(contract, "Guest: true") {
+			t.Errorf("a service with no guests marks a relation:\n%s", contract)
+		}
+		ctx.Tenancy.Guests = &types.TenantGuests{Permission: "see_guests"}
+		if contract := string(generated(t, ctx)["commands/commands.go"]); !strings.Contains(contract, marked) || strings.Count(contract, "Guest: true") != 1 {
+			t.Errorf("want only the relation creator marked:\n%s", contract)
+		}
+	})
+
 	t.Run("ST-SUP-RC29-OC05-T05 Each declared relationship of an entity is in its Relationships list", func(t *testing.T) {
 		files := generated(t, commandContext(t, declaration(t), commandSlot))
 		contract := string(files["commands/commands.go"])

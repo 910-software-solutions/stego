@@ -185,7 +185,8 @@ func membershipProject(t *testing.T, schema, service string) (*wiringProject, st
 func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []string) {
 	t.Helper()
 	postgres := tlsPostgres(t)
-	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go"} {
+	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go",
+		"membership_wiring/check/guests_test.go": "guests_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -279,4 +280,58 @@ func checkRolesWiring(t *testing.T, p *wiringProject) {
 			}
 		}
 	})
+}
+
+// guestsService and guestsSchema are the service of the membership test whose documents a person can share with a guest
+// (ST-DECL-EN32): a partner writes notes under the document, and a reader only reads. Each member of the tenant may be a
+// viewer at once, by the wildcard of the members, which a guest must never pass.
+var (
+	guestsService = strings.NewReplacer("authorization:\n", "  guests: {permission: see_guests, max_people: 3}\nauthorization:\n",
+		"collections:\n", `    shares:
+      partner: {given_by: edit}
+      reader: {given_by: edit}
+  - name: Note
+    fields:
+      - {name: document_id, type: ref, to: Document}
+      - {name: text, type: string, min_length: 1, max_length: 255}
+    resource_type: note
+    permissions: {create: public, read: view, update: edit, delete: edit, list: view}
+    public_reasons: {create: decided on contribute of its document}
+    references:
+      document_id: {relation: document, permission: contribute}
+    relationships:
+      - {relation: author, subject_source: caller, subject_type: user}
+collections:
+  notes:
+    entity: Note
+    scope: {document_id: Document}
+    operations: [create, read, update, delete, list]
+`).Replace(membershipService)
+	guestsSchema = strings.NewReplacer("definition user {}\n", "definition user {}\n\ndefinition guest {}\n", "	permission create_document = admin\n", "	permission create_document = admin\n	permission see_guests = admin\n",
+		"	relation viewer: user\n", "	relation viewer: user | user:*\n	relation partner: user | guest\n	relation reader: user | guest\n	permission contribute = owner + partner\n",
+		"	permission view = owner + viewer\n", "	permission view = owner + viewer + partner + reader\n",
+		"// The operators who", "definition note {\n	relation document: document\n	relation author: user | guest\n	permission view = document->view\n	permission edit = (author + document->edit) & document->contribute\n}\n\n// The operators who").Replace(membershipSchema)
+)
+
+// guestsChecks are the checks of the generated service that TestGuestsWiring runs.
+var guestsChecks = []string{
+	"ST-SUP-RC27-OC39-T04 A person of another tenant accepts one row, reads it and nothing else on any route, and the end takes it away, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC40-T02 A delete of the row ends its shares and its open invitations, a caller guesses 10 secrets in a minute, and no row holds a secret",
+	"ST-SUP-RP04-LC23-T08 A guest gets nothing of another row by any operation of the document, also after one of two shares ended and with a wildcard of the members, and writes under their own row",
+}
+
+// The proof of the shares through the stego binary: as TestMembershipWiring, with tenancy.guests and no members.
+func TestGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, guestsSchema, guestsService)
+	wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
+	for _, want := range []string{`Permission: "see_guests",`, `GivenBy: map[string]string{"partner": "edit", "reader": "edit"}`, `FOR KEY SHARE`, "MaxGuests: 1000, MaxPeople: 3,"} {
+		if !strings.Contains(wiring, want) {
+			t.Errorf("the generated wiring holds no %s", want)
+		}
+	}
+	checkMembership(t, p, binary, "TestGuests", guestsChecks)
 }

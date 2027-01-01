@@ -183,7 +183,7 @@ func (m *members) directoryKey(ctx context.Context, text string, prefixes ...str
 		digest := sha256.Sum256([]byte(text))
 		known, err := m.Directory.secrets.known(ctx, m.rt.cfg.DB, m.Schema, digest)
 		if err != nil {
-			return tenant.DirectoryKey{}, m.failed(err, "the directory of a secret was not read")
+			return tenant.DirectoryKey{}, memberFailed(err, "the directory of a secret was not read")
 		}
 		if !known {
 			break
@@ -193,7 +193,7 @@ func (m *members) directoryKey(ctx context.Context, text string, prefixes ...str
 			break
 		}
 		if err != nil {
-			return tenant.DirectoryKey{}, m.failed(err, "the directory of a secret was not read")
+			return tenant.DirectoryKey{}, memberFailed(err, "the directory of a secret was not read")
 		}
 		return key, nil
 	}
@@ -342,7 +342,7 @@ func (m *members) scimWrite(c scimCall, write func(ctx context.Context, tx *sql.
 		if errors.As(err, &refused) {
 			return refused
 		}
-		return m.changeError(err, hooked)
+		return memberChangeError(err, hooked)
 	}
 	if done.more {
 		return m.settleRest(c.r.Context(), by, c.key.Tenant)

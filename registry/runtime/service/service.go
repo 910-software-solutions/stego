@@ -172,6 +172,10 @@ type Parts struct {
 	// roles and remove each other, on the routes of MemberRoute. With none, no route of theirs exists and the database gets
 	// no table of roles.
 	Members *MemberRoles
+	// Guests is given for a service with an entity whose rows can be shared with a person who is no member: the tenant
+	// check then also admits a person with a live share, as a guest (ST-SUP-RP04-LC23). With none, no person is a guest and
+	// the database gets no table of shares.
+	Guests *Guests
 	// SchemaText is the authorization schema text of the release, the text that its migration job writes
 	// (Migration.Schema). New computes its canonical digest once, and the command runtimes decide a reference to a row
 	// that a Create of the same attempt wrote by the record of that create only while SpiceDB serves a schema of that
@@ -615,6 +619,11 @@ func New(ctx context.Context, s Settings, p Parts) (_ *Service, err error) {
 			return nil, err
 		}
 	}
+	if p.Guests != nil {
+		if svc.tenants.shares, err = p.Guests.serve(svc); err != nil {
+			return nil, err
+		}
+	}
 	// The parked-message list and resolve of an operator, which the generated code serves in the api mode only
 	// (ST-SUP-RP14-LC09, ST-SUP-RP14-LC10).
 	svc.version = s.ServiceVersion
@@ -650,7 +659,7 @@ func checkMigrations(ctx context.Context, db *sql.DB, p Parts) error {
 	if err := checkAccounts(ctx, db, p.Service, p.Workers.TenantSchema); err != nil {
 		return databaseFault(err)
 	}
-	return databaseFault(checkMembers(ctx, db, p.Service, p.Workers.TenantSchema, p.Members))
+	return databaseFault(checkMembers(ctx, db, p.Service, p.Workers.TenantSchema, p.Members, p.Guests != nil))
 }
 
 // checkRelease reads the migration ledger as the runtime role and refuses a database whose ledger is not there, that

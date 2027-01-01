@@ -350,7 +350,7 @@ func (m *members) endDomain(r *http.Request, body []byte, _ string) (*memberChan
 func (m *members) listDomains(ctx context.Context, q tenant.Querier, _ *http.Request, b Bound) ([]byte, error) {
 	rows, err := tenant.Domains(ctx, q, m.Schema, b.Tenant)
 	if err != nil {
-		return nil, m.failed(err, "the domains were not read")
+		return nil, memberFailed(err, "the domains were not read")
 	}
 	items := make([]domainItem, len(rows))
 	for i, row := range rows {
@@ -440,7 +440,7 @@ func (m *members) joinable(w http.ResponseWriter, r *http.Request) {
 	}
 	items, err := m.openTo(r.Context(), joiner, identity)
 	if err != nil {
-		o := memberOutcome(m.failed(err, "the tenants that a person may join were not read"))
+		o := memberOutcome(memberFailed(err, "the tenants that a person may join were not read"))
 		otel.SetErrorCode(r.Context(), o.AnswerCode())
 		m.rt.writeProblem(w, o.Status, "", o.AnswerCode())
 		return
@@ -519,7 +519,7 @@ func (m *members) joinByDirectory(ctx context.Context, req Request, caller authn
 	j := directoryJoiner(person, caller)
 	open, err := tenant.JoinableByDirectory(ctx, m.rt.cfg.DB, m.Schema, j, m.Directory.Roles)
 	if err != nil {
-		return Result{}, tenantRevocation{}, m.failed(err, "the directories that admit a person were not read")
+		return Result{}, tenantRevocation{}, memberFailed(err, "the directories that admit a person were not read")
 	}
 	at := slices.IndexFunc(open, func(o tenant.DirectoryJoinable) bool { return o.Tenant.ID() == id })
 	if at < 0 {
@@ -570,7 +570,7 @@ func (m *members) joinByDirectory(ctx context.Context, req Request, caller authn
 func (m *members) joinByDomain(ctx context.Context, req Request, caller authn.Identity, joiner tenant.Joiner, id string) (Result, tenantRevocation, error) {
 	open, err := tenant.JoinableTenants(ctx, m.rt.cfg.DB, m.Schema, joiner, m.Domains.Roles, m.Domains.Times.Sight)
 	if err != nil {
-		return Result{}, tenantRevocation{}, m.failed(err, "the tenants that a person may join were not read")
+		return Result{}, tenantRevocation{}, memberFailed(err, "the tenants that a person may join were not read")
 	}
 	at := slices.IndexFunc(open, func(o tenant.Joinable) bool { return o.Tenant.ID() == id })
 	if at < 0 {
@@ -635,7 +635,7 @@ func (m *members) checked(ctx context.Context, d tenant.DueDomain, sight tenant.
 		return nil
 	}})
 	if err != nil {
-		return tenant.DomainCheck{}, m.changeError(err, hooked)
+		return tenant.DomainCheck{}, memberChangeError(err, hooked)
 	}
 	return check, nil
 }

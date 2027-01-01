@@ -126,10 +126,12 @@ func holdsNothing(value any) bool {
 func (s *state) settleAnswers(ctx context.Context, answer *idempotency.Response) error {
 	const step = "close the stored answers"
 	stores := answer != nil && s.keepsAnswer() && !transient(*answer) && holdsContent(answer.Body)
-	if len(s.erased) > 0 {
+	if len(s.erased)+len(s.unguested) > 0 {
 		if err := s.closeAnswers(ctx, step); err != nil {
 			return err
 		}
+	}
+	if len(s.erased) > 0 {
 		if len(s.deleted) > 0 || s.answerHolds == "" {
 			s.answerClosed = stores
 			return nil
@@ -222,7 +224,8 @@ func (s *state) unchanged(ctx context.Context, held *heldRows) (bool, error) {
 	return same == len(ids), nil
 }
 
-// closeAnswers closes, for each row that the attempt erased, the stored answers that can hold it.
+// closeAnswers closes, for each row that the attempt erased, the stored answers that can hold it, and each one of a guest
+// who lost a share with a deleted row, as the end of the share by a request does.
 func (s *state) closeAnswers(ctx context.Context, step string) error {
 	if err := s.setLockTimeout(ctx); err != nil {
 		return s.fail(ctx, step, err)
@@ -240,6 +243,12 @@ func (s *state) closeAnswers(ctx context.Context, step string) error {
 	}
 	if _, err := idempotency.CloseAnswers(ctx, rowsTx{s}, erasure); err != nil {
 		return s.fail(ctx, step, err)
+	}
+	if len(s.unguested) > 0 {
+		erasure.Rows, erasure.Principals = nil, s.unguested
+		if _, err := idempotency.CloseAnswers(ctx, rowsTx{s}, erasure); err != nil {
+			return s.fail(ctx, step, err)
+		}
 	}
 	return nil
 }
