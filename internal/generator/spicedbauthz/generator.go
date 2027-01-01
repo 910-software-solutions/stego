@@ -342,6 +342,15 @@ func read(ctx gen.Context) (plan, error) {
 			}
 			p.Tenants = append(p.Tenants, plan)
 		}
+		// The shares of a service with guests. Each is decided by the runtime: on the row, on the permission of the guests, or
+		// on nothing where it gives only what is the caller's own.
+		for _, o := range tenancy.ShareOperations(ctx.Tenancy.Guests) {
+			plan := tenantPlan{Operation: o.Name, Permission: o.Permission, Route: o.Route(ctx.BasePath), Tenant: "shares"}
+			if o.Permission != "" {
+				plan.ResourceType = provisioning.ResourceType
+			}
+			p.Tenants = append(p.Tenants, plan)
+		}
 		// The caller's own account, which needs no decision either: each route gives and changes only what is the caller's
 		// own (ST-SUP-RC27-OC34).
 		readAccount, addSignIn, detachSignIn := tenancy.AccountRoutes(ctx.BasePath)

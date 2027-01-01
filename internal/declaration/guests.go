@@ -114,10 +114,8 @@ func validateGuests(service *types.ServiceDeclaration) []ValidationError {
 	case types.PermissionPublic:
 		fault(guestsPath+".permission", guests.Permission, "the guests name the permission public, so each member could see all guests and end each share; name a permission of the schema, such as see_guests")
 	}
-	for _, n := range []struct {
-		key     string
-		n, high int
-	}{{"max_guests", guests.Guests(), maxGuests}, {"max_people", guests.People(), maxPeople}} {
+	faults = append(faults, invitationFaults(guestsPath, guests.RecentSignIn, guests.InvitationLife, []invitationCount{{"open_invitations", guests.Open(), maxOpenInvitations}})...)
+	for _, n := range []invitationCount{{"max_guests", guests.Guests(), maxGuests}, {"max_people", guests.People(), maxPeople}} {
 		if n.n < 1 || n.n > n.high {
 			fault(guestsPath+"."+n.key, strconv.Itoa(n.n), "%s is a whole number from 1 to %d", n.key, n.high)
 		}

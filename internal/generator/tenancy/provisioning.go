@@ -26,6 +26,14 @@ const (
 	SetMemberRolesPath     = MembersPath + "/roles"
 	RemoveMemberPath       = MembersPath + "/remove"
 	LeaveTenantPath        = MembersPath + "/leave"
+	// The routes of the shares of a service with guests.
+	ShareInvitationsPath = "/stego/share-invitations"
+	WithdrawSharePath    = ShareInvitationsPath + "/{id}/withdraw"
+	AcceptSharePath      = ShareInvitationsPath + "/accept"
+	SharesPath           = "/stego/shares"
+	EndSharePath         = SharesPath + "/end"
+	LeaveSharePath       = SharesPath + "/leave"
+	MySharesPath         = "/stego/my-shares"
 	// MyAccountPath is the path of the caller's own account, AddSignInPath of the addition of a sign-in to it, and
 	// DetachSignInPath of the end of one (ST-SUP-RC27-OC34). The path value signInId is the one that the service runtime reads.
 	MyAccountPath    = "/stego/my-account"
@@ -58,6 +66,14 @@ const (
 	SetMemberRolesOperation     = "set-member-roles"
 	RemoveMemberOperation       = "remove-member"
 	LeaveTenantOperation        = "leave-tenant"
+	// The operations of the shares of a service with guests.
+	ShareRowOperation      = "share-row"
+	WithdrawShareOperation = "withdraw-share"
+	AcceptShareOperation   = "accept-share"
+	ListSharesOperation    = "list-shares"
+	EndShareOperation      = "end-share"
+	LeaveShareOperation    = "leave-share"
+	MySharesOperation      = "my-shares"
 	// MyAccountOperation is the caller's own account, and the two others the changes of its sign-ins (ST-SUP-RC27-OC34).
 	MyAccountOperation    = "my-account"
 	AddSignInOperation    = "add-sign-in"
@@ -87,6 +103,24 @@ func MemberOperations(m *types.TenantMembers) []MemberOperation {
 		{SetMemberRolesOperation, "POST", SetMemberRolesPath, m.Permission},
 		{RemoveMemberOperation, "POST", RemoveMemberPath, m.Permission},
 		{LeaveTenantOperation, "POST", LeaveTenantPath, ""},
+	}
+}
+
+// ShareOperations gives the operations of the shares of a tenant with the guests g, or none when the declaration states
+// none. The permission of one is that of the guests, which the list of all shares needs; a share of one row is decided on
+// the permission of the row that gives it too, and the operations with no permission give only what is the caller's own.
+func ShareOperations(g *types.TenantGuests) []MemberOperation {
+	if g == nil {
+		return nil
+	}
+	return []MemberOperation{
+		{ShareRowOperation, "POST", ShareInvitationsPath, ""},
+		{WithdrawShareOperation, "POST", WithdrawSharePath, g.Permission},
+		{AcceptShareOperation, "POST", AcceptSharePath, ""},
+		{ListSharesOperation, "GET", SharesPath, g.Permission},
+		{EndShareOperation, "POST", EndSharePath, g.Permission},
+		{LeaveShareOperation, "POST", LeaveSharePath, ""},
+		{MySharesOperation, "GET", MySharesPath, ""},
 	}
 }
 

@@ -38,6 +38,12 @@ type TenantGuests struct {
 	MaxGuests *int `yaml:"max_guests,omitempty" json:"MaxGuests,omitempty"`
 	// MaxPeople is the most people that one row is shared with, from 1 to 100. Nil means DefaultMaxPeople.
 	MaxPeople *int `yaml:"max_people,omitempty" json:"MaxPeople,omitempty"`
+	// RecentSignIn is how recent the sign-in of a person must be who shares a row or ends a share of another person.
+	RecentSignIn RecentSignIn `yaml:"recent_sign_in,omitempty" json:"RecentSignIn,omitempty"`
+	// InvitationLife is how long an invitation to a row is good, from 1h to 168h. Empty means DefaultInvitationLife.
+	InvitationLife string `yaml:"invitation_life,omitempty" json:"InvitationLife,omitempty"`
+	// OpenInvitations is the most open invitations to rows of a tenant, from 1 to 1,000. Nil means DefaultOpenInvitations.
+	OpenInvitations *int `yaml:"open_invitations,omitempty" json:"OpenInvitations,omitempty"`
 }
 
 // The numbers of the guests that a declaration does not state (ST-DECL-EN32).
@@ -60,6 +66,17 @@ func (g TenantGuests) People() int {
 		return DefaultMaxPeople
 	}
 	return *g.MaxPeople
+}
+
+// Life gives the stated life of an invitation to a row, or the default.
+func (g TenantGuests) Life() string { return cmp.Or(g.InvitationLife, DefaultInvitationLife) }
+
+// Open gives the stated most open invitations to rows of a tenant, or the default.
+func (g TenantGuests) Open() int {
+	if g.OpenInvitations == nil {
+		return DefaultOpenInvitations
+	}
+	return *g.OpenInvitations
 }
 
 // DefaultTenantKey is the field that holds the tenant identifier when a declaration omits its tenancy: the column name

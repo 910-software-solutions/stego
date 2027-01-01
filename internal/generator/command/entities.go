@@ -1162,6 +1162,10 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 		w.f("\tLockAtMost: %d,\n", bound)
 		w.f("\tDeleteRows: %q,\n", fmt.Sprintf("DELETE FROM public.%s WHERE %s = $1 AND \"id\" = ANY($2::uuid[])", quote(e.table), quote(tenantKey)))
 	}
+	if len(e.decl.Shares) > 0 {
+		// Each delete of a row ends its shares and its open invitations (ST-SUP-RP04-LC23).
+		w.f("\tEndShares: %q,\n", fmt.Sprintf("SELECT \"public\".stego_end_shares_of($1, '%s', $2)", e.decl.Name))
+	}
 	renderFiles(w, e)
 	w.f("\tSelect: %q,\n\tSelectForUpdate: %q,\n\tSelectForDelete: %q,\n", selectRow, forUpdate, forDelete)
 	w.f("\tInsert: %q,\n\tUpdate: %q,\n\tDelete: %q,\n", insert, update, remove)

@@ -387,6 +387,11 @@ func (d *deriver) access() error {
 				add(memberAction(o), p.ResourceType, o.Permission, "tenancy.members")
 			}
 		}
+		for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests) {
+			if o.Permission != "" {
+				add(memberAction(o), p.ResourceType, o.Permission, "tenancy.guests")
+			}
+		}
 	}
 	permissions := map[string]bool{}
 	roles := map[string]ArchRole{}
