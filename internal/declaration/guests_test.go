@@ -1,6 +1,7 @@
 package declaration
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -286,6 +287,26 @@ func TestGuests(t *testing.T) {
 			if s := got["tenancy.guests."+path]; s.Value != value || !s.Default {
 				t.Errorf("tenancy.guests.%s is %+v, want the default %s", path, s, value)
 			}
+		}
+	})
+	t.Run("ST-DECL-EN32 The example of the guide passes, with each setting, and its schema compiles", func(t *testing.T) {
+		guide, err := os.ReadFile("../../docs/guests.md")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rest, _ := strings.Cut(string(guide), "```yaml\n")
+		declared, rest, _ := strings.Cut(rest, "```")
+		_, rest, _ = strings.Cut(rest, "```\n")
+		schema, _, _ := strings.Cut(rest, "```")
+		service := types.ServiceDeclaration{Authorization: &types.Authorization{Provider: "spicedb", SchemaPath: "schema.zed", SubjectFromIdentity: "user"}}
+		if err := yaml.Unmarshal([]byte(declared), &service); err != nil {
+			t.Fatal(err)
+		}
+		if faults := validateGuests(&service); len(faults) != 0 || service.Tenancy.Guests == nil || len(service.Entities[0].Shares) != 2 {
+			t.Errorf("the example gives %+v", faults)
+		}
+		if _, err := CompileAuthzSchema("schema.zed", []byte("definition user {}\n"+schema)); err != nil {
+			t.Error(err)
 		}
 	})
 	t.Run("ST-DECL-EN32 Guests are refused as long as no part of the service serves them, and the numbers have defaults", func(t *testing.T) {

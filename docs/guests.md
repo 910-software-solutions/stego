@@ -130,8 +130,8 @@ A firm works for a client. The client has no tenant, and never had an account.
   of the row, the guest reads the IDs of the members who changed or opened it.
 - A field that you fill with a name or an e-mail address shows it to each guest who reads the row.
 - A guest cannot move a row: a change of a reference through which rights come to the row answers 404.
-- A command or a query of yours that returns data which it read with its own SQL, or a text with a name in it, shows
-  that to the guest. STEGO refuses a query that decided nothing, and it cannot read what your text says.
+- The answer of a command or a query of yours holds what its fill puts in it. STEGO refuses an answer in which no
+  permission was decided, and it does not read the text. So put nothing of another row in it.
 
 ## See what each share opens
 
