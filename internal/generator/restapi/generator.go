@@ -1554,6 +1554,8 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		itemOps := make(map[string]openAPIOperation)
 		// below are the operations of the paths below a row, by the end of the path.
 		below := map[string]map[string]openAPIOperation{}
+		// beside are those of the paths below the collection that name no row, such as the top level of a tree.
+		beside := map[string]map[string]openAPIOperation{}
 
 		shown := entityMap[eb.Entity].WrittenName()
 		collPascal := collectionToPascalCase(eb.Name)
@@ -1827,7 +1829,12 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				spec.Components.Schemas[name] = item
 			}
 			for path, op := range operations {
-				spec.Paths[path] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationHeaders("get", op)}}
+				served := map[string]openAPIOperation{"get": revocationHeaders("get", op)}
+				if end, ok := strings.CutPrefix(path, itemPath); ok {
+					below[end] = served
+				} else {
+					beside[strings.TrimPrefix(path, collectionPath)] = served
+				}
 			}
 		}
 		if e := entityMap[eb.Entity]; meetsArchive(e, entities) {
@@ -1856,26 +1863,22 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		}
 		for _, f := range entityMap[eb.Entity].FileFields() {
 			if servesFiles(eb) {
-				file := fileOperations(eb, entityMap[eb.Entity], f, parentParams)
-				below["/"+f.Name] = file
-				if f.KeepsVersions() {
-					for rest, op := range versionOperations(eb, entityMap[eb.Entity], f, file, parentParams, responseFormat == "envelope") {
-						below["/"+f.Name+rest] = map[string]openAPIOperation{"get": op}
-					}
-				}
-				if f.Outside {
-					below["/"+f.Name+uploadAddress] = resumeOperations(eb, entityMap[eb.Entity], f, parentParams)
+				for path, operations := range filePaths(eb, entityMap[eb.Entity], f, parentParams, apiVersion(basePath), responseFormat == "envelope") {
+					below[path] = operations
 				}
 			}
 		}
 		for end, operations := range below {
 			spec.Paths[itemPath+end] = openAPIPathItem{Operations: operations}
 		}
+		for end, operations := range beside {
+			spec.Paths[collectionPath+end] = openAPIPathItem{Operations: operations}
+		}
 		addresses, err := collectionAddresses(eb, collectionMap, entityMap, apiVersion(basePath))
 		if err != nil {
 			return gen.File{}, err
 		}
-		addOldAddresses(&spec, basePath, addresses, collectionOps, itemOps, below, shown, collPascal+"PatchRequest")
+		addOldAddresses(&spec, basePath, addresses, collectionOps, itemOps, beside, below, shown, collPascal+"PatchRequest", treeItemSchema(eb))
 	}
 
 	// The command and query routes of the service (ST-SUP-RC20-OC53).
@@ -2802,7 +2805,10 @@ type openAPIOperation struct {
 	// Upload marks an operation whose body is the bytes of a file (uploadMarker).
 	Upload bool `json:"x-stego-upload,omitempty"`
 	// OldAddress marks an operation at an old address of its collection (ST-SUP-RC20-OC77).
-	OldAddress  bool   `json:"x-stego-old-address,omitempty"`
+	OldAddress bool `json:"x-stego-old-address,omitempty"`
+	// OldNameOf marks an operation of a file field at an old name of the field, and gives the present one
+	// (ST-SUP-RC20-OC73).
+	OldNameOf   string `json:"x-stego-old-name-of,omitempty"`
 	Deprecated  bool   `json:"deprecated,omitempty"`
 	Description string `json:"description,omitempty"`
 }

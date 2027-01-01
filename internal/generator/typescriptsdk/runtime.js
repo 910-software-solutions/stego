@@ -264,8 +264,6 @@ export function createBrowserClient() {
     let address, offset = 0, breaks = 0, lost = false;
     // Each request of the upload is one of the tenant that the caller chose.
     const tenant = own(extra, "Stego-Tenant") ? { "Stego-Tenant": extra["Stego-Tenant"] } : {};
-    // The request that ends the upload names the version that the file replaces, as the first one does.
-    const replaces = own(extra, "If-Match") ? { "If-Match": extra["If-Match"] } : {};
     // A fault in the function of the caller is no break of the upload.
     const tell = () => { try { progress?.(offset, file.size); } catch {} };
     const place = value => {
@@ -294,7 +292,7 @@ export function createBrowserClient() {
           address = path.split("?")[0].replace(/[^/]*$/, "") + location;
           place(answer.headers.get("Upload-Offset"));
         } else {
-          const result = await request("PATCH", address, part, csrf, controller.signal, traceparent, { ...tenant, ...(last ? replaces : {}), "Upload-Offset": String(offset), "Upload-Complete": last ? "?1" : "?0" }, "application/partial-upload", undefined, see);
+          const result = await request("PATCH", address, part, csrf, controller.signal, traceparent, { ...tenant, "Upload-Offset": String(offset), "Upload-Complete": last ? "?1" : "?0" }, "application/partial-upload", undefined, see);
           if (last) { offset = file.size; tell(); return result; }
           place(answer.headers.get("Upload-Offset"));
         }

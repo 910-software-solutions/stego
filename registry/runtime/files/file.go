@@ -110,6 +110,13 @@ func (f File) Scan() string {
 	return f.scan
 }
 
+// OfField gives the file f, a version of the field whose row holds now, as that field shows its files: with the mark of the
+// scan when the field declares one.
+func (f File) OfField(now File) File {
+	f.scans = now.scans
+	return f
+}
+
 // IsZero tells whether the row has no file.
 func (f File) IsZero() bool { return f.id == "" }
 
@@ -129,11 +136,11 @@ func (f File) Audited() map[string]any {
 		return map[string]any{"state": Empty}
 	}
 	out := map[string]any{"state": f.state, "bytes": f.bytes, "media_type": f.mediaType, "sha256": f.sha256}
-	if f.version > 0 {
-		out["version"] = f.version
-	}
 	if mark := f.Scan(); mark != "" {
 		out["scan"] = mark
+	}
+	if f.version > 0 {
+		out["version"] = f.version
 	}
 	return out
 }
@@ -169,7 +176,8 @@ func (f *File) UnmarshalJSON(text []byte) error {
 	}
 	*f = File{scan: v.Scan, scans: v.Scan != ""}
 	if v.State != Empty {
-		f.state, f.mediaType, f.sha256, f.version = v.State, v.MediaType, v.SHA256, v.Version
+		f.state, f.mediaType, f.sha256 = v.State, v.MediaType, v.SHA256
+		f.version = v.Version
 		if v.Bytes != nil {
 			f.bytes = *v.Bytes
 		}
@@ -182,7 +190,7 @@ type (
 	column File
 	into   struct {
 		file        *File
-		kept, scans bool
+		scans, kept bool
 	}
 )
 
@@ -193,11 +201,14 @@ func Column(f File) driver.Valuer { return column(f) }
 func Into(f *File) sql.Scanner { return into{file: f} }
 
 // IntoKept is Into for a field that keeps its versions: a file with no number is from before the field kept them, and is
-// the version 1. scans tells that the field declares a scan too (IntoScanned).
-func IntoKept(f *File, scans bool) sql.Scanner { return into{file: f, kept: true, scans: scans} }
+// the version 1.
+func IntoKept(f *File) sql.Scanner { return into{file: f, kept: true} }
 
 // IntoScanned is Into for a field that declares a scan: the file then shows the mark of its scan (File.Scan).
 func IntoScanned(f *File) sql.Scanner { return into{file: f, scans: true} }
+
+// IntoScannedKept is Into for a field that declares a scan and keeps its versions.
+func IntoScannedKept(f *File) sql.Scanner { return into{file: f, scans: true, kept: true} }
 
 func (c column) Value() (driver.Value, error) {
 	if c.id == "" {

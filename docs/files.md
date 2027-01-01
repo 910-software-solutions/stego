@@ -170,14 +170,6 @@ curl -X PUT --data-binary @plan-2.pdf -H 'Content-Type: application/pdf' \
 
 The first upload of a row needs no `If-Match`.
 
-An [upload in parts](object-storage.md) names the version two times: at its start,
-and in the request with `Upload-Complete: ?1`. After a 428 at the end, the bytes are
-still there, so the client sends only the end again. After a 412 the upload is gone.
-The TypeScript client sends both from `ifMatch`.
-
-With a [malware scan](object-storage.md), each version has an answer of its own. A
-version that the scan refused gives 404, and the other ones stay readable.
-
 | Request | Answer |
 |---|---|
 | `GET <collection path>/<id>/<field>` | The last version |
@@ -193,6 +185,19 @@ download of an old version has the name that the row has now.
   version alone. To take the content of one version away, delete the row.
 - **A fill:** a command or a worker that gives the row another file adds a version
   too. It holds the row with `lock: true`, so it needs no `If-Match`.
+- **An old version as the last one:** upload its bytes again. No request copies it.
+- **Object storage:** each version is in the same store as the last one, and a
+  move of the store takes all of them. An earlier version takes `Range`, and a
+  download of it writes the same audit row, with its number.
+- **An upload in parts:** put `If-Match` on the request that starts it. Another
+  version can come before the last part. The last request then gets 412
+  `file.version_changed`, and the upload is gone.
+- **A scan:** each version waits for its own answer. A version that the scanner
+  refused stays in the list, and nobody can read it.
+- **A new name of the field:** a field with `old_names` has all routes of this page
+  under each of its names, with the same versions.
+  A refusal names the field as the request did. A client that you generate now has the
+  methods of the new name alone.
 
 ## Commands and workers
 

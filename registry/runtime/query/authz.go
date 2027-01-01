@@ -364,14 +364,27 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 func (r *Repository[T]) searchKeys(ctx context.Context, permission string) ([]string, error) {
 	c := r.core
 	e := &r.entity.e
+	seen, foreign, abandoned := map[string]bool{}, 0, false
 	keys, err := r.keysOf(ctx, []string{}, func(page authz.Page) (authz.SearchResult, error) {
-		return c.authz.Search(ctx, permission, e.spec.ResourceType, nil, page)
+		if foreign >= MaxForeignResults {
+			abandoned = true
+			return authz.SearchResult{}, authz.ErrSearchExhausted
+		}
+		found, err := c.authz.Search(ctx, permission, e.spec.ResourceType, nil, page)
+		abandoned = errors.Is(err, authz.ErrSearchExhausted)
+		foreign += found.Dropped
+		found.Keys = slices.DeleteFunc(found.Keys, func(key string) bool {
+			again := seen[key]
+			seen[key] = true
+			return again
+		})
+		return found, err
 	})
-	switch {
-	case errors.Is(err, authz.ErrSearchExhausted):
+	if abandoned {
 		c.abandoned(ctx, e)
 		return nil, nil
-	case errors.Is(err, ErrTooManyKeys):
+	}
+	if errors.Is(err, ErrTooManyKeys) {
 		overBound.warn(ctx, e.spec.Name)
 		if c.overBound != nil {
 			c.overBound.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
@@ -380,40 +393,26 @@ func (r *Repository[T]) searchKeys(ctx context.Context, permission string) ([]st
 	return keys, err
 }
 
-// keysOf appends to keys each key that read gives and that keys does not hold yet, page by page to the last one, and
-// refuses more than MaxSearchKeys in all with ErrTooManyKeys. A provider that does not search or reads no grants gives
-// ErrNoSearch, a search that read MaxForeignResults results of other tenants and has not ended ErrSearchExhausted, and
-// every other failure of the provider the undecided error.
+// keysOf appends to keys each key that read gives, page by page to the last one, and refuses more than MaxSearchKeys
+// in all with ErrTooManyKeys. A provider that does not search or reads no grants gives ErrNoSearch, and every other
+// failure of it the undecided error.
 func (r *Repository[T]) keysOf(ctx context.Context, keys []string, read func(authz.Page) (authz.SearchResult, error)) ([]string, error) {
 	name := r.entity.e.spec.Name
-	seen, foreign := map[string]bool{}, 0
-	for _, key := range keys {
-		seen[key] = true
-	}
 	var token authz.PageToken
 	for {
 		found, err := read(authz.Page{Token: token, Limit: MaxLimit})
-		if errors.Is(err, authz.ErrNoSearch) || errors.Is(err, authz.ErrSearchExhausted) {
+		if errors.Is(err, authz.ErrNoSearch) {
 			return nil, err
 		}
 		if err != nil {
 			return nil, undecided(ctx, name, err)
 		}
-		foreign += found.Dropped
-		for _, key := range found.Keys {
-			if !seen[key] {
-				seen[key] = true
-				keys = append(keys, key)
-			}
-		}
+		keys = append(keys, found.Keys...)
 		if len(keys) > MaxSearchKeys {
 			return nil, fmt.Errorf("%w: the entity %s, more than %d keys", ErrTooManyKeys, name, MaxSearchKeys)
 		}
 		if found.Next.IsZero() {
 			return keys, nil
-		}
-		if foreign >= MaxForeignResults {
-			return nil, authz.ErrSearchExhausted
 		}
 		token = found.Next
 	}
@@ -548,11 +547,7 @@ func (r *Repository[T]) List(ctx context.Context, request ListRequest) (ListResu
 		if err != nil && !errors.Is(err, authz.ErrNoSearch) {
 			return ListResult[T]{}, err
 		}
-		if read.keys = found; found != nil && len(request.Order) == 0 {
-			// The search ran at the floor of this call, so it is the decision of the rows of a list with no order. An
-			// ordered list also decides them (ST-SUP-Q282).
-			read.searched = true
-		}
+		read.keys, read.searched = found, found != nil
 	}
 	result, _, err := r.tablePage(ctx, read)
 	return result, err
@@ -566,7 +561,7 @@ type pageRead struct {
 	where []Equal
 	// keys, when it is not nil, keeps only the rows of these keys.
 	keys []string
-	// searched tells that the search that gave the keys is the decision of their rows.
+	// searched tells that the keys are those that the search on the list permission gave.
 	searched bool
 	// digest is the text that the cursor of the page holds of all that chooses its rows.
 	digest string
@@ -597,19 +592,20 @@ func (e *entity) pageOf(request ListRequest, digest string) (pageRead, error) {
 	if request.After.started && request.After.filter != digest {
 		return pageRead{}, ErrBadCursor
 	}
-	if len(request.Order) > 0 {
-		if err := e.checkOrder(request.Order); err != nil {
-			return pageRead{}, err
+	if len(request.Order) == 0 {
+		if request.After.order != "" {
+			return pageRead{}, ErrBadCursor
 		}
+		return read, nil
 	}
-	// The key is the last field of each order, and the only one of a list with no order (ST-SUP-RP11-LC18).
+	if err := e.checkOrder(request.Order); err != nil {
+		return pageRead{}, err
+	}
 	if request.After.started && request.After.order != orderText(request.Order) {
 		return pageRead{}, ErrBadCursor
 	}
-	if len(request.Order) > 0 {
-		if _, err := decodePosition(request.After.values, len(request.Order), request.After.started); err != nil {
-			return pageRead{}, err
-		}
+	if _, err := decodePosition(request.After.values, len(request.Order), request.After.started); err != nil {
+		return pageRead{}, err
 	}
 	return read, nil
 }
@@ -892,7 +888,9 @@ func (r *Repository[T]) tablePage(ctx context.Context, read pageRead) (ListResul
 	c := r.core
 	e := &r.entity.e
 	order, where, keys, digest := read.order, read.where, read.keys, read.digest
-	protected := e.spec.ResourceType != "" && !read.searched
+	// A list with no order takes the search itself, which ran at the floor of this call, as the decision of its rows; an
+	// ordered one also decides the rows of the searched keys (ST-SUP-Q282).
+	protected := e.spec.ResourceType != "" && (!read.searched || len(order) > 0)
 	// The first page has no key predicate, so a key of any type, such as uuid, needs no lowest value.
 	// The filter's values are the parameters after the tenant ($2 on), and then come the key and the limit.
 	// The statements in the order of the key take no keys: a list of searched keys always reads through

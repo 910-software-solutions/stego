@@ -1222,10 +1222,11 @@ func (g *reachGraph) run() map[string]bool {
 	return reach
 }
 
-// rowOperations are the operations of a collection that decide their permission on the row. The operation shared is not
-// among them: it lists the rows that the caller holds itself, whatever the caller may read above them (ST-DECL-INV118).
-var rowOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpChildren, types.OpPath, types.OpSize, types.OpActivity, types.OpViewers,
-	types.OpTrash, types.OpRestore, types.OpArchive, types.OpUnarchive}
+// rowOperations are the operations of a collection that decide a permission on the row; in a scoped collection they only
+// check that its ancestors exist. The operation shared is not among them: it lists the rows that the caller holds itself,
+// whatever the caller may read above them (ST-DECL-INV118).
+var rowOperations = []types.Operation{types.OpRead, types.OpUpdate, types.OpPatch, types.OpDelete, types.OpActivity, types.OpViewers,
+	types.OpChildren, types.OpPath, types.OpSize, types.OpTrash, types.OpRestore, types.OpArchive, types.OpUnarchive}
 
 // ScopedAccessWarnings gives one warning for each permission that an operation of rowOperations of a scoped
 // collection decides on its row, when the permission does not need the read permission of the parent through the
@@ -1273,14 +1274,15 @@ func ScopedAccessWarnings(service *types.ServiceDeclaration, schema *AuthzSchema
 			if isPermission && g.holds(permission) {
 				continue
 			}
-			earlier, advice := fmt.Sprintf("; an earlier STEGO also decided the read of the %s", p.Name), g.advice(permission, rewrite)
-			if op == types.OpActivity || op == types.OpViewers {
-				// No earlier STEGO served these two.
-				earlier, advice = "", strings.Replace(advice, ", which keeps the access of an earlier STEGO", "", 1)
+			// The operations of the activity feed are newer than the STEGO that also decided the read of the parent.
+			earlier := op != types.OpActivity && op != types.OpViewers
+			was := fmt.Sprintf("; an earlier STEGO also decided the read of the %s", p.Name)
+			if !earlier {
+				was = ""
 			}
 			warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ei, op.DecidedBy()), Found: e.ResourceType + "#" + permission,
 				Message: fmt.Sprintf("the permission %s of %s (the %s of collections.%s) does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens it there, also to a caller that may not read the %s%s. %s",
-					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, earlier, advice)})
+					permission, e.ResourceType, op, c.Name, read, p.Name, relation, c.Name, e.Name, e.ResourceType, p.Name, was, g.advice(permission, rewrite, earlier))})
 		}
 		warnings = append(warnings, ancestorWarnings(service, schema, c, index, first, seen)...)
 	}
@@ -1331,7 +1333,7 @@ func ancestorWarnings(service *types.ServiceDeclaration, schema *AuthzSchema, c 
 		}
 		warnings = append(warnings, ValidationError{Category: "authorization", Rule: "scoped-access", Path: fmt.Sprintf("entities[%d].permissions.%s", ai, types.OpRead), Found: a.ResourceType + "#" + read,
 			Message: fmt.Sprintf("the read %s of %s, an ancestor in the path of collections.%s, does not need the read %s of its parent %s through the relation %s. The routes of collections.%s decide only on the %s (ST-SUP-Q156), so a grant on a %s alone opens the %s there, also to a caller that may not read the %s; an earlier STEGO also decided the read of each ancestor. %s",
-				read, a.ResourceType, c.Name, above, g.Name, relation, c.Name, c.Entity, a.ResourceType, c.Entity, g.Name, guard.advice(read, rewrite))})
+				read, a.ResourceType, c.Name, above, g.Name, relation, c.Name, c.Entity, a.ResourceType, c.Entity, g.Name, guard.advice(read, rewrite, true))})
 	}
 	return warnings
 }
@@ -1442,15 +1444,19 @@ func (g scopeGuard) needs(permission string, depth int) bool {
 // to that read. In a tree, only the terms that do not need the read go into the intersection, and the term
 // parent->permission stays in the union, because the schema proves only by that term that a permission of a row holds
 // for each row below it (treeUnproved): without the proof, STEGO refuses the operation size and count_by, and a delete
-// of a row does not delete the rows below it.
-func (g scopeGuard) advice(permission string, rewrite *core.UsersetRewrite) string {
+// of a row does not delete the rows below it. earlier tells that an earlier STEGO also decided the read of the parent.
+func (g scopeGuard) advice(permission string, rewrite *core.UsersetRewrite, earlier bool) string {
+	keeps := ", which keeps the access of an earlier STEGO"
+	if !earlier {
+		keeps = ""
+	}
 	arrow := g.relation + "->" + g.read
 	if g.above == "" || rewrite == nil || !g.schema.proves(g.resourceType, permission, g.schema.arrowTo(g.above, g.resourceType, permission)) {
 		expression := permission
 		if rewrite != nil {
 			expression = rewriteText(rewrite)
 		}
-		return fmt.Sprintf("Write it as an intersection, which keeps the access of an earlier STEGO: permission %s = (%s) & %s", permission, expression, arrow)
+		return fmt.Sprintf("Write it as an intersection%s: permission %s = (%s) & %s", keeps, permission, expression, arrow)
 	}
 	within := ""
 	if g.crosses {
@@ -1479,7 +1485,7 @@ func (g scopeGuard) advice(permission string, rewrite *core.UsersetRewrite) stri
 	if !below {
 		text += " + " + g.above + "->" + permission
 	}
-	return fmt.Sprintf("%sWrite it as this union, which keeps the access of an earlier STEGO, and still proves that the permission holds for each row below a row: permission %s = %s", within, permission, text)
+	return fmt.Sprintf("%sWrite it as this union%s, and still proves that the permission holds for each row below a row: permission %s = %s", within, keeps, permission, text)
 }
 
 // unionTerms gives the terms of a union, with those of each union nested in it.

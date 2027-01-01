@@ -472,7 +472,8 @@ func (e *Entity[T]) scanned(field string) ([2]string, int64, bool) {
 }
 
 // settleFile locks the row id, and writes the answer of the scan of its file into the row and into the record of the
-// file. It gives false when the row does not hold the file in the state checking any more.
+// file. It gives false when the row does not hold the file in the state checking any more. The answer for an earlier
+// version of a field that keeps its versions changes its record alone.
 func (e *Entity[T]) settleFile(ctx context.Context, s *state, id, name, file string, v files.Verdict) (bool, error) {
 	i := slices.IndexFunc(e.spec.Files, func(f FileField[T]) bool { return f.Name == name })
 	if i < 0 {
@@ -488,10 +489,13 @@ func (e *Entity[T]) settleFile(ctx context.Context, s *state, id, name, file str
 		return false, s.failOf(ctx, e, step, err)
 	}
 	held := field.Get(before)
-	if field.Keep && held.ID() != file {
-		// A newer version is on the row. The row stays as it is, and the record of this one takes the answer, because its
-		// version stays readable by its number.
-		return files.SettleKept(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), files.Owner{EntityID: field.EntityID, Row: meta.ID, FieldID: field.ID}, file, v)
+	if held.ID() != file && field.Keep {
+		// The file is an earlier version, which is in no column of the row: only its record changes.
+		ok, err := files.SettleKept(ctx, filesTx{rowsTx{s}}, s.tenant.ID(), files.Owner{EntityID: field.EntityID, Row: meta.ID, FieldID: field.ID}, file, v)
+		if err != nil {
+			return false, s.fail(ctx, step, err)
+		}
+		return ok, nil
 	}
 	if held.ID() != file || held.State() != files.Checking {
 		return false, nil

@@ -125,8 +125,8 @@ func oldRoutes(ctx gen.Context, collections map[string]types.Collection, entitie
 					add(from[i], to[i])
 				}
 			}
-			to := fileHTTPRoutes(c, entities[c.Entity], ctx.BasePath+addresses[0].path)
-			for i, from := range fileHTTPRoutes(c, entities[c.Entity], ctx.BasePath+old.path) {
+			to := fileHTTPRoutes(c, entities[c.Entity], ctx.BasePath+addresses[0].path, apiVersion(ctx.BasePath))
+			for i, from := range fileHTTPRoutes(c, entities[c.Entity], ctx.BasePath+old.path, apiVersion(ctx.BasePath)) {
 				add(from, to[i])
 			}
 		}
@@ -212,6 +212,14 @@ func (w *runtimeHandlerWriter) kindExpr() string {
 	return fmt.Sprintf("%q", w.c.addresses[0].kind)
 }
 
+// listKind is the expression of the kind of a page of rows.
+func (w *runtimeHandlerWriter) listKind() string {
+	if w.addressed() {
+		return w.kindExpr() + `+"List"`
+	}
+	return fmt.Sprintf("%q", w.c.addresses[0].kind+"List")
+}
+
 // kinds are the names of the entity that a request may give as its kind, the present one first.
 func (w *runtimeHandlerWriter) kinds() []string {
 	var out []string
@@ -258,7 +266,7 @@ func (w *runtimeHandlerWriter) requestPath() string {
 // and each later one has IDs with its own address. A client of STEGO leaves the old addresses out and has the first IDs
 // (openapicontract.WithoutOldAddresses). below are the operations of the paths below a row, such as of its files and its
 // activity, by the end of the path.
-func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddress, collection, item map[string]openAPIOperation, below map[string]map[string]openAPIOperation, entity, patch string) {
+func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddress, collection, item map[string]openAPIOperation, beside, below map[string]map[string]openAPIOperation, entity, patch, treeItem string) {
 	schemas := []string{entity, entity + "CreateRequest", entity + "UpdateRequest", patch}
 	if len(addresses) == 1 {
 		return
@@ -294,6 +302,14 @@ func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddre
 				}
 				spec.Components.Schemas[schemaName] = schema
 			}
+			// The item of a tree refers to the row, so it has a schema for the old kind too.
+			if schema, ok := spec.Components.Schemas[treeItem]; ok {
+				name := treeItem + "Of" + old.kind
+				schema = schemaAt(schema, refs)
+				schema.OldAddress = true
+				spec.Components.Schemas[name] = schema
+				refs["#/components/schemas/"+treeItem] = "#/components/schemas/" + name
+			}
 		}
 		at := func(operations map[string]openAPIOperation) map[string]openAPIOperation {
 			out := map[string]openAPIOperation{}
@@ -324,8 +340,11 @@ func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddre
 		for end, operations := range below {
 			spec.Paths[base+old.path+"/{id}"+end] = openAPIPathItem{Operations: at(operations)}
 		}
+		for end, operations := range beside {
+			spec.Paths[base+old.path+end] = openAPIPathItem{Operations: at(operations)}
+		}
 	}
-	for _, operations := range append(slices.Collect(maps.Values(below)), collection, item) {
+	for _, operations := range append(slices.AppendSeq(slices.Collect(maps.Values(below)), maps.Values(beside)), collection, item) {
 		for method, op := range operations {
 			op.OperationID = named(op.OperationID, 0)
 			operations[method] = op

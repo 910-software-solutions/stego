@@ -25,6 +25,7 @@ var operationMethods = map[types.Operation]string{
 	types.OpPath:     "GET",
 	types.OpSize:     "GET",
 	types.OpShared:   "GET",
+
 	types.OpActivity: "GET",
 	types.OpViewers:  "GET",
 

@@ -152,8 +152,12 @@ func (t ColumnType) known() bool {
 // is an error that names the column and the type and never holds the value, so the read gives no result.
 func auditValue(column string, t ColumnType, v any) (any, error) {
 	if t == ColumnFile || t == ColumnScannedFile {
-		f, err := fileOf(v, t == ColumnScannedFile)
-		if err != nil {
+		into := files.Into
+		if t == ColumnScannedFile {
+			into = files.IntoScanned
+		}
+		var f files.File
+		if err := into(&f).Scan(v); err != nil {
 			return nil, fmt.Errorf("query: the column %s holds a value that is not of its declared type %s", column, t)
 		}
 		return f.Audited(), nil
@@ -377,45 +381,29 @@ func (r Row) Time(column string) (time.Time, error) {
 }
 
 // File reads a file column: what the row holds of its file, and the zero file for a row with none.
-func (r Row) File(column string) (files.File, error) { return r.file(column, false) }
+func (r Row) File(column string) (files.File, error) { return r.file(column, files.Into) }
 
 // ScannedFile is File for a field that declares a scan: the file shows the mark of its scan.
-func (r Row) ScannedFile(column string) (files.File, error) { return r.file(column, true) }
+func (r Row) ScannedFile(column string) (files.File, error) { return r.file(column, files.IntoScanned) }
 
-func (r Row) file(column string, scans bool) (files.File, error) {
-	v, ok := r.Value(column)
-	if !ok {
-		return files.File{}, fmt.Errorf("query: the row has no column %s", column)
-	}
-	f, err := fileOf(v, scans)
-	if err != nil {
-		return files.File{}, fmt.Errorf("query: the column %s: %w", column, err)
-	}
-	return f, nil
-}
-
-// KeptFile is File for a field that keeps its versions: its file always has the number of its version. With scans, the
-// file shows the mark of its scan, as with ScannedFile.
-func (r Row) KeptFile(column string, scans bool) (files.File, error) {
+func (r Row) file(column string, into func(*files.File) sql.Scanner) (files.File, error) {
 	v, ok := r.Value(column)
 	if !ok {
 		return files.File{}, fmt.Errorf("query: the row has no column %s", column)
 	}
 	var f files.File
-	if err := files.IntoKept(&f, scans).Scan(v); err != nil {
+	if err := into(&f).Scan(v); err != nil {
 		return files.File{}, fmt.Errorf("query: the column %s: %w", column, err)
 	}
 	return f, nil
 }
 
-// fileOf reads the value of a file column as the driver gives it.
-func fileOf(v any, scans bool) (files.File, error) {
-	var f files.File
-	into := files.Into(&f)
-	if scans {
-		into = files.IntoScanned(&f)
-	}
-	return f, into.Scan(v)
+// KeptFile is File for a field that keeps its versions: its file always has the number of its version.
+func (r Row) KeptFile(column string) (files.File, error) { return r.file(column, files.IntoKept) }
+
+// ScannedKeptFile is File for a field that declares a scan and keeps its versions.
+func (r Row) ScannedKeptFile(column string) (files.File, error) {
+	return r.file(column, files.IntoScannedKept)
 }
 
 // auditState is the state of an entity for the audit row of a read: each column and its value, converted by the

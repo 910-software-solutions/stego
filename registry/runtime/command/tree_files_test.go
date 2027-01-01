@@ -56,7 +56,7 @@ func newCabinet(t *testing.T) *cabinet {
 				var v paper
 				var m Meta
 				var parent sql.NullString
-				err := s.Scan(&v.ID, &v.OrderID, &parent, &v.By, files.IntoKept(&v.Content, false), &m.Version, &m.Token)
+				err := s.Scan(&v.ID, &v.OrderID, &parent, &v.By, files.IntoKept(&v.Content), &m.Version, &m.Token)
 				v.ParentID, m.ID = parent.String, v.ID
 				return v, m, err
 			},

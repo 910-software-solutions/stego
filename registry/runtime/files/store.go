@@ -251,18 +251,18 @@ type Kept struct {
 	Created time.Time
 }
 
-const keptSQL = `SELECT id::text, state, bytes, media_type, sha256, version, created_at FROM stego_files.files
+const keptSQL = `SELECT id::text, state, bytes, media_type, sha256, coalesce(scan, ''), version, created_at FROM stego_files.files
 WHERE tenant_id = $1 AND entity_id = $2 AND row_id = $3 AND field_id = $4 AND state <> 'staged' AND `
 
-func (k *Kept) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&k.id, &k.state, &k.bytes, &k.mediaType, &k.sha256, &k.version, &k.Created)
+func (k *Kept) from(row interface{ Scan(...any) error }) error {
+	return row.Scan(&k.id, &k.state, &k.bytes, &k.mediaType, &k.sha256, &k.scan, &k.version, &k.Created)
 }
 
 // Version gives the version that of names, also one that is checked or refused, or ErrNotFound. Its caller decided the
 // read of the row before.
 func Version(ctx context.Context, tx Tx, tenant string, of Owner) (File, error) {
 	var k Kept
-	err := k.scan(tx.QueryRowContext(ctx, keptSQL+`version = $5`, tenant, of.EntityID, of.Row, of.FieldID, of.Version))
+	err := k.from(tx.QueryRowContext(ctx, keptSQL+`version = $5`, tenant, of.EntityID, of.Row, of.FieldID, of.Version))
 	if errors.Is(err, sql.ErrNoRows) {
 		return File{}, ErrNotFound
 	}
@@ -280,7 +280,7 @@ func Versions(ctx context.Context, tx Tx, tenant string, of Owner, most int) ([]
 	var out []Kept
 	for rows.Next() {
 		var k Kept
-		if err := k.scan(rows); err != nil {
+		if err := k.from(rows); err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -428,10 +428,10 @@ func finish(ctx context.Context, tx Tx, tenant string, n New) error {
 			return err
 		}
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, version = $8, touched_at = pg_catalog.clock_timestamp()
+	result, err := tx.ExecContext(ctx, `UPDATE stego_files.files AS f SET state = $9, sha256 = $3, version = $8, scan = nullif($11, ''), touched_at = pg_catalog.clock_timestamp()
 WHERE f.tenant_id = $1 AND f.id = $2::uuid AND f.state = 'staged' AND f.entity_id = $5 AND f.row_id = $6 AND f.field_id = $7
 	AND CASE WHEN f.parts IS NULL THEN $4 = (SELECT pg_catalog.count(*) FROM stego_files.chunks AS c WHERE c.tenant_id = $1 AND c.file_id = $2::uuid)
-		ELSE $10 = pg_catalog.cardinality(f.parts) AND f.next_object IS NULL END`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.EntityID, n.Owner.Row, n.Owner.FieldID, n.Owner.Version, f.state, groups(f.bytes))
+		ELSE $10 = pg_catalog.cardinality(f.parts) AND f.next_object IS NULL END`, tenant, f.id, f.sha256, pieces(f.bytes), n.Owner.EntityID, n.Owner.Row, n.Owner.FieldID, n.Owner.Version, f.state, groups(f.bytes), f.scan)
 	if err != nil {
 		return err
 	}

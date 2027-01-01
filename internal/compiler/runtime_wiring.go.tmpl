@@ -22,7 +22,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands .Trees .Trash .Members}}
+{{- if or .API .Commands .Members .Trees .Trash}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}

@@ -1169,20 +1169,22 @@ func renderEventData(w *writer, e *entity) {
 	}
 }
 
+// fileTarget is the scan target of the column of a file field. A field with a scan shows the mark of it, and one that
+// keeps its versions the number of the version.
+func fileTarget(f *entityField) string {
+	into := "files.Into"
+	if f.decl.Scan != nil {
+		into += "Scanned"
+	}
+	if f.decl.KeepsVersions() {
+		into += "Kept"
+	}
+	return fmt.Sprintf("%s(&v.%s)", into, f.goName)
+}
+
 // hasFiles tells whether the entity has a file field.
 func (e *entity) hasFiles() bool {
 	return slices.ContainsFunc(e.fields, func(f *entityField) bool { return f.decl.IsFile() })
-}
-
-// fileTarget gives the scan target of the column of the file field f. A field with a scan shows the mark of it.
-func fileTarget(f *entityField) string {
-	switch {
-	case f.decl.KeepsVersions():
-		return fmt.Sprintf("files.IntoKept(&v.%s, %t)", f.goName, f.decl.Scan != nil)
-	case f.decl.Scan != nil:
-		return fmt.Sprintf("files.IntoScanned(&v.%s)", f.goName)
-	}
-	return fmt.Sprintf("files.Into(&v.%s)", f.goName)
 }
 
 // renderFiles writes Files, the declaration of each file field of the entity (ST-SUP-RC20-OC63): its media types, its
@@ -1194,18 +1196,19 @@ func renderFiles(w *writer, e *entity) {
 	w.f("\tFiles: []command.FileField[%s]{\n", e.goName)
 	for _, f := range e.fields {
 		if f.decl.IsFile() {
-			flags := ""
-			if f.decl.KeepsVersions() {
-				flags = " Keep: true,"
-			}
+			scan := ""
 			if f.decl.Scan != nil {
-				flags += " Scan: true,"
+				scan = " Scan: true,"
 			}
 			if f.decl.LargeVideo() {
-				flags += " LargeVideo: true,"
+				scan += " LargeVideo: true,"
 			}
-			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d,%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
-				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), flags, e.goName, f.goName, e.goName, f.goName)
+			keep := ""
+			if f.decl.KeepsVersions() {
+				keep = " Keep: true,"
+			}
+			w.f("\t\t{EntityID: %q, ID: %q, Name: %q, MediaTypes: %#v, MaxBytes: %d,%s%s Get: func(v %s) files.File { return v.%s }, Set: func(v *%s, f files.File) { v.%s = f }},\n",
+				e.decl.Name, f.decl.Name, f.decl.Name, []string(f.decl.MediaTypes), f.decl.FileBytes(), keep, scan, e.goName, f.goName, e.goName, f.goName)
 		}
 	}
 	w.f("\t},\n")
@@ -1358,9 +1361,9 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 				w.f(", Field: %q, Within: %q, Key: %q, Check: %q", r.field.decl.Name, r.within, postgresadapter.WithinKeyName(e.decl.Name, r.field.decl.ColumnName()),
 					postgresadapter.WithinCheckName(e.decl.Name, r.field.decl.ColumnName()))
 			}
-			// The tree names its parent by this field (ST-SUP-RP10-LC66).
-			named := e.decl.Tree != nil && r.field == e.parentReference()
-			if r.within == "" && !e.witnessFields && (named || r.atMost > 0) {
+			parent := e.decl.Tree != nil && r.field == e.parentReference()
+			if r.within == "" && !e.witnessFields && (parent || r.atMost > 0) {
+				// The tree names its parent by this field (ST-SUP-RP10-LC66), and a limit counts by it.
 				w.f(", Field: %q", r.field.decl.Name)
 			}
 			if r.atMost > 0 {

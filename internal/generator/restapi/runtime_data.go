@@ -435,7 +435,7 @@ func runtimeWiring(ctx gen.Context, collections []*runtimeCollection, wiring *ge
 				wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
 			}
 		}
-		for _, route := range fileHTTPRoutes(c.decl, c.entity, c.hrefBase) {
+		for _, route := range fileHTTPRoutes(c.decl, c.entity, c.hrefBase, apiVersion(ctx.BasePath)) {
 			wiring.Routes = append(wiring.Routes, fmt.Sprintf("mux.HandleFunc(%q, %sHandler.%s)", route.pattern(), c.camel, route.handler))
 		}
 	}
@@ -626,16 +626,16 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 		fmt.Fprintf(&b, "data.%sEntity", name)
 	}
 	b.WriteString("}\n}\n\n")
-	// The parts of a tree are only in a service that declares one (ST-SUP-RC20-OC68).
-	tree := slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool { return e.Tree != nil })
 	helpers := runtimeHelpers
-	if tree {
-		helpers = strings.Replace(helpers, treeConflictPlace, treeConflictPlace+treeConflictAnswer, 1)
-	}
 	if slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool {
 		return slices.ContainsFunc(slices.Collect(maps.Values(e.References)), func(r types.Reference) bool { return r.Most() > 0 })
 	}) {
 		helpers = strings.Replace(helpers, conflictCase, conflictCase+fullCase, 1)
+	}
+	// The parts of a tree are only in a service that declares one (ST-SUP-RC20-OC68).
+	tree := slices.ContainsFunc(ctx.Entities, func(e types.Entity) bool { return e.Tree != nil })
+	if tree {
+		helpers = strings.Replace(helpers, treeConflictPlace, treeConflictPlace+treeConflictAnswer, 1)
 	}
 	if renamed {
 		helpers = renamedHelpers(helpers)
@@ -3421,7 +3421,9 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 			fields = append(fields, fmt.Sprintf("%q: true", name))
 		}
 		for _, f := range e.FileFields() {
-			fields = append(fields, fmt.Sprintf("%q: true, %q: true", f.Name+".bytes", f.Name+".media_type"))
+			for _, name := range apiNames(f, w.version()) {
+				fields = append(fields, fmt.Sprintf("%q: true, %q: true", name+".bytes", name+".media_type"))
+			}
 		}
 	}
 	w.f("\torder, err := listOrder(parameters.Get(\"orderBy\"), map[string]bool{%s})\n\tif err != nil {\n%s\t\thandleError(w, r, BadRequest(err.Error()))\n\t\treturn\n\t}\n", strings.Join(fields, ", "), named)
@@ -3514,11 +3516,7 @@ func (w *runtimeHandlerWriter) list() {
 	w.f("\titems := make([]any, 0, len(page.items))\n\tfor _, item := range page.items {\n\t\titems = append(items, %s)\n\t}\n", w.presented("item.value", "item.version", "item.marks", "fields"))
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if w.envelope {
-		kind := fmt.Sprintf("%q", c.addresses[0].kind+"List")
-		if w.addressed() {
-			kind = w.kindExpr() + `+"List"`
-		}
-		w.f("\tresult := map[string]any{\"kind\": %s, \"size\": len(items), \"items\": items}\n", kind)
+		w.f("\tresult := map[string]any{\"kind\": %s, \"size\": len(items), \"items\": items}\n", w.listKind())
 		w.f("\tif page.more {\n\t\tnext, err := h.rt.Queries.CursorText(%s, b.Tenant, b.Principal, page.next)\n\t\tif err != nil {\n\t\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\t\treturn\n\t\t}\n\t\tresult[\"next\"] = next\n\t}\n", q)
 		w.f("\t_ = json.NewEncoder(w).Encode(result)\n}\n\n")
 	} else {

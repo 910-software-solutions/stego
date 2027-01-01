@@ -72,15 +72,15 @@ const (
 	CodeFileDigest   = "file.digest"
 	CodeFileParts    = "file.parts"
 	CodeFileBusy     = "file.busy"
-	// CodeFileChanged and CodeFileUnnamed are of an upload to a field that keeps its versions: another version is there
-	// than the one that If-Match names, and If-Match names none.
-	CodeFileChanged = "file.version_changed"
-	CodeFileUnnamed = "file.version_required"
-	CodeFileWaiting = "file.waiting"
+	CodeFileWaiting  = "file.waiting"
 	// CodeFileNotScannable refuses a file that is larger than the scanner takes and no video that the field permits, and
 	// CodeFileStore answers while the object storage does not take a large file.
 	CodeFileNotScannable = "file.not_scannable"
 	CodeFileStore        = "file.unavailable"
+	// CodeFileChanged and CodeFileUnnamed are of an upload to a field that keeps its versions: another version is there
+	// than the one that If-Match names, and If-Match names none.
+	CodeFileChanged = "file.version_changed"
+	CodeFileUnnamed = "file.version_required"
 )
 
 func fileExists(field string) *FileError {

@@ -256,11 +256,12 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a change that names
+// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a refusal of a tree is
+// 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty); a change that names
 // no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
-// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; a refusal of a tree is
-// 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty), and so is one for the marks of a row (ErrArchived,
-// ErrNotArchived, ErrNotInTrash, ErrTreeTooLarge and a TakenError, which names its rows); ErrInUse, a delete of a row that other rows
+// (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; a refusal for the marks of a row is 409 with its
+// own code (ErrArchived, ErrNotArchived, ErrNotInTrash, ErrTreeTooLarge and a TakenError, which names its rows); ErrInUse,
+// a delete of a row that other rows
 // refer to, is 409 reference.in_use (ST-SUP-RP10-LC69); a decision that the provider could
 // not make now (authz.Transient) is 503 undecided, which the handler answers with Retry-After (ST-SUP-Q140);
 // ErrUnavailable, a database that cannot serve now, is 503 unavailable with Retry-After. ErrDenied or ErrNotFound

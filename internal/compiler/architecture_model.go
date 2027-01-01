@@ -3,7 +3,7 @@ package compiler
 import "fmt"
 
 // The architecture model (ST-GEN-RM04, ST-GEN-DS04): the data file architecture/architecture.json that apply writes
-// at the service root, valid against the schema architecture.schema.json ($id stego:architecture/4). Each struct
+// at the service root, valid against the schema architecture.schema.json ($id stego:architecture/5). Each struct
 // gives its keys in a fixed order, every list is sorted by id except the steps of a flow and the layers, and every
 // element names its source (ST-GEN-UC08-R03), so the same inputs give the same bytes (ST-GEN-UC09-R03).
 

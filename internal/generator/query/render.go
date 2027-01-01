@@ -345,12 +345,12 @@ func readExpr(f capability.Field) string {
 		return "r.Bytes(" + c + ")"
 	case capability.ReadFile:
 		if f.Kept {
-			return "r.KeptFile(" + c + ", false)"
+			return "r.KeptFile(" + c + ")"
 		}
 		return "r.File(" + c + ")"
 	case capability.ReadScannedFile:
 		if f.Kept {
-			return "r.KeptFile(" + c + ", true)"
+			return "r.ScannedKeptFile(" + c + ")"
 		}
 		return "r.ScannedFile(" + c + ")"
 	}

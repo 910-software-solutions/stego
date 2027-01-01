@@ -175,7 +175,7 @@ func TestMarksCompile(t *testing.T) {
 	})
 	t.Run("ST-DECL-INV128-T O: the architecture model gives each operation of the trash and the archive its decision, and a service with neither keeps its model and its view", func(t *testing.T) {
 		before, plain := deriveFixture(t, nestedFixture(t))
-		if verbs := offeredVerbs(before); !slices.Equal(verbs, collectionVerbs) {
+		if verbs := matrixVerbs(before); !slices.Equal(verbs, collectionVerbs[:7]) {
 			t.Errorf("the view of a service with neither has the operations %v", verbs)
 		}
 		if strings.Contains(string(plain), "trash") || strings.Contains(string(plain), "unarchive") {
@@ -191,7 +191,7 @@ func TestMarksCompile(t *testing.T) {
 		}
 		in.Service.Collections[2].Operations = append(in.Service.Collections[2].Operations, types.MarkOperations...)
 		model, _ := deriveFixture(t, in)
-		if verbs := offeredVerbs(model); !slices.Equal(verbs, append(slices.Clone(collectionVerbs), "trash", "restore", "list_trash", "archive", "unarchive", "list_archive")) {
+		if verbs := matrixVerbs(model); !slices.Equal(verbs, append(slices.Clone(collectionVerbs[:7]), "trash", "restore", "list_trash", "archive", "unarchive", "list_archive")) {
 			t.Errorf("the view has the operations %v", verbs)
 		}
 		found := 0

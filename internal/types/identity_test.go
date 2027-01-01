@@ -30,7 +30,7 @@ var declarationKeys = map[string]string{
 	"Authorization.schema_path":                    "none",
 	"Authorization.subject_from_identity":          "none",
 	"Authorization.system_subject_type":            "none",
-	"Collection.can":                               "none", // permissions
+	"Collection.can":                               "none",
 	"Collection.concurrency":                       "none",
 	"Collection.entity":                            "reference",
 	"Collection.implicit":                          "none",
@@ -41,7 +41,7 @@ var declarationKeys = map[string]string{
 	"Collection.rate_limits{key}":                  "none",
 	"Collection.scope":                             "reference",
 	"Collection.scope{key}":                        "reference",
-	"Collection.shared":                            "none", // relations
+	"Collection.shared":                            "none",
 	"Collection.upsert_key":                        "reference",
 	"Command.fill":                                 "none",
 	"Command.lock_timeout":                         "none",
@@ -123,13 +123,12 @@ var declarationKeys = map[string]string{
 	"Field.type":                                   "none",
 	"Field.unique_composite":                       "reference",
 	"Field.unobserved":                             "none",
-	"Field.values":                                 "none",
 	"Field.value_from":                             "none",
+	"Field.values":                                 "none",
 	"Field.versions":                               "none",
 	"Field.writable":                               "none",
 	"FieldAttempts.unlock_after":                   "none",
 	"FileScan.keep_refused":                        "none",
-	"FileScan.too_large":                           "none",
 	"SelfService.permission":                       "none",
 	"MemberRole.given_by":                          "none",
 	"MemberRole.label":                             "none",
@@ -144,6 +143,7 @@ var declarationKeys = map[string]string{
 	"TenantProvisioning.operator":                  "none",
 	"TenantProvisioning.opener":                    "none",
 	"FileScan.provider":                            "none",
+	"FileScan.too_large":                           "none",
 	"FillModule.module":                            "none",
 	"FillModule.reason":                            "none",
 	"Idempotency.fingerprint":                      "none",
@@ -159,7 +159,6 @@ var declarationKeys = map[string]string{
 	"ListTerm.op":                                  "none",
 	"ListTerm.param":                               "none",
 	"ListTerm.value":                               "none",
-	"OldName.name":                                 "none", // a name that the API still serves, never a stored one
 	"Money.currency":                               "none",
 	"Observation.counts":                           "none",
 	"Observation.emitted_by":                       "reference", // a command, a query or a worker; or a slot binding, which stays
@@ -170,6 +169,7 @@ var declarationKeys = map[string]string{
 	"Observation.value":                            "none",
 	"ObservationField.name":                        "none",
 	"ObservationField.type":                        "reference",
+	"OldName.name":                                 "none", // a name that the API still serves, never a stored one
 	"Query.fill":                                   "none",
 	"Query.method":                                 "none",
 	"Query.id":                                     "id",
@@ -230,8 +230,6 @@ var declarationKeys = map[string]string{
 	"Subscription.events":                          "none", // kinds of another service
 	"Subscription.name":                            "none",
 	"Subscription.source":                          "none",
-	"Tree.count_by":                                "reference",
-	"Tree.parent":                                  "reference",
 	"Trash.keep_for":                               "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
@@ -240,6 +238,8 @@ var declarationKeys = map[string]string{
 	"TenantProvisioning.provision":                 "none",
 	"TenantProvisioning.resource_type":             "none",
 	"TenantProvisioning.retire":                    "none",
+	"Tree.count_by":                                "reference",
+	"Tree.parent":                                  "reference",
 	"Worker.fill":                                  "none",
 	"Worker.lease_ttl":                             "none",
 	"Worker.id":                                    "id",
@@ -341,7 +341,6 @@ entities:
       - {name: new_limit, id: old_limit, type: int64}
   - name: NewOrder
     id: OldOrder
-    tree: {parent: new_above, count_by: new_state}
     relationships: [{relation: buyer, subject_source: field, subject_field: new_buyer}]
     references:
       new_buyer: {relation: buyer, permission: read, within: new_group}
@@ -349,13 +348,18 @@ entities:
     events: {fields: [new_total], pii_reasons: {new_total: the invoice needs it}}
     fields:
       - {name: new_buyer, id: old_buyer, type: ref, to: NewCustomer}
-      - {name: new_above, id: old_above, type: ref, to: NewOrder, optional: true}
       - {name: new_group, id: old_group, type: string}
       - {name: new_total, id: old_total, type: int64, old_names: [{name: total_before, last_version: 1}]}
       - {name: new_state, id: old_state, type: string}
       - {name: new_start, id: old_start, type: timestamp}
       - {name: new_end, id: old_end, type: timestamp}
       - {name: new_paper, id: old_paper, type: file, sensitivity: pii, name_from: new_state}
+  - name: NewPlace
+    id: OldPlace
+    tree: {parent: new_above, count_by: new_kind}
+    fields:
+      - {name: new_above, id: old_above, type: ref, to: NewPlace, optional: true}
+      - {name: new_kind, id: old_kind, type: enum, values: [room, site]}
   - name: NewNote
     id: OldNote
     dropped_by: drop-note
@@ -461,7 +465,7 @@ func testEachReferenceOfTheDeclarationIsResolved(t *testing.T) {
 	if got := sd.Collections[0].Implicit["old_state"]; got != "new_state" {
 		t.Errorf("the value of an implicit field is %q, want new_state: a value is no name", got)
 	}
-	if !slices.Equal(sd.EntityOrder, []string{"OldCustomer", "OldOrder", "OldNote"}) || len(sd.DroppedEntities) != 1 || len(sd.DroppedCollections) != 1 {
+	if !slices.Equal(sd.EntityOrder, []string{"OldCustomer", "OldOrder", "OldPlace", "OldNote"}) || len(sd.DroppedEntities) != 1 || len(sd.DroppedCollections) != 1 {
 		t.Errorf("the order is %v with %d dropped entities and %d dropped collections; the parts must agree on the IDs", sd.EntityOrder, len(sd.DroppedEntities), len(sd.DroppedCollections))
 	}
 	if sd.Name != "old-shop" || sd.WrittenName() != "new-shop" {
@@ -521,7 +525,7 @@ func testDeclarationWithNoIDStaysAsWritten(t *testing.T) {
 		}
 	}
 	text := strings.Join(lines, "\n")
-	for _, name := range []string{"name", "seen", "limit", "buyer", "above", "group", "total", "state", "start", "end", "paper", "body", "order"} {
+	for _, name := range []string{"name", "seen", "limit", "buyer", "group", "total", "state", "start", "end", "paper", "body", "order", "above", "kind"} {
 		text = strings.ReplaceAll(text, ", id: old_"+name, "")
 	}
 	text = strings.NewReplacer(", id: old-find", "", ", id: old-loop", "").Replace(text)

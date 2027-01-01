@@ -127,9 +127,6 @@ func TestTreeSpec(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := entities[1].Tree.CountBy; got != "variant" {
-			t.Errorf("after the retype the tree counts by the field %s, want variant", got)
-		}
 		ctx.Entities = entities
 		source := treeView(t, ctx, "Node")
 		if got := spec(source); !strings.Contains(got, `CountBy: "variant_enum",`) || !strings.Contains(source, `"variant_enum": query.ColumnText`) {

@@ -11,8 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-
-	"github.com/910-software-solutions/stego/internal/types"
 )
 
 // The architecture view (ST-GEN-TM20, ST-GEN-UC08): the one HTML file architecture/index.html that apply writes
@@ -43,31 +41,18 @@ var architectureViews = []viewSpec{
 }
 
 // collectionVerbs are the operations of a collection in the order of the matrix of the data model.
-var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert", "activity", "viewers"}
+var collectionVerbs = []string{"create", "read", "update", "patch", "delete", "list", "upsert", "activity", "viewers", "children", "path", "size", "shared", "trash", "restore", "list_trash", "archive", "unarchive", "list_archive"}
 
 // optionalVerbs are the operations with a column in the matrix only when a collection of the service offers them.
-var optionalVerbs = []string{"activity", "viewers"}
+var optionalVerbs = []string{"activity", "viewers", "children", "path", "size", "shared", "trash", "restore", "list_trash", "archive", "unarchive", "list_archive"}
 
 // matrixVerbs gives the columns of the matrix of the model.
 func matrixVerbs(m *ArchitectureModel) []string {
-	return slices.DeleteFunc(offeredVerbs(m), func(verb string) bool {
+	return slices.DeleteFunc(slices.Clone(collectionVerbs), func(verb string) bool {
 		return slices.Contains(optionalVerbs, verb) && !slices.ContainsFunc(m.Collections, func(c ArchCollection) bool {
 			return slices.Contains(c.Operations, "operation:"+c.Name+"."+verb)
 		})
 	})
-}
-
-// offeredVerbs gives collectionVerbs and then each operation of a tree, of the trash and of the archive that a collection
-// of the model offers, so the view of a service with none of them has no column for them (ST-DECL-INV118,
-// ST-DECL-INV128).
-func offeredVerbs(m *ArchitectureModel) []string {
-	verbs := slices.Clone(collectionVerbs)
-	for _, op := range slices.Concat(types.TreeOperations, types.MarkOperations) {
-		if slices.ContainsFunc(m.Operations, func(o ArchOperation) bool { return o.Verb == string(op) }) {
-			verbs = append(verbs, string(op))
-		}
-	}
-	return verbs
 }
 
 // grantGlyphs gives the mark of each kind of grant path in a cell of the access matrix, with its meaning.
@@ -629,7 +614,7 @@ func accessGroups(m *ArchitectureModel) []accessGroup {
 	used := map[string]bool{}
 	for _, col := range m.Collections {
 		g := accessGroup{name: col.Name}
-		for _, verb := range offeredVerbs(m) {
+		for _, verb := range matrixVerbs(m) {
 			if c, ok := bySubject["operation:"+col.Name+"."+verb]; ok {
 				g.checks = append(g.checks, c)
 				used[c.ID] = true

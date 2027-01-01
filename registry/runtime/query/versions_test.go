@@ -1,6 +1,7 @@
 package query
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -67,6 +68,34 @@ func TestFileVersions(t *testing.T) {
 		tag := `"` + stored[0].SHA256() + `"`
 		if response, _, err := d.ask(t, http.MethodGet, "t1", "p1", "open/versions/1", "If-None-Match", tag); err != nil || response.StatusCode != http.StatusNotModified {
 			t.Errorf("the hash of the version 1 gave %v, %v, want 304", response, err)
+		}
+		d.closed(t, "after the downloads")
+	})
+
+	t.Run("ST-SUP-RC20-OC74-T18 An earlier version in object storage gives a range of its bytes, and the read audit row and the list name its number", func(t *testing.T) {
+		d := newDownloads(t, 4)
+		outside := &bucket{objects: map[string][]byte{}}
+		store, err := d.store.WithOutside(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.rt.files = store
+		first := append(jpeg("one"), bytes.Repeat([]byte("0123456789"), files.PieceBytes/4)...)
+		d.move(t, outside, d.putVersion(t, "p1", "a.jpg", 1, first))
+		d.putVersion(t, "p1", "a.jpg", 2, jpeg("two"))
+		from := files.PieceBytes - 3
+		a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged/versions/1", "Range", fmt.Sprintf("bytes=%d-%d", from, from+9))
+		if err != nil || a.StatusCode != http.StatusPartialContent || !bytes.Equal(body, first[from:from+10]) || a.Header.Get("Content-Range") != fmt.Sprintf("bytes %d-%d/%d", from, from+9, len(first)) {
+			t.Errorf("the range gave %v %q, %v", a, body, err)
+		}
+		if a, body, err := d.ask(t, http.MethodGet, "t1", "p1", "ranged"); err != nil || a.StatusCode != http.StatusOK || !bytes.Equal(body, jpeg("two")) {
+			t.Errorf("the last version gave %v %q, %v", a, body, err)
+		}
+		if n := d.count(t, `SELECT count(*) FROM audit_event WHERE operation = 'download' AND after::text::jsonb->>'version' = '1' AND after::text::jsonb->>'field_id' = 'content'`); n != 1 {
+			t.Errorf("%d read audit rows of the version 1", n)
+		}
+		if p, numbers := list(t, d, ""); numbers != "2 1" || p.Items[1].Bytes != int64(len(first)) {
+			t.Errorf("the list is %+v", p)
 		}
 		d.closed(t, "after the downloads")
 	})

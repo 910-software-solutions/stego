@@ -31,7 +31,7 @@ type keptScanner struct{ Scanner }
 func (k keptScanner) Scan(targets ...any) error {
 	v := struct{ content, extra files.File }{}
 	kept := append([]any{}, targets...)
-	kept[2], kept[3] = files.IntoKept(&v.content, false), files.IntoKept(&v.extra, false)
+	kept[2], kept[3] = files.IntoKept(&v.content), files.IntoKept(&v.extra)
 	if err := k.Scanner.Scan(kept...); err != nil {
 		return err
 	}
@@ -135,10 +135,10 @@ func TestVersions(t *testing.T) {
 			"no If-Match, another size":  {pictureOf(61, "new"), nil, http.StatusPreconditionRequired, CodeFileUnnamed},
 			"the version before":         {pictureOf(60, "new"), ifMatch(tag), http.StatusPreconditionFailed, CodeFileChanged},
 			"the bytes of the version 1": {first, ifMatch(tag), http.StatusPreconditionFailed, CodeFileChanged},
-			"each version":               {pictureOf(60, "new"), ifMatch("*"), http.StatusPreconditionFailed, CodeFileChanged},
+			"each version":               {pictureOf(60, "new"), ifMatch("*"), http.StatusPreconditionRequired, CodeFileUnnamed},
 			"a weak tag":                 {pictureOf(60, "new"), ifMatch(`W/"` + hexOf(second) + `"`), http.StatusPreconditionFailed, CodeFileChanged},
-			"two tags":                   {pictureOf(60, "new"), ifMatch(`"` + hexOf(second) + `", "x"`), http.StatusPreconditionFailed, CodeFileChanged},
-			"an empty tag":               {pictureOf(60, "new"), ifMatch(""), http.StatusPreconditionFailed, CodeFileChanged},
+			"two tags":                   {pictureOf(60, "new"), ifMatch(`"` + hexOf(first) + `", "x"`), http.StatusPreconditionFailed, CodeFileChanged},
+			"an empty tag":               {pictureOf(60, "new"), ifMatch(""), http.StatusPreconditionRequired, CodeFileUnnamed},
 		} {
 			if a := u.put("p1", "content", "image/png", c.data, c.change); a.status != c.status || a.code() != c.code {
 				t.Errorf("%s gave %d %v, want %d %s", name, a.status, a.body, c.status, c.code)
@@ -149,6 +149,9 @@ func TestVersions(t *testing.T) {
 		}
 		if u.numbers("p1", "content") != before || u.stored() != stored {
 			t.Errorf("the versions are %q with %v in the store, want %q with %v", u.numbers("p1", "content"), u.stored(), before, stored)
+		}
+		if a := u.put("p1", "content", "image/png", pictureOf(60, "new"), ifMatch(`"x", "`+hexOf(second)+`"`)); a.status != http.StatusCreated {
+			t.Errorf("a list with the version there gave %d %v", a.status, a.body)
 		}
 	})
 

@@ -55,6 +55,10 @@ func (c *Continued) ID() string      { return c.id }
 func (c *Continued) Bytes() int64    { return c.size }
 func (c *Continued) Received() int64 { return c.received }
 
+// Owner gives the row and the field of the upload, and the number of its version: of the one that it began as, or that it
+// became.
+func (c *Continued) Owner() Owner { return c.at }
+
 // Ended tells whether the upload became the file of its row.
 func (c *Continued) Ended() bool { return c.state != stagedState }
 
@@ -99,7 +103,7 @@ VALUES ($1, $2::uuid, $3, $4, $5, $6, 'staged', 'database', $7, $8, $9, $10, tru
 
 // Continue reads the upload id of the field at, and takes the turn from an older request of the same upload, so the
 // place that it tells the client stays true. It gives ErrNotFound for an upload that is not there, or not one of this
-// field. An upload that ended gives its state only.
+// field; the record tells the number of its version, and at does not. An upload that ended gives its state only.
 func (s *Store) Continue(ctx context.Context, tx Tx, tenant string, at Owner, id string) (*Continued, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, ErrNotFound
@@ -114,8 +118,8 @@ func (s *Store) Continue(ctx context.Context, tx Tx, tenant string, at Owner, id
 	// The turn moves the time of the last piece by the smallest step, so a client that only asks does not keep the upload.
 	err := tx.QueryRowContext(ctx, `UPDATE stego_files.files SET touched_at = CASE WHEN state = 'staged' THEN touched_at + interval '1 microsecond' ELSE touched_at END
 WHERE tenant_id = $1 AND id = $2::uuid AND entity_id = $3 AND row_id = $4 AND field_id = $5 AND resumable
-RETURNING state, bytes, received, touched_at, media_type, sha256, file_key, sum_state, piece_bytes, store, pg_catalog.cardinality(parts), form_state`, tenant, id, at.EntityID, at.Row, at.FieldID).
-		Scan(&c.state, &c.size, &c.received, &c.turn, &c.mediaType, &hashed, &stored, &sum, &pieceBytes, &where, &parts, &numbers)
+RETURNING state, version, bytes, received, touched_at, media_type, sha256, file_key, sum_state, piece_bytes, store, pg_catalog.cardinality(parts), form_state`, tenant, id, at.EntityID, at.Row, at.FieldID).
+		Scan(&c.state, &c.at.Version, &c.size, &c.received, &c.turn, &c.mediaType, &hashed, &stored, &sum, &pieceBytes, &where, &parts, &numbers)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
