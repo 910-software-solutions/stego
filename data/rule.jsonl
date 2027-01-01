@@ -62,7 +62,7 @@
 {"id":"ST-DECL-INV131-RL","title":"declaration.joinFaults","invariant_id":"ST-DECL-INV131","file":"internal/declaration/members.go"}
 {"id":"ST-DECL-INV132-RL","title":"declaration.validateUnbuiltSettings","invariant_id":"ST-DECL-INV132","file":"internal/declaration/refused_settings.go"}
 {"id":"ST-DECL-INV133-RL","title":"declaration.validateGuests","invariant_id":"ST-DECL-INV133","file":"internal/declaration/guests.go"}
-{"id":"ST-DECL-INV134-RL","title":"declaration.checkReach","invariant_id":"ST-DECL-INV134","file":"internal/declaration/guest_reach.go"}
+{"id":"ST-DECL-INV134-RL","title":"declaration.guestModel.checkReach","invariant_id":"ST-DECL-INV134","file":"internal/declaration/guest_reach.go"}
 {"id":"ST-DECL-INV14-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV14","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV15-RL","title":"declaration.AcceptanceOutlivesSunset","invariant_id":"ST-DECL-INV15","file":"internal/declaration/acceptance.go"}
 {"id":"ST-DECL-INV16-RL","title":"declaration.AcceptanceLapse","invariant_id":"ST-DECL-INV16","file":"internal/declaration/acceptance.go"}
