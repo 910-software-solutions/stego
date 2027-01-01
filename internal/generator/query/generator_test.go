@@ -236,7 +236,7 @@ func TestTenantOfWait(t *testing.T) {
 				continue
 			}
 			waits++
-			if !strings.Contains(string(text), "tenant.OfRequest(r.Context(), p)") || strings.Contains(string(text), "tenant.New(") {
+			if !strings.Contains(string(text), "authz.OfRequest(r.Context(), h.cfg.SubjectType, id)") || strings.Contains(string(text), "tenant.New(") {
 				t.Errorf("%s does not take the proved tenant", name)
 			}
 		}
