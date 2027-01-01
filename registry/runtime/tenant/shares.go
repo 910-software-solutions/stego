@@ -142,14 +142,16 @@ BEGIN
 END
 $$;
 
-CREATE OR REPLACE FUNCTION {{schema}}.stego_end_shares_of(p_tenant text, p_entity text, p_rows text[]) RETURNS void
+CREATE OR REPLACE FUNCTION {{schema}}.stego_end_shares_of(p_tenant text, p_entity text, p_rows text[]) RETURNS SETOF text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
 	IF p_tenant IS NULL OR p_tenant = '' OR p_tenant IS DISTINCT FROM pg_catalog.current_setting('app.tenant', true) THEN
 		RAISE EXCEPTION 'stego_end_shares_of: the tenant % is not the tenant of the transaction', p_tenant;
 	END IF;
 	DELETE FROM {{schema}}.stego_share_invitations WHERE tenant_id = p_tenant AND entity = p_entity AND row_id = ANY (p_rows);
-	DELETE FROM {{schema}}.stego_shares WHERE tenant_id = p_tenant AND entity = p_entity AND row_id = ANY (p_rows);
+	RETURN QUERY WITH ended AS (
+		DELETE FROM {{schema}}.stego_shares WHERE tenant_id = p_tenant AND entity = p_entity AND row_id = ANY (p_rows) RETURNING person, member
+	) SELECT DISTINCT person FROM ended WHERE NOT member;
 END
 $$;
 
@@ -405,7 +407,8 @@ func EndShares(ctx context.Context, q Querier, schema string, t Tenant) error {
 
 // EndSharesOf gives the statement that ends the shares and the invitations of rows of entity, with the tenant as $1 and
 // the IDs of the rows as $2. Each delete of such a row runs it in its transaction, before it stages the delete of the
-// tuples of the row, whatever deletes the row (ST-SUP-RP04-LC23).
+// tuples of the row, whatever deletes the row (ST-SUP-RP04-LC23). It gives each person who held one as a guest, in the form
+// of the list of members, so the caller can close what is stored for them.
 func EndSharesOf(schema, entity string) (string, error) {
 	quotedSchema, err := quoteName("schema", schema)
 	if err != nil {
@@ -414,7 +417,7 @@ func EndSharesOf(schema, entity string) (string, error) {
 	if entity == "" || strings.ContainsAny(entity, "'\\\x00") {
 		return "", fmt.Errorf("tenant: %q is no permanent ID of an entity", entity)
 	}
-	return "SELECT " + quotedSchema + ".stego_end_shares_of($1, '" + entity + "', $2)", nil
+	return "SELECT * FROM " + quotedSchema + ".stego_end_shares_of($1, '" + entity + "', $2)", nil
 }
 
 // RowInvitation is an invitation to one row to make: its ID, the digest of its secret, the row with its relation, the

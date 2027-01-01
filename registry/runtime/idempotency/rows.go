@@ -56,8 +56,8 @@ WHERE r.tenant_id = $1
 ORDER BY r.principal_id, r.key`
 	// The primary key of the key table starts with the tenant and the principal, so this reads only their own keys.
 	ownAnswersSQL = `SELECT principal_id, key FROM {schema}.idempotency_keys
-WHERE tenant_id = $1 AND principal_id = $2 AND status = 'completed' AND expires_at > pg_catalog.now()
-ORDER BY key`
+WHERE tenant_id = $1 AND principal_id = ANY($2::text[]) AND status = 'completed' AND expires_at > pg_catalog.now()
+ORDER BY principal_id, key`
 	closeSQL = `WITH closed AS (
 	SELECT principal_id, key, headers, body
 	FROM ROWS FROM (pg_catalog.unnest($2::text[]), pg_catalog.unnest($3::text[]), pg_catalog.unnest($4::bytea[]), pg_catalog.unnest($5::bytea[])) AS c(principal_id, key, headers, body)
@@ -106,16 +106,16 @@ func LockErasures(ctx context.Context, tx RowsTx, tenant, schema string, alone b
 	return err
 }
 
-// Erasure is what CloseAnswers knows of one delete, or of one principal whose way into the tenant ended: the tenant, the rows, the answer that it puts in place of each
+// Erasure is what CloseAnswers knows of one delete, or of principals whose way to some rows ended: the tenant, the rows, the answer that it puts in place of each
 // stored one, the sealer of the service, or nil, and the schema of the key table, or empty for KeySchema.
 type Erasure struct {
 	Tenant string
 	Rows   []RowEntry
-	// Principal, when it is not empty, closes each answer of this principal in place of those of Rows.
-	Principal string
-	Answer    Response
-	Sealer    Sealer
-	Schema    string
+	// Principals, when it is not empty, closes each answer of these principals in place of those of Rows.
+	Principals []string
+	Answer     Response
+	Sealer     Sealer
+	Schema     string
 }
 
 // CloseAnswers replaces the code, the headers and the body of each completed key whose answer can hold one of the
@@ -129,15 +129,15 @@ func CloseAnswers(ctx context.Context, tx RowsTx, e Erasure) (int64, error) {
 	if e.Schema != "" && !rolePattern.MatchString(e.Schema) {
 		return 0, errors.New("idempotency: the schema of the key table is not a lower-case SQL name")
 	}
-	if e.Principal != "" && len(e.Rows) == 0 {
-		principals, keys, err := heldAnswers(ctx, tx, withSchema(ownAnswersSQL, e.Schema), e.Tenant, e.Principal)
+	if len(e.Principals) > 0 && len(e.Rows) == 0 {
+		principals, keys, err := heldAnswers(ctx, tx, withSchema(ownAnswersSQL, e.Schema), e.Tenant, e.Principals)
 		if err != nil {
 			return 0, err
 		}
 		return closeKeys(ctx, tx, e, principals, keys)
 	}
-	if e.Principal != "" {
-		return 0, errors.New("idempotency: a close is of rows or of one principal")
+	if len(e.Principals) > 0 {
+		return 0, errors.New("idempotency: a close is of rows or of principals")
 	}
 	if len(e.Rows) == 0 {
 		return 0, nil

@@ -145,8 +145,24 @@ func (s *state) endShares(ctx context.Context, statement string, ids ...string) 
 		s.unshared[statement] = append(s.unshared[statement], ids...)
 		return nil
 	}
-	if _, err := s.exec(ctx, statement, s.tenant.ID(), ids); err != nil {
-		return s.fail(ctx, "end the shares of deleted rows", err)
+	const step = "end the shares of deleted rows"
+	rows, err := s.query(ctx, statement, s.tenant.ID(), ids)
+	if err != nil {
+		return s.fail(ctx, step, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var person string
+		if err := rows.Scan(&person); err != nil {
+			return s.fail(ctx, step, err)
+		}
+		_, account, _ := strings.Cut(person, ":")
+		if guest := authz.GuestType + ":" + account; !slices.Contains(s.unguested, guest) {
+			s.unguested = append(s.unguested, guest)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return s.fail(ctx, step, err)
 	}
 	return nil
 }

@@ -151,8 +151,23 @@ func TestSharesFollow(t *testing.T) {
 		if _, err := f.runOn(rt, cmd, f.env.request(team, by, "k-1", `{}`), fillOf(one(failed))); err == nil || left() != "o1 o2 o3 o4|o1 o2 o3 o4" {
 			t.Fatalf("a delete that failed (%v) left the shares %q", err, left())
 		}
+		// Each guest who loses a share with the row gets none of their stored answers again, and a member keeps theirs.
+		bob := accounttest.ID(memberIssuer, "bob")
+		stored := func(principal string) int {
+			return f.count("SELECT response_code FROM idempotency_keys WHERE key = 'old' AND principal_id = '" + principal + "'")
+		}
+		for _, principal := range []string{"guest:" + bob, "user:" + bob, "guest:" + accounttest.ID(memberIssuer, "cid")} {
+			f.exec("INSERT INTO idempotency_keys (tenant_id, principal_id, key, fingerprint, status, response_code, response_headers, response_body, locked_at, expires_at) VALUES ('team', '" + principal +
+				"', 'old', 'f', 'completed', 201, '{}', 'a row', now(), now() + interval '1 hour')")
+		}
+		if _, err := f.runOn(rt, cmd, f.env.request(team, by, "k-5", `{}`), fillOf(one(failed))); err == nil || stored("guest:"+bob) != 201 {
+			t.Errorf("a delete that failed (%v) left the answer %d", err, stored("guest:"+bob))
+		}
 		if _, err := f.runOn(rt, cmd, f.env.request(team, by, "k-2", `{}`), fillOf(one(nil))); err != nil || left() != "o2 o3 o4|o2 o3 o4" {
 			t.Fatalf("the delete of o1 (%v) left the shares %q", err, left())
+		}
+		if guest, member, other := stored("guest:"+bob), stored("user:"+bob), stored("guest:"+accounttest.ID(memberIssuer, "cid")); guest != 410 || member != 201 || other != 201 {
+			t.Errorf("after the delete the stored answers are %d of the guest, %d of the member and %d of another guest", guest, member, other)
 		}
 		all := func(ctx context.Context, h *Handle[testProbe]) error {
 			_, err := repo(t, h, orders).DeleteAll(ctx, old.With("old"), nil)

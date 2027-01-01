@@ -2089,6 +2089,8 @@ type state struct {
 	tuples *[]authz.TupleWrite
 	// unshared are the rows that such a call deleted, by the statement that ends their shares.
 	unshared map[string][]string
+	// unguested are the guests who lost a share with a row that the attempt deleted, whose stored answers it closes.
+	unguested []string
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
 	// witnesses is the frozen witness table of a command or a worker that declares creates_with_children, and nil
