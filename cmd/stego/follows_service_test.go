@@ -254,6 +254,74 @@ func TestTrashFollows(t *testing.T) {
 	t.Run(trashFollowsEnd, func(t *testing.T) { checkPassed(t, output, runErr, "TestTrashFollows", trashFollowsEnd) })
 }
 
+// trashPinsService is trashFollowsService whose pairs have a file and a trash of their own, and whose projects also have
+// pins: an entity with no resource type, whose rows do not follow. trashClipsService has clips too, which are in a project
+// and name a pin of any project.
+var (
+	trashPinsService = strings.NewReplacer(
+		"permissions: {create: public, read: view, list: view, delete: remove}\n    public_reasons: {create: a new pair", "permissions: {create: public, read: view, list: view, update: edit, patch: edit, upload: edit, delete: remove, activity: view, viewers: view, trash: remove, restore: remove}\n    trash: {keep_for: 30d}\n    public_reasons: {create: a new pair",
+		"      - {name: right_id, type: ref, to: Project}\n", "      - {name: right_id, type: ref, to: Project}\n      - {name: content, type: file, media_types: any, max_bytes: 4MiB, name_from: name, sensitivity: public}\n",
+		"    entity: Pair\n    operations: [create, read, delete, list]\n", "    entity: Pair\n    operations: [create, read, update, patch, delete, list, activity, viewers, trash, restore, list_trash]\n    patchable: [name]\n",
+		"collections:\n", `  - name: Pin
+    references:
+      project_id: {permission: edit}
+    fields:
+      - {name: project_id, type: ref, to: Project}
+      - {name: text, type: string, min_length: 1, max_length: 255}
+collections:
+`, "overrides:\n", `commands:
+  - name: add-line
+    writes: [Pin]
+    reads: [Project]
+    resource_type: project
+    permission: edit
+    resource_member: node_id
+    fill: add-line
+    route: POST /projects/{node_id}/pins
+overrides:
+`).Replace(trashFollowsService)
+	trashClipsService = strings.Replace(trashPinsService, "collections:\n", `  - name: Clip
+    references:
+      project_id: {permission: edit}
+    fields:
+      - {name: project_id, type: ref, to: Project}
+      - {name: pin_id, type: ref, to: Pin}
+collections:
+`, 1)
+	trashPinsSchema = strings.Replace(trashFollowsSchema, "	permission view = left->view + right->view\n", "	relation viewer: user\n	permission view = viewer + left->view + right->view\n	permission edit = left->edit + right->edit\n", 1)
+	trashPinsFill   = strings.NewReplacer("commands.NodeReader", "commands.ProjectReader", "commands.LineRepository", "commands.PinRepository", "commands.Line{NodeID:", "commands.Pin{ProjectID:").Replace(addLineFill)
+)
+
+// The checks of testdata/generated_service/check/trash_pins_test.go.
+const (
+	trashPinsRoutes = "ST-SUP-RP10-LC79-T21 No request of a built service reaches a row that follows two rows while either of them is in the trash, not its file, its feeds, a list of any form or a write, and the row comes back as it was with the last of them"
+	trashPinsEnd    = "ST-SUP-RP10-LC79-T22 A row with rows that follow it and rows of a child entity leaves the trash of a built service with both, also when it has no child row and when others make rows below it at that time, and a row that does not follow keeps all of them"
+	trashPinsNamed  = "ST-SUP-RP10-LC79-T23 A row of a child entity that another row can name keeps its row in the trash of a built service, which then changes nothing, and a row with none goes with the rows that follow it"
+)
+
+// TestTrashPins is TestTrashFollows for trashPinsService.
+func TestTrashPins(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	project := filledProject(t, trashPinsService, trashPinsSchema, lineProto, map[string]string{"add-line": trashPinsFill})
+	output, runErr := runServiceCheck(t, project, "TestTrashPins", "fingerprint_test.go", "list_test.go", "tree_test.go", "follows_test.go", "trash_follows_test.go", "trash_pins_test.go")
+	t.Run(trashPinsRoutes, func(t *testing.T) { checkPassed(t, output, runErr, "TestTrashPins", trashPinsRoutes) })
+	t.Run(trashPinsEnd, func(t *testing.T) { checkPassed(t, output, runErr, "TestTrashPins", trashPinsEnd) })
+}
+
+// TestTrashPinsNamed is TestTrashPins for trashClipsService.
+func TestTrashPinsNamed(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	project := filledProject(t, trashClipsService, trashPinsSchema, lineProto, map[string]string{"add-line": trashPinsFill})
+	output, runErr := runServiceCheck(t, project, "TestTrashPinsNamed", "fingerprint_test.go", "list_test.go", "tree_test.go", "follows_test.go", "trash_follows_test.go", "trash_pins_test.go")
+	t.Run(trashPinsNamed, func(t *testing.T) { checkPassed(t, output, runErr, "TestTrashPinsNamed", trashPinsNamed) })
+}
+
 // The checks of testdata/generated_service/check/unfollows_test.go.
 const (
 	unfollowsInUse = "ST-SUP-RP10-LC81-T03 A built service at the expand step refuses the delete of a row with rows of the ending reference and changes nothing, and each other delete still takes its rows with it"

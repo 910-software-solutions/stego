@@ -58,11 +58,14 @@ entity count as two parents, and an optional one counts. Such a row is a part of
 | Goes to the archive | It is read-only until that parent leaves the archive |
 | Is deleted, or its time in the trash ends | The parent is not deleted while the child row is there: a `DELETE` gets 409 `reference.in_use`, and the job leaves the parent in the trash |
 
-So no line of an order is lost with an item. This is the rule when the references have no
-`follows`. To let the child row go with a parent, write [`follows:
-true`](follows.md) on the references: see the next part. To delete the item without it, delete its lines first:
+So no line of an order is lost with an item. To delete the item, delete its lines first:
 after a restore of the item, or in a command with [the view of the
 trash](#in-a-command-a-query-or-a-worker). Checking warns about it when you set `keep_for`.
+
+Such a row cannot have `follows`, because a right on one parent proves nothing for the
+other. To let it go with each of its parents, give it a resource type whose permission
+the schema proves for both: see [Rows with no resource
+type](follows.md#rows-with-no-resource-type).
 
 **A row that follows another one** has a reference with [`follows: true`](follows.md),
 also when it has a resource type of its own, such as the tasks of a project. The trash
@@ -81,10 +84,10 @@ to the trash may also do it to each row that follows: with the permission of `tr
 of `delete` for an entity with no trash. It also refuses a unique rule of such rows that
 does not hold the reference, because a row that nobody sees would keep its value.
 
-In a tree, the rows of a child entity go with the row when no other row refers to them.
-When another reference names them, a folder that holds such rows, or that has rows below
-it, stays in the trash until they are gone. Checking warns about it when you set
-`keep_for`.
+In a tree, and in an entity that other rows follow, the rows of a child entity go with
+the row when no other entity refers to them. When another reference can name them, a row
+that holds such rows stays in the trash until they are gone. So does a folder that has
+rows below it. Checking warns about it when you set `keep_for`.
 
 **An entity that has rows** gets a setting through a schema change, and loses it
 through one. See [Trash and archive steps](schema-changes.md#trash-and-archive-steps).

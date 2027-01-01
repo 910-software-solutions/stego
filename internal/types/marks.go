@@ -143,8 +143,9 @@ func uniqueKeyOf(f Field) []string {
 // trash for good (ST-SUP-RP10-LC76). With follows: true on the reference they do, as with a delete of a live row
 // (ST-DECL-INV130): the author chose it. With no follows, they do when e is a child entity, with no resource type, that a
 // collection, a command or a worker writes, so the runtime has its declaration, and of is its one parent (OneParent). The
-// rows of any other entity hold the row that they name. In a tree no row of any entity may name a row of such an e: a row
-// that is not below the folder could, and would stop its removal halfway.
+// rows of any other entity hold the row that they name. When the rows of of are removed in steps (RemovedInSteps), no row
+// of any entity may name a row of such an e: a row that is not below the same one could, and would stop the removal
+// halfway, for ever.
 func (sd *ServiceDeclaration) LeavesWithTrash(e, of Entity) bool {
 	if FollowsRow(e) {
 		return e.DroppedBy == "" && slices.ContainsFunc(e.Fields, func(f Field) bool {
@@ -154,7 +155,7 @@ func (sd *ServiceDeclaration) LeavesWithTrash(e, of Entity) bool {
 	written := slices.ContainsFunc(sd.Collections, func(c Collection) bool { return c.Entity == e.Name }) ||
 		slices.ContainsFunc(sd.Commands, func(c Command) bool { return slices.Contains(c.Writes, e.Name) }) ||
 		slices.ContainsFunc(sd.Workers, func(w Worker) bool { return slices.Contains(w.Writes, e.Name) })
-	return e.OneParent(sd.Entities) && e.DroppedBy == "" && written && (of.Tree == nil || !slices.ContainsFunc(sd.AllEntities(), func(other Entity) bool {
+	return e.OneParent(sd.Entities) && e.DroppedBy == "" && written && (!RemovedInSteps(sd.Entities, of) || !slices.ContainsFunc(sd.AllEntities(), func(other Entity) bool {
 		return slices.ContainsFunc(other.Fields, func(f Field) bool { return f.Type == FieldTypeRef && f.To == e.Name })
 	}))
 }
