@@ -89,7 +89,7 @@ func shareOperations(basePath string, g *types.TenantGuests, entities []types.En
 	}
 	accept := peopleOperation(shareTag, "Accept an invitation to one row", "acceptShare", false, "200", answer, map[string]string{
 		"409": "Conflict: problem code share.exists, the caller has the share already, or share.limit, the row, the tenant or the caller has as many shares as it may; the invitation stays open",
-		"429": "Too many requests: problem code rate.caller_limited, the caller tried more than 10 secrets in a minute"})
+		"429": acceptLimitText})
 	accept.Responses["404"] = openAPIResponse{Description: "Not found: problem code invitation.not_valid, the one answer to each secret that gives the caller nothing"}
 	accept.Parameters = []openAPIParam{preferParam("wait=N: wait at most N seconds until the grant of the caller is written (RFC 7240)")}
 	accept.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{

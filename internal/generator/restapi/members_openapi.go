@@ -84,7 +84,8 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 		base + tenancy.LeaveTenantPath: {"post": change(operation("Leave the tenant", "leaveTenant", false, "200", one, map[string]string{"409": lastAdmin}), nil)},
 	}
 	accept := operation("Accept an invitation and become a member of its tenant", "acceptTenantInvitation", false, "200", one, map[string]string{
-		"409": "Conflict: problem code member.exists, the caller is a member already, or member.limit, the tenant or the caller has as many members or tenants as it may; the invitation stays open"})
+		"409": "Conflict: problem code member.exists, the caller is a member already, or member.limit, the tenant or the caller has as many members or tenants as it may; the invitation stays open",
+		"429": acceptLimitText})
 	accept.Responses["404"] = openAPIResponse{Description: "Not found: problem code invitation.not_valid, the one answer to each secret that admits the caller to nothing"}
 	accept.Parameters = []openAPIParam{preferParam("wait=N: wait at most N seconds until the grants of the caller are written (RFC 7240)")}
 	accept.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
@@ -100,6 +101,9 @@ func preferParam(description string) openAPIParam {
 // recentSignInText describes the refusal of a sign-in that is too old.
 const recentSignInText = "problem code auth.sign_in_not_recent: the sign-in of the caller is older than the service asks for, or the token does not tell its time. " +
 	"The WWW-Authenticate header has the error insufficient_user_authentication and max_age (RFC 9470); behind the browser backend the body has login_url"
+
+// acceptLimitText describes the fixed limit of each caller on the acceptance of an invitation.
+const acceptLimitText = "Too many requests: problem code rate.caller_limited, the caller tried more than 10 secrets in a minute"
 
 // peopleOperation gives an operation of the members or of the shares of a tenant: recentSignIn tells that it needs a
 // recent sign-in, and refusals describe the answers by their status.

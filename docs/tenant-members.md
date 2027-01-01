@@ -305,6 +305,7 @@ acceptance takes an `Idempotency-Key`. No route is of the operator.
 | 409 `member.exists` | The caller is a member already. The invitation stays open for another person. |
 | 409 `member.limit`, `invitation.limit` | The tenant or the person has as many as it may. |
 | 401 `auth.sign_in_not_recent` | The sign-in of the caller is too old. |
+| 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. This limit holds in each mode of the rate limits. |
 
 ### Build an invitation in your app
 
