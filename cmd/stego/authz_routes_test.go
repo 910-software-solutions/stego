@@ -21,6 +21,7 @@ const routeDeclaration = `kind: service
 name: documents
 archetype: rest-crud
 language: go
+base_path: /api/v1
 tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
@@ -172,16 +173,16 @@ func operationEntries(t *testing.T, out string) []map[string]string {
 }
 
 // collectionPaths are the routes of the collection operations, with %s for the collection, as the REST API
-// registers them.
-var collectionPaths = map[string]string{"create": "POST /%s", "read": "GET /%s/{id}", "update": "PUT /%s/{id}",
-	"delete": "DELETE /%s/{id}", "list": "GET /%s"}
+// registers them under the base path of routeDeclaration.
+var collectionPaths = map[string]string{"create": "POST /api/v1/%s", "read": "GET /api/v1/%s/{id}", "update": "PUT /api/v1/%s/{id}",
+	"delete": "DELETE /api/v1/%s/{id}", "list": "GET /api/v1/%s"}
 
-// parkedPatterns are the parked-message list and resolve of ST-SUP-RP14-LC09 and LC10 under the empty base path,
+// parkedPatterns are the parked-message list and resolve of ST-SUP-RP14-LC09 and LC10 under the base path,
 // which decide resolve on outbox_destination:<destination> themselves.
-var parkedPatterns = []string{"GET /stego/outbox/{destination}/parked", "POST /stego/outbox/{destination}/parked/{action}"}
+var parkedPatterns = []string{"GET /api/v1/stego/outbox/{destination}/parked", "POST /api/v1/stego/outbox/{destination}/parked/{action}"}
 
 // topPatterns are the fixed discovery and health routes of the top router, which reach no data.
-var topPatterns = []string{"GET /openapi", "GET /openapi.html", "GET /{$}", "GET /livez", "GET /readyz", "GET /readyz/modes",
+var topPatterns = []string{"GET /api/v1/openapi", "GET /api/v1/openapi.html", "GET /api/v1", "GET /livez", "GET /readyz", "GET /readyz/modes",
 	"GET /.well-known/oauth-protected-resource", "GET /.well-known/oauth-protected-resource/"}
 
 // checkRouter checks the routes of the emitted service in out against the narrowed ST-SUP-RC29-OC15 (decision
@@ -246,7 +247,7 @@ func checkRouter(t *testing.T, out string) []string {
 // TestEmittedRouterRoutes is the scan of the emitted router of ST-SUP-RC29-OC15-T03.
 func TestEmittedRouterRoutes(t *testing.T) {
 	t.Run("ST-SUP-RC29-OC15-T03 The emitted router holds no default or fallback route", func(t *testing.T) {
-		const tenants = "GET /stego/tenants"
+		const tenants = "GET /api/v1/stego/tenants"
 		t.Run("no list_tenants", func(t *testing.T) {
 			if routes := checkRouter(t, routeService(t, routeSchema(""))); slices.Contains(routes, tenants) {
 				t.Errorf("the table holds %s with no list_tenants in the schema", tenants)
@@ -258,7 +259,7 @@ func TestEmittedRouterRoutes(t *testing.T) {
 			}
 		})
 		t.Run("self-service", func(t *testing.T) {
-			const open = "POST /stego/my-tenants"
+			const open = "POST /api/v1/stego/my-tenants"
 			schema := routeSchema("\trelation opener: user:*\n\trelation admin: user\n\tpermission open_tenant = opener\n")
 			if routes := checkRouter(t, routeService(t, schema)); slices.Contains(routes, open) {
 				t.Errorf("the table holds %s with no self-service in the declaration", open)

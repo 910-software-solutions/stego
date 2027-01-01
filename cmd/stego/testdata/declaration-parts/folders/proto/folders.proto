@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package folders.v1;
+
+message CloseSpaceRequest {
+  string space_id = 1;
+}
+
+message CloseSpaceResponse {}
+
+message OpenSpaceRequest {
+  string space_id = 1;
+}
+
+message OpenSpaceResponse {}
+
+message SpaceNamesRequest {
+  string space_id = 1;
+}
+
+message SpaceNamesResponse {
+  repeated string names = 1;
+}
+
+message NodeNoteRequest {
+  string node_id = 1;
+}
+
+message NodeNoteResponse {
+  string name = 1;
+  int64 bytes = 2;
+}

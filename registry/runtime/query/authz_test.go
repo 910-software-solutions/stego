@@ -730,6 +730,24 @@ definition order {
 	relation folder: folder
 	permission view = viewer + folder->viewer
 }
+
+definition group {
+	relation member: user
+}
+
+definition space {
+	relation owner: user
+	permission view = owner
+}
+
+definition node {
+	relation space: space
+	relation parent: node
+	relation viewer: user | group#member
+	relation editor: user
+	permission edit = editor + parent->edit
+	permission view = viewer + edit + space->view + parent->view
+}
 `
 
 var spiceServer struct {

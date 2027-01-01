@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/unavailable"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 )
@@ -307,7 +308,7 @@ func (v *Verifier) deny(w http.ResponseWriter, r *http.Request, challenge string
 // denyWith writes the 401 answer of deny with a fixed detail.
 func (v *Verifier) denyWith(w http.ResponseWriter, r *http.Request, challenge, detail string) {
 	body := problem{Type: "about:blank", Title: "Unauthorized", Status: http.StatusUnauthorized,
-		Detail: detail, Code: "AUT-001", Instance: r.URL.Path,
+		Detail: detail, Code: "AUT-001", Instance: apiversion.Path(r),
 		Timestamp: time.Now().UTC().Format(time.RFC3339)}
 	if v != nil && v.code != "" {
 		body.Type, body.Code = v.problem, v.code
@@ -339,7 +340,7 @@ func writeUnauthorized(w http.ResponseWriter, challenge string, body problem) {
 // and else 500 with the code internal. It holds no value of the request.
 func (v *Verifier) away(w http.ResponseWriter, r *http.Request, again bool) {
 	body := problem{Status: http.StatusInternalServerError, Code: "internal", Detail: "The request failed.",
-		Instance: r.URL.Path, Timestamp: time.Now().UTC().Format(time.RFC3339)}
+		Instance: apiversion.Path(r), Timestamp: time.Now().UTC().Format(time.RFC3339)}
 	header := w.Header()
 	if again {
 		body.Status, body.Code, body.Detail = http.StatusServiceUnavailable, "unavailable", "The service cannot serve the request now."

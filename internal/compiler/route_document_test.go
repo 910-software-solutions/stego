@@ -26,6 +26,10 @@ func (r *routeDocuments) RouteOpenAPIDocument(ctx gen.Context) ([]byte, error) {
 	return r.routes, nil
 }
 
+func (r *routeDocuments) EarlierRouteOpenAPIDocument(ctx gen.Context, version int) ([]byte, error) {
+	return r.RouteOpenAPIDocument(ctx)
+}
+
 func TestServiceRouteDocument(t *testing.T) {
 	t.Run("ST-SUP-RC06-OC09-T04 With no rest-api the clients and the command component get the document of the command and query routes", func(t *testing.T) {
 		provider := &routeDocuments{rest: []byte("rest"), routes: []byte("routes")}

@@ -17,8 +17,66 @@ type Tenancy struct {
 	// Members is what the people of a tenant may do with each other (ST-DECL-EN29). Nil means that
 	// only the opening and the operator make members, and that each member is an administrator.
 	Members *TenantMembers `yaml:"members,omitempty" json:"Members,omitempty"`
+	// Guests lets a person of a tenant share one row with a person outside it, or is nil when nobody can (ST-DECL-EN32).
+	Guests *TenantGuests `yaml:"guests,omitempty" json:"Guests,omitempty"`
 	// Omitted is true for the default tenancy of a declaration that states none (FillTenancy).
 	Omitted bool `yaml:"-" json:"-"`
+}
+
+// GuestSubjectType is the subject type of a guest in the authorization schema: a person who reaches one row of a tenant
+// through a share and is no member. A person is a subject of another type as a member, so no relationship of the member
+// counts for the guest, and no wildcard of the members does (ST-DECL-INV133).
+const GuestSubjectType = "guest"
+
+// TenantGuests is the sharing of single rows with people outside a tenant (ST-DECL-EN32). The relations that a person
+// can give are the Shares of each entity.
+type TenantGuests struct {
+	// Permission is the permission on the service-level resource of a tenant that lists all its guests and may end each
+	// share.
+	Permission string `yaml:"permission,omitempty" json:"Permission,omitempty"`
+	// MaxGuests is the most guests of a tenant, from 1 to 10,000. Nil means DefaultMaxGuests.
+	MaxGuests *int `yaml:"max_guests,omitempty" json:"MaxGuests,omitempty"`
+	// MaxPeople is the most people that one row is shared with, from 1 to 100. Nil means DefaultMaxPeople.
+	MaxPeople *int `yaml:"max_people,omitempty" json:"MaxPeople,omitempty"`
+	// RecentSignIn is how recent the sign-in of a person must be who shares a row or ends a share of another person.
+	RecentSignIn RecentSignIn `yaml:"recent_sign_in,omitempty" json:"RecentSignIn,omitempty"`
+	// InvitationLife is how long an invitation to a row is good, from 1h to 168h. Empty means DefaultInvitationLife.
+	InvitationLife string `yaml:"invitation_life,omitempty" json:"InvitationLife,omitempty"`
+	// OpenInvitations is the most open invitations to rows of a tenant, from 1 to 1,000. Nil means DefaultOpenInvitations.
+	OpenInvitations *int `yaml:"open_invitations,omitempty" json:"OpenInvitations,omitempty"`
+}
+
+// The numbers of the guests that a declaration does not state (ST-DECL-EN32).
+const (
+	DefaultMaxGuests = 1000
+	DefaultMaxPeople = 20
+)
+
+// Guests gives the most guests of a tenant: the stated number, or the default.
+func (g TenantGuests) Guests() int {
+	if g.MaxGuests == nil {
+		return DefaultMaxGuests
+	}
+	return *g.MaxGuests
+}
+
+// People gives the most people that one row is shared with: the stated number, or the default.
+func (g TenantGuests) People() int {
+	if g.MaxPeople == nil {
+		return DefaultMaxPeople
+	}
+	return *g.MaxPeople
+}
+
+// Life gives the stated life of an invitation to a row, or the default.
+func (g TenantGuests) Life() string { return cmp.Or(g.InvitationLife, DefaultInvitationLife) }
+
+// Open gives the stated most open invitations to rows of a tenant, or the default.
+func (g TenantGuests) Open() int {
+	if g.OpenInvitations == nil {
+		return DefaultOpenInvitations
+	}
+	return *g.OpenInvitations
 }
 
 // DefaultTenantKey is the field that holds the tenant identifier when a declaration omits its tenancy: the column name
@@ -45,6 +103,38 @@ type TenantMembers struct {
 	OpenInvitations *int `yaml:"open_invitations,omitempty" json:"OpenInvitations,omitempty"`
 	// MaxMembers is the most members of a tenant, from 1 to 10,000. Nil means DefaultMaxMembers.
 	MaxMembers *int `yaml:"max_members,omitempty" json:"MaxMembers,omitempty"`
+	// Join is the ways in which the people of a company join a tenant with no invitation. Nil means none.
+	Join *JoinWays `yaml:"join,omitempty" json:"Join,omitempty"`
+}
+
+// JoinWays is the ways in which the people of a company join a tenant with no invitation. Each tenant opens a way for
+// itself; the declaration only makes it possible.
+type JoinWays struct {
+	// Domain lets a tenant admit each person whose sign-in proves a domain that the tenant proved.
+	Domain *JoinByDomain `yaml:"domain,omitempty" json:"Domain,omitempty"`
+	// Directory lets a tenant connect the directory of its company by SCIM 2.0, which then says who comes, with which role,
+	// and who goes.
+	Directory *JoinByDirectory `yaml:"directory,omitempty" json:"Directory,omitempty"`
+}
+
+// JoinByDomain is the join by the domain of a company.
+type JoinByDomain struct {
+	// Roles are the roles, of those of the members, that an administrator may give by it.
+	Roles []string `yaml:"roles,omitempty" json:"Roles,omitempty"`
+	// AdminClaimWait is how long a member of a tenant that lost its last administrator waits, after they proved the domain
+	// of the company, until they become the administrator, from 0s to 336h. Each member sees the claim at once. Empty
+	// means no wait.
+	AdminClaimWait string `yaml:"admin_claim_wait,omitempty" json:"AdminClaimWait,omitempty"`
+}
+
+// ClaimWait gives the stated wait of a claim of the admin role, or none.
+func (j JoinByDomain) ClaimWait() string { return cmp.Or(j.AdminClaimWait, "0s") }
+
+// JoinByDirectory is the join by the directory of a company.
+type JoinByDirectory struct {
+	// Roles are the roles, of those of the members, that an administrator may give to all people of the directory or to a
+	// group of it.
+	Roles []string `yaml:"roles,omitempty" json:"Roles,omitempty"`
 }
 
 // MemberRole is one role of the members of a tenant. Its key, the relation, is its permanent ID: the authorization
@@ -81,6 +171,25 @@ func (m TenantMembers) ViewPermission() string { return cmp.Or(m.View, m.Permiss
 // GivenBy gives the permission that gives the role name, which is one of Roles.
 func (m TenantMembers) GivenBy(name string) string {
 	return cmp.Or(m.Roles[name].GivenBy, m.Permission)
+}
+
+// DomainRoles gives the roles that a proved domain may give, in the order of the declaration, or none.
+func (m TenantMembers) DomainRoles() []string {
+	if m.Join == nil || m.Join.Domain == nil {
+		return nil
+	}
+	return m.Join.Domain.Roles
+}
+
+// Joins tells whether the people of a company join a tenant with no invitation, by one way or both.
+func (m TenantMembers) Joins() bool { return len(m.DomainRoles())+len(m.DirectoryRoles()) > 0 }
+
+// DirectoryRoles gives the roles that the directory of a company may give, in the order of the declaration, or none.
+func (m TenantMembers) DirectoryRoles() []string {
+	if m.Join == nil || m.Join.Directory == nil {
+		return nil
+	}
+	return m.Join.Directory.Roles
 }
 
 // Life gives the stated life of an invitation, or the default.

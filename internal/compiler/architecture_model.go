@@ -3,16 +3,17 @@ package compiler
 import "fmt"
 
 // The architecture model (ST-GEN-RM04, ST-GEN-DS04): the data file architecture/architecture.json that apply writes
-// at the service root, valid against the schema architecture.schema.json ($id stego:architecture/4). Each struct
+// at the service root, valid against the schema architecture.schema.json ($id stego:architecture/5). Each struct
 // gives its keys in a fixed order, every list is sorted by id except the steps of a flow and the layers, and every
 // element names its source (ST-GEN-UC08-R03), so the same inputs give the same bytes (ST-GEN-UC09-R03).
 
 // ArchitectureSchemaVersion is the version of the architecture schema. Each change of the schema raises it, also a new
 // value of an enum such as an access kind, because a reader that skips a value it does not know shows less than the
 // model holds (decision on ST-GEN-Q43). Version 2 adds the access kind 'path limit', version 3 the
-// verbs post, void and reverse of a collection over a ledger (ST-DECL-INV27, ST-GEN-UC08-R17), and version 4 the verbs
-// activity and viewers, who changed and who viewed a row (ST-SUP-RC20-OC70).
-const ArchitectureSchemaVersion = 4
+// verbs post, void and reverse of a collection over a ledger (ST-DECL-INV27, ST-GEN-UC08-R17), version 4 the verbs
+// activity and viewers, who changed and who viewed a row (ST-SUP-RC20-OC70), and version 5 the verbs children, path,
+// size and shared of a collection over a tree (ST-DECL-INV118).
+const ArchitectureSchemaVersion = 5
 
 // ArchitectureSchemaID is the $id of the architecture schema of this version.
 var ArchitectureSchemaID = fmt.Sprintf("stego:architecture/%d", ArchitectureSchemaVersion)

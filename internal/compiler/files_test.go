@@ -95,6 +95,7 @@ var filesChecks = []string{
 	"ST-SUP-RC20-OC65-T09 The number of the deployment bounds the files of a tenant, and a delete gives the space back",
 	"ST-SUP-RP31-LC02-T10 The controller removes an old upload, and moves each file key to the new key of the ring",
 	"ST-SUP-RP31-LC02-T16 The controller removes the file of a row that a release with no file field deleted, and gives its space back",
+	"ST-SUP-RP31-LC02-T21 In a generated service a policy that hides the rows of an entity costs no file, and the log tells why the cleaning stopped",
 	"ST-SUP-RC20-OC65-T10 A setting of the files that is no number, or that the memory cannot hold, stops the start at its stage",
 	"ST-SUP-RP31-LC02-T13 The record of each file holds the ID of its entity and of its field, and no other name",
 	"ST-SUP-RC01-OC47-T03 A drop of a file field waits while a file of it is left, and then leaves no file and no used space",

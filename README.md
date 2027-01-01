@@ -279,9 +279,10 @@ Before plan, apply and build accept it, list your key in `SIGNERS`, run
 `stego test`, then `stego fill sign get-greeting`. The
 [rpc-service guide](registry/archetypes/rpc-service/README.md) goes on from
 the scaffold to the first tenant, its first administrator and the first row.
-The service takes the name of the
-project folder. When the folder holds no `go.mod`, `stego init` writes one with
-the module path of `--module`, or of `STEGO_MODULE`, or
+The service takes the name of the project folder. The scaffolds of `rest-crud`
+and `rpc-service` have the base path `/api/<name>/v1`, for the first major
+version of the API. When the folder holds no `go.mod`, `stego init` writes one
+with the module path of `--module`, or of `STEGO_MODULE`, or
 `github.com/example/service`, and the Go version only. Each later command reads
 the module path from `go.mod`, and refuses a `STEGO_MODULE` that differs from
 it. A `go.mod` that the folder already holds stays as written. Use
@@ -380,7 +381,8 @@ is allowed to provision and retire tenants. The deployment names the operators
 (see [Name the operators of a service in its deployment](docs/operations.md#name-the-operators-of-a-service-in-its-deployment)).
 The service keeps the list of who belongs to which tenant, and a signed-in person
 can open a tenant and invite others (see
-[Let several people share one tenant](docs/tenant-members.md)).
+[Let several people share one tenant](docs/tenant-members.md)). For a person of
+another company who may see one row, see [Say what a guest of another company may see](docs/guests.md).
 
 A collection is served at a path that STEGO makes from its entity name, not
 from the collection name: the base path, then the entity name in lower case
@@ -391,6 +393,12 @@ at `/api/my-svc/v1/stockitems`, also when the collection has the name
 the parent's collection and the scope parameter before it. To use another
 path, give the collection `path_prefix`, for example `path_prefix:
 /stock-items`, which comes after the base path.
+
+The last segment of `base_path` is `/v` and the number of the major version of
+the API. `stego validate` refuses a service with HTTP routes whose base path
+has no such number, because a later major version would have no address beside
+this one. One program can serve two versions, such as `/v1` and `/v2`: see
+[Versions of an API](docs/api-versions.md).
 
 A route of a scoped collection names each ancestor of the row, such as
 `/workspaces/{workspace_id}/projects/{project_id}/tickets/{id}`. The handler
@@ -666,7 +674,11 @@ field, the secret fields, the methods of a handle and the decision of each, the 
 tests of a fill, see the developer reference [docs/fills.md](docs/fills.md). To take the change events
 of another service, see [docs/subscriptions.md](docs/subscriptions.md). To give a row a photo, a PDF or
 another file, see [docs/files.md](docs/files.md), and for object storage and a malware scan
-[docs/object-storage.md](docs/object-storage.md).
+[docs/object-storage.md](docs/object-storage.md). To keep the rows of an entity in a tree, such as folders
+in folders, see [docs/trees.md](docs/trees.md).
+
+A change of a stored row names the version of the row that the app read, in `If-Match`. A change with no version gets
+428, and a change of an old version gets 412. See [docs/row-versions.md](docs/row-versions.md).
 
 New fill methods return an error until you implement them. They use the generated
 slot types and include a constructor and an interface check. STEGO does not
@@ -754,7 +766,8 @@ It runs on the runtime data path and demonstrates the rest-crud archetype:
 - **Tenancy and authorization**: each operation runs in the caller's tenant and
   is decided in SpiceDB (`authz/schema.zed`), and each write leaves an audit row
 - **Collections** with multi-path access (org-scoped users + global user list)
-- **base_path** for route prefixing (`/api/user-mgmt/v1`)
+- **base_path** for route prefixing (`/api/user-mgmt/v1`), which ends in the
+  major version of the API
 - **RFC 9457** error responses with `application/problem+json`
 - **Envelope** response format with cursor pagination (`items`, `next`)
 - **Patch** operation with pointer-field request struct for partial updates

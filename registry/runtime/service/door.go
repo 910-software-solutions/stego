@@ -17,7 +17,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
-	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // The codes of a request that a rate limit refused (ST-SUP-RP14-LC19).
@@ -72,6 +71,18 @@ func (d *door) fixCaller(name string, r limit.Rate, patterns ...string) error {
 	return nil
 }
 
+// acceptRate and acceptBurst are the fixed limit of each caller on a route that accepts an invitation by its secret.
+const acceptRate, acceptBurst = "10/m", 10
+
+// fixAccept fixes the limit of route, which accepts an invitation by a secret that a caller could guess.
+func (d *door) fixAccept(name, route string) error {
+	rate, err := limit.ParseRate(acceptRate, acceptBurst)
+	if err != nil {
+		return errors.New("service: the fixed limit of the acceptance of an invitation is not good")
+	}
+	return d.fixCaller(name, rate, route)
+}
+
 // passage is one request at the door: its verified identity and the pattern of its route, or empty for a request that no
 // route matches. callerOnly tells that the request takes nothing from the budget of a tenant.
 type passage struct {
@@ -122,18 +133,14 @@ func (d *door) caller(ctx context.Context, p *passage) *refusal {
 	return d.judge(ctx, *p, probe.LimitCaller, wait, outcome, false)
 }
 
-// provenTenant gives the ID of the tenant whose membership the tenant check proved for the verified person of ctx, or ""
+// provenTenant gives the ID of the tenant whose membership or share the tenant check proved for the verified person of ctx, or ""
 // for a request with none, such as one before that check: a header alone names no tenant.
 func provenTenant(ctx context.Context, subjectType string) string {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		return ""
 	}
-	person, err := authz.Person(subjectType, identity)
-	if err != nil {
-		return ""
-	}
-	t, err := tenant.OfRequest(ctx, person)
+	t, _, err := authz.OfRequest(ctx, subjectType, identity)
 	if err != nil {
 		return ""
 	}
@@ -192,7 +199,11 @@ func (d *door) judge(ctx context.Context, p passage, which string, wait time.Dur
 	if _, ok := p.identity.Account(); !ok {
 		p.identity, _ = d.known(p.identity)
 	}
-	if principal, err := authz.Person(d.subjectType, p.identity); err == nil {
+	_, principal, err := authz.OfRequest(ctx, d.subjectType, p.identity)
+	if err != nil {
+		principal, err = authz.Person(d.subjectType, p.identity)
+	}
+	if err == nil {
 		over.Principal = principal.Subject().String()
 	}
 	d.observer.OverLimit(ctx, over)

@@ -3,6 +3,7 @@ package restapi
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -44,6 +45,14 @@ func contextDocument(t *testing.T, ctx gen.Context) (map[string]string, *openapi
 	return out, document
 }
 
+// entitySchema gives the schema of the entity in the schema of one row of an answer, which adds the version of the row.
+func entitySchema(row *openapi3.Schema) *openapi3.Schema {
+	if len(row.AllOf) == 2 {
+		return row.AllOf[0].Value
+	}
+	return row
+}
+
 func TestFileDocument(t *testing.T) {
 	size := types.ByteSize{Bytes: 5 << 20, Whole: true, Text: "5MiB"}
 	photo := types.Field{Name: "photo", Type: types.FieldTypeFile, MaxBytes: &size, MediaTypes: types.MediaTypes{"image/jpeg", "image/png"}, NameFrom: "title", Sensitivity: "pii"}
@@ -77,7 +86,7 @@ func TestFileDocument(t *testing.T) {
 			}
 		}
 		// The row shows the file, and the server ignores one in a request of the row, as each member that it sets.
-		read := document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+		read := entitySchema(document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value)
 		if read.Properties["photo"] == nil || !read.Properties["photo"].Value.ReadOnly {
 			t.Errorf("the row does not show its photo as a read-only member")
 		}
@@ -97,6 +106,46 @@ func TestFileDocument(t *testing.T) {
 		put := document.Paths.Value("/api/todo/v1/todos/{id}/photo").Put
 		if content := put.RequestBody.Value.Content; len(content) != 1 || content["*/*"] == nil || *content["*/*"].Schema.Value.MaxLength != 10<<20 {
 			t.Errorf("an upload of any type states %v", content)
+		}
+	})
+	t.Run("ST-SUP-RC20-OC74-T13 The OpenAPI document states the routes of the versions, the header that names one and its two refusals, and a field that keeps none adds no word of them", func(t *testing.T) {
+		kept := photo
+		kept.Versions = types.VersionsKeep
+		files, document := fileDocument(t, kept)
+		const base = "/api/todo/v1/todos/{id}/photo"
+		list, one, put := document.Paths.Value(base+"/versions"), document.Paths.Value(base+"/versions/{version}"), document.Paths.Value(base).Put
+		if list == nil || one == nil || len(list.Operations()) != 1 || len(one.Operations()) != 1 || list.Get == nil || one.Get == nil {
+			t.Fatalf("the paths of the versions are %+v and %+v", list, one)
+		}
+		if list.Get.OperationID != "listTodosPhotoVersions" || one.Get.OperationID != "downloadTodosPhotoVersion" {
+			t.Errorf("the operations are %s and %s", list.Get.OperationID, one.Get.OperationID)
+		}
+		if h := put.Parameters.GetByInAndName("header", "If-Match"); h == nil || h.Required {
+			t.Errorf("the upload states the header %+v, want an optional If-Match", h)
+		}
+		for status, op := range map[int]*openapi3.Operation{412: put, 428: put, 304: one.Get, 404: one.Get, 503: one.Get, 400: list.Get} {
+			if op.Responses.Status(status) == nil {
+				t.Errorf("%s states no answer %d", op.OperationID, status)
+			}
+		}
+		row := entitySchema(document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value)
+		if row.Properties["photo"].Value.Properties["version"] == nil {
+			t.Error("the row does not show the number of its version")
+		}
+		handler := strings.Join(strings.Fields(files["internal/api/todos_handler.go"]), " ")
+		if n := strings.Count(handler, "query.ServeVersions("); n != 1 {
+			t.Errorf("the handler serves %d lists of versions", n)
+		}
+		files, document = fileDocument(t, photo)
+		if h := document.Paths.Value(base).Put.Parameters.GetByInAndName("header", "If-Match"); h != nil {
+			t.Errorf("an upload to a field that keeps no versions takes %+v", h)
+		}
+		for path, text := range files {
+			for _, word := range []string{"/versions", "ServeVersions", "KeptFile", "file.version_", "IntoKept"} {
+				if strings.Contains(text, word) {
+					t.Errorf("%s holds %q for a field that keeps no versions", path, word)
+				}
+			}
 		}
 	})
 	t.Run("ST-SUP-RC20-OC70-T23 The download of each file field that is no preview counts as a view when a collection serves the viewers, and the API document gives the latest download only then", func(t *testing.T) {
@@ -153,7 +202,7 @@ func TestFileDocument(t *testing.T) {
 		scanned := photo
 		scanned.Name, scanned.Scan = "scanned", &types.FileScan{Provider: types.ScanClamAV}
 		_, document := fileDocument(t, photo, scanned)
-		row := document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value
+		row := entitySchema(document.Paths.Value("/api/todo/v1/todos/{id}").Get.Responses.Status(200).Value.Content["application/json"].Schema.Value)
 		upload := func(name string) *openapi3.Schema {
 			return document.Paths.Value("/api/todo/v1/todos/{id}/" + name).Put.Responses.Status(201).Value.Content["application/json"].Schema.Value
 		}
@@ -165,6 +214,55 @@ func TestFileDocument(t *testing.T) {
 		for where, s := range map[string]*openapi3.Schema{"the row": row.Properties["photo"].Value, "the upload": upload("photo")} {
 			if s.Properties["scan"] != nil {
 				t.Errorf("%s of a field with no scan has a mark", where)
+			}
+		}
+	})
+	t.Run("ST-SUP-RC20-OC74-T19 A file field with a new name has each of its routes by both names, the old ones deprecated, and both reach the one field", func(t *testing.T) {
+		renamed := photo
+		renamed.Label, renamed.OldNames, renamed.Outside, renamed.Versions = "picture", []types.OldName{{Name: "photo", LastVersion: 1}}, true, types.VersionsKeep
+		_, document := fileDocument(t, renamed)
+		ids := map[string]string{}
+		for path, item := range document.Paths.Map() {
+			for method, operation := range item.Operations() {
+				if other, taken := ids[operation.OperationID]; taken {
+					t.Errorf("%s %s and %s have the operation %s", method, path, other, operation.OperationID)
+				}
+				ids[operation.OperationID] = method + " " + path
+			}
+		}
+		// The routes of one name, with the method of the handler that serves each.
+		entity := types.Entity{Name: "Todo", Fields: []types.Field{renamed}, EntityAuthorization: types.EntityAuthorization{Permissions: map[types.Operation]string{types.OpUpload: "attach"}}}
+		collection := types.Collection{Name: "todos", Entity: "Todo", Operations: []types.Operation{types.OpRead}}
+		served := func(name string) map[string]string {
+			out := map[string]string{}
+			for _, route := range fileHTTPRoutes(gen.Context{}, collection, entity, "/todos") {
+				if method, end, ok := strings.Cut(route.pattern(), " /todos/{id}/"+name); ok {
+					out[method+" "+end] = route.handler
+				}
+			}
+			return out
+		}
+		current, old := served("picture"), served("photo")
+		if len(current) < 7 || !maps.Equal(current, old) {
+			t.Errorf("the new name has the routes %v and the old name %v", current, old)
+		}
+		// An old name that only the earlier version has stands at the base path of that version.
+		both := gen.Context{BasePath: "/api/todo/v2", EarlierVersions: []types.EarlierVersion{{Version: 1}}}
+		for _, route := range fileHTTPRoutes(both, collection, entity, "/todos") {
+			if old := strings.Contains(route.path, "/photo"); old != strings.HasPrefix(route.path, "/api/todo/v1/") || old != (route.last == 1) {
+				t.Errorf("the route %s has the last version %d", route.pattern(), route.last)
+			}
+		}
+		for _, end := range []string{"", "/versions", "/versions/{version}", uploadAddress} {
+			now, before := document.Paths.Value("/api/todo/v1/todos/{id}/picture"+end), document.Paths.Value("/api/todo/v1/todos/{id}/photo"+end)
+			if now == nil || before == nil || len(now.Operations()) != len(before.Operations()) {
+				t.Errorf("the document does not give %q by both names", end)
+				continue
+			}
+			for method, operation := range before.Operations() {
+				if !operation.Deprecated || now.Operations()[method].Deprecated {
+					t.Errorf("%s %q: the old name is not the deprecated one", method, end)
+				}
 			}
 		}
 	})

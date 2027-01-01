@@ -195,7 +195,17 @@ type beatCall struct {
 var errInFlight = errors.New("lease: the last call of the release reports has not returned")
 
 // errCallLimit is the error of a call that passed its time limit; the call goes on until the server answers.
-var errCallLimit = errors.New("lease: the call of the release reports passed its time limit")
+var errCallLimit error = callLimit{}
+
+// callLimit is the type of errCallLimit. A database that answers too late can answer in time later, so a start that
+// meets it waits and tries again (Transient).
+type callLimit struct{}
+
+func (callLimit) Error() string {
+	return "lease: the call of the release reports passed its time limit"
+}
+func (callLimit) Transient() bool    { return true }
+func (callLimit) CauseClass() string { return "timeout" }
 
 // beatMade reads the catalog for the two functions of the release reports by their exact signatures, so an overload
 // of either name neither stops nor starts the reports (security review of PR #354, L1). It reads pg_proc and

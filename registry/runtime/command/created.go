@@ -320,6 +320,7 @@ func (s *state) proveReference(ctx context.Context, entity string, ref reference
 		slog.InfoContext(ctx, "command: a reference to a row of this call is decided by its create", otel.SlogEventKey, "command.reference.decided_by_create",
 			"action", s.action, "entity", entity, "field", ref.field, "subject_kind", d.subject, "witness_kind", kinds[i])
 	}
+	s.allows += len(needed)
 	return needed, true
 }
 

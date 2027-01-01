@@ -1,6 +1,7 @@
 package declaration
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -19,8 +20,10 @@ const membersPath = "tenancy.members"
 const (
 	minSignInWithin, maxSignInWithin     = time.Minute, 24 * time.Hour
 	minInvitationLife, maxInvitationLife = time.Hour, 168 * time.Hour
-	maxOpenInvitations                   = 1_000
-	maxTenantMembers                     = 10_000
+	// maxAdminClaimWait is MaxAdminClaimWait of the package tenant of the runtime library.
+	maxAdminClaimWait  = 336 * time.Hour
+	maxOpenInvitations = 1_000
+	maxTenantMembers   = 10_000
 	// maxMemberRoles is the most roles beside the admin role: one member can then hold the admin role too.
 	maxMemberRoles   = 32
 	maxRoleLabelSize = 100
@@ -82,34 +85,86 @@ func validateMembers(service *types.ServiceDeclaration) []ValidationError {
 			fault(rolePath(role)+".label", label, "the label of the role %s has a control character, a space at an end, or more than %d bytes", role, maxRoleLabelSize)
 		}
 	}
+	if members.Join != nil {
+		domain, directory := members.Join.Domain, members.Join.Directory
+		if domain == nil && directory == nil {
+			fault(membersPath+".join", "", "the join names no way; add %s.join.domain.roles with the roles that a domain may give, %s.join.directory.roles with those that a directory may give, or remove %s.join", membersPath, membersPath, membersPath)
+		}
+		if domain != nil {
+			faults = append(faults, joinFaults(members, provisioning.Admin, "domain", domain.Roles)...)
+			if wait, err := time.ParseDuration(domain.ClaimWait()); err != nil || wait < 0 || wait > maxAdminClaimWait || wait%time.Second != 0 {
+				fault(membersPath+".join.domain.admin_claim_wait", domain.AdminClaimWait, "the wait of a claim of the admin role is from 0s to 336h, in whole seconds, and the declaration states %q", domain.AdminClaimWait)
+			}
+		}
+		if directory != nil {
+			faults = append(faults, joinFaults(members, provisioning.Admin, "directory", directory.Roles)...)
+		}
+	}
+	return append(faults, invitationFaults(membersPath, members.RecentSignIn, members.InvitationLife, []invitationCount{{"open_invitations", members.Open(), maxOpenInvitations}, {"max_members", members.Most(), maxTenantMembers}})...)
+}
+
+// invitationCount is one number of the members or of the guests, from 1 to high.
+type invitationCount struct {
+	key     string
+	n, high int
+}
+
+// invitationFaults holds the demand of a recent sign-in, the life of an invitation and counts, which the members and the
+// guests of a tenant state alike at path (ST-DECL-INV122).
+func invitationFaults(path string, recent types.RecentSignIn, life string, counts []invitationCount) []ValidationError {
+	var faults []ValidationError
+	fault := func(path, found, format string, args ...any) {
+		faults = append(faults, membersFault("service", path, found, format, args...))
+	}
 	for _, d := range []struct {
 		path, stated, value string
 		low, high           time.Duration
 		text                string
 	}{
-		{membersPath + ".recent_sign_in.within", members.RecentSignIn.Within, members.RecentSignIn.Age(), minSignInWithin, maxSignInWithin, "the age of a recent sign-in is from 1m to 24h, in whole seconds"},
-		{membersPath + ".invitation_life", members.InvitationLife, members.Life(), minInvitationLife, maxInvitationLife, "the life of an invitation is from 1h to 168h, in whole seconds"},
+		{path + ".recent_sign_in.within", recent.Within, recent.Age(), minSignInWithin, maxSignInWithin, "the age of a recent sign-in is from 1m to 24h, in whole seconds"},
+		{path + ".invitation_life", life, cmp.Or(life, types.DefaultInvitationLife), minInvitationLife, maxInvitationLife, "the life of an invitation is from 1h to 168h, in whole seconds"},
 	} {
 		if value, err := time.ParseDuration(d.value); err != nil || value < d.low || value > d.high || value%time.Second != 0 {
 			fault(d.path, d.stated, "%s, and the declaration states %q", d.text, d.stated)
 		}
 	}
-	for _, n := range []struct {
-		key  string
-		n    int
-		high int
-	}{{"open_invitations", members.Open(), maxOpenInvitations}, {"max_members", members.Most(), maxTenantMembers}} {
+	for _, n := range counts {
 		if n.n < 1 || n.n > n.high {
-			fault(membersPath+"."+n.key, strconv.Itoa(n.n), "%s is from 1 to %d", n.key, n.high)
+			fault(path+"."+n.key, strconv.Itoa(n.n), "%s is from 1 to %d", n.key, n.high)
 		}
 	}
-	const proof = membersPath + ".recent_sign_in.proof"
-	switch recent := members.RecentSignIn; {
+	proof := path + ".recent_sign_in.proof"
+	switch {
 	case recent.ProofClaim() != types.SignInByAuthTime && recent.ProofClaim() != types.SignInByIssuedAt:
 		fault(proof, recent.Proof, "the proof %q of a recent sign-in is not auth_time or issued_at", recent.Proof)
 		faults[len(faults)-1].Allowed = []string{types.SignInByAuthTime, types.SignInByIssuedAt}
 	case recent.ProofClaim() == types.SignInByIssuedAt && strings.TrimSpace(recent.Reason) == "":
-		fault(membersPath+".recent_sign_in.reason", "", "the proof issued_at takes the age of the token, and a thief who can renew a token passes it; state the reason in recent_sign_in.reason, or take the proof auth_time")
+		fault(path+".recent_sign_in.reason", "", "the proof issued_at takes the age of the token, and a thief who can renew a token passes it; state the reason in recent_sign_in.reason, or take the proof auth_time")
+	}
+	return faults
+}
+
+// joinFaults holds one way to join to the declared roles: it names one or more, each once, and never the admin role, so
+// nobody becomes an administrator of a tenant by a way that no member decides for the one person.
+func joinFaults(members *types.TenantMembers, admin, name string, roles []string) []ValidationError {
+	path := membersPath + ".join." + name + ".roles"
+	if len(roles) == 0 {
+		return []ValidationError{membersFault("service", path, "", "the way %s to join names no role; add one or more of tenancy.members.roles", name)}
+	}
+	var faults []ValidationError
+	for i, role := range roles {
+		_, declared := members.Roles[role]
+		at := path + "[" + strconv.Itoa(i) + "]"
+		switch {
+		case role == admin:
+			faults = append(faults, membersFault("service", at, role, "the way %s to join gives the admin role %s; an administrator raises each person by hand, so name another role", name, role))
+		case !declared:
+			f := membersFault("service", at, role, "the way %s to join gives the role %q, which is not one of tenancy.members.roles", name, role)
+			f.Allowed = sortedKeys(members.Roles)
+			faults = append(faults, f)
+		case slices.Contains(roles[:i], role):
+			faults = append(faults, membersFault("service", at, role, "the way %s to join names the role %s two times; remove one", name, role))
+		}
 	}
 	return faults
 }

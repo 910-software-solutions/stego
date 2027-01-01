@@ -7,16 +7,19 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -277,7 +280,15 @@ func rpcError(ctx context.Context, err error, refusal func(error) (int, string, 
 	if message == "" {
 		message = rpcMessages[httpStatus]
 	}
-	return status.Error(rpcCode(httpStatus), message)
+	answer := status.New(rpcCode(httpStatus), message)
+	if code == ErrorCodeSearchBusy {
+		// The time to wait, as the rate limits give it (ST-SUP-RP14-LC19).
+		seconds, _ := strconv.Atoi(RetryAfter())
+		if timed, err := answer.WithDetails(&errdetails.RetryInfo{RetryDelay: durationpb.New(time.Duration(seconds) * time.Second)}); err == nil {
+			answer = timed
+		}
+	}
+	return answer.Err()
 }
 
 // rpcMessages are the fixed messages of the statuses that carry no code.
@@ -302,6 +313,8 @@ func rpcCode(httpStatus int) codes.Code {
 		return codes.Aborted
 	case http.StatusPreconditionFailed:
 		return codes.FailedPrecondition
+	case http.StatusTooManyRequests:
+		return codes.ResourceExhausted
 	case http.StatusServiceUnavailable:
 		return codes.Unavailable
 	case StatusClientClosedRequest:

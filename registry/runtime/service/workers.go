@@ -23,6 +23,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/files/filesoutbox"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -156,6 +157,19 @@ type WorkerParts struct {
 	// each with the columns of its view, which the migration job grants the worker role SELECT on, and nothing more
 	// (ST-SUP-RC35-OC19, decision ST-SUP-Q186 (a), security review of PR #451, L4).
 	ConsumerReadTables map[string][]string
+	// Trees are the entities with a tree by their names, whose rows below a deleted row the outbox worker deletes: the
+	// worker mode registers command.TreeRemoval on them, with or without a declared worker (ST-SUP-RP10-LC67). Each is
+	// an entity of Commands, Collections or WorkerEntities. Nil: no entity is a tree.
+	Trees map[string]command.TreeEntity
+	// TreeTables are the tables in public of Trees, which the migration job grants the worker role SELECT and DELETE
+	// on. TreeAttempts tells that a row of one of them has counts of wrong checks (command.Counter), which go with the
+	// row, so the worker role gets SELECT and DELETE on the table of the counts too. TreeValues tells
+	// that a row of one of them has a personal field or a file: the stored answers that can hold such a row close with its
+	// delete, so the worker role gets the rights of a consuming worker on the key table and on its table of rows
+	// (ST-SUP-RP07-LC14).
+	TreeTables   []string
+	TreeAttempts bool
+	TreeValues   bool
 }
 
 // InboxEnv is what the Kafka inbox of each subscription gets from the worker mode.
@@ -265,7 +279,8 @@ type Workers struct {
 // the maintenance loop at MaintainInterval under it, so two replicas never run the same job. The api mode starts no
 // component: the generated code serves its HTTP server on Readiness().Listener. A selection that runs the worker
 // mode without the worker role's connection string is refused, naming the setting. A failed step stops what Start
-// started and closes what it opened.
+// started and closes what it opened. While the worker database, the relay database or SpiceDB is away, Start waits and
+// tries that step again (health.Await); the end of ctx then gives health.ErrStopped.
 func (svc *Service) Start(ctx context.Context, c StartConfig) (_ *Workers, err error) {
 	if len(c.Selection) == 0 {
 		return nil, errors.New("service: Start needs the selected modes")
@@ -393,6 +408,37 @@ func workerIdleLimit(open, adapterIdle, slots int) int {
 	return idle
 }
 
+// poolConfig gives the configuration of a pool of the worker mode for the connection string dsn of login. claims marks
+// the worker role, the one role that runs the outbox relay functions (ST-SUP-RP01-LC19).
+func (svc *Service) poolConfig(dsn string, login databaseLogin, claims bool) (pgconn.Config, error) {
+	cfg, err := svc.parts.TenantConfig(dsn)
+	if err != nil {
+		return cfg, &databaseError{err: err, settings: true, login: login}
+	}
+	cfg.Claims = claims
+	return cfg, nil
+}
+
+// openPool opens a pool of the worker mode, and waits while its database is away.
+func (svc *Service) openPool(ctx context.Context, dsn string, login databaseLogin, claims bool) (*sql.DB, error) {
+	cfg, err := svc.poolConfig(dsn, login, claims)
+	if err != nil {
+		return nil, err
+	}
+	return openWaiting(ctx, cfg, login)
+}
+
+// openWaiting opens the pool of cfg, and waits while its database is away. Its error names the login.
+func openWaiting(ctx context.Context, cfg pgconn.Config, login databaseLogin) (*sql.DB, error) {
+	return health.Await(ctx, StartStage, func(db *sql.DB) { _ = db.Close() }, func(ctx context.Context) (*sql.DB, error) {
+		db, err := openDatabase(ctx, cfg)
+		if err != nil {
+			return nil, &databaseError{err: err, login: login}
+		}
+		return db, nil
+	})
+}
+
 // startWorker opens the worker role's pool and builds the outbox worker, the relay and its watch.
 func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) ([]modes.Component, error) {
 	p := svc.parts.Workers
@@ -424,13 +470,11 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		// The messages of a retired tenant stay, and count apart from those that a job still works off.
 		config.Retired = func(ctx context.Context) ([]string, error) { return tenant.Retired(ctx, svc.pool, schema) }
 	}
-	cfg, err := svc.parts.TenantConfig(c.Workers.WorkerDatabaseURL)
+	cfg, err := svc.poolConfig(c.Workers.WorkerDatabaseURL, workerLogin, true)
 	if err != nil {
 		return nil, err
 	}
-	// The worker role is the one role that runs the outbox relay functions (ST-SUP-RP01-LC19).
-	cfg.Claims = true
-	if w.workerDB, err = pgconn.Open(ctx, cfg); err != nil {
+	if w.workerDB, err = openWaiting(ctx, cfg, workerLogin); err != nil {
 		return nil, err
 	}
 	// Each step in flight holds one connection, and the claims and the purge timer one more each.
@@ -468,6 +512,15 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		}
 		svc.workers.AddFormerStagers(former)
 		if err := p.Consumers(svc.workers, w.worker, func(name string) command.WorkerObserver { return svc.probes.Worker(name) }); err != nil {
+			return nil, err
+		}
+	}
+	if len(p.Trees) > 0 {
+		rt := svc.treeRuntime()
+		if rt == nil {
+			return nil, errors.New("service: the removal of the rows of a tree needs a command runtime")
+		}
+		if err := w.worker.Register(command.TreeRemoval(rt, p.Trees, svc.probes.Worker(command.TreeRemovalWorker))); err != nil {
 			return nil, err
 		}
 	}
@@ -547,14 +600,12 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 		if p.WatchInterval <= 0 {
 			return nil, errors.New("service: the relay's watch needs a positive interval")
 		}
-		relayCfg, err := svc.parts.TenantConfig(c.Workers.RelayDatabaseURL)
-		if err != nil {
+		if w.relayDB, err = svc.openPool(ctx, c.Workers.RelayDatabaseURL, relayLogin, false); err != nil {
 			return nil, err
 		}
-		if w.relayDB, err = pgconn.Open(ctx, relayCfg); err != nil {
-			return nil, err
-		}
-		if w.relay, err = p.NewRelay(ctx, w.relayDB, svc.provider, w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider()); err != nil {
+		if w.relay, err = checkRelay(ctx, func(ctx context.Context) (*authz.Relay, error) {
+			return p.NewRelay(ctx, w.relayDB, svc.provider, w.worker, svc.telemetry.MeterProvider(), svc.telemetry.LoggerProvider())
+		}); err != nil {
 			return nil, err
 		}
 		worker, relay, interval := w.worker, w.relay, p.WatchInterval
@@ -578,6 +629,18 @@ func (svc *Service) startWorker(ctx context.Context, c StartConfig, w *Workers) 
 	slots, _ := w.worker.Slots()
 	w.workerDB.SetMaxIdleConns(workerIdleLimit(w.workerDB.Stats().MaxOpenConnections, cfg.Pool.MaxIdle, slots+len(inboxes)))
 	return set, nil
+}
+
+// treeRuntime gives the command runtime on which the outbox worker deletes the rows of the trees. The command runtimes
+// of the service have one configuration but for their entities, and a removal takes its entity from the parts, so each
+// serves it; the one of the workers comes first, whose runs the outbox worker does too.
+func (svc *Service) treeRuntime() *command.Runtime {
+	for _, rt := range []*command.Runtime{svc.workers, svc.collections, svc.commands} {
+		if rt != nil {
+			return rt
+		}
+	}
+	return nil
 }
 
 // WorkerTuplesInterval is the interval of the job worker-tuples of the controller mode: it runs at start and then
@@ -676,6 +739,10 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
+	var checkDomains, checkDirectories func(context.Context) error
+	if svc.tenants != nil && svc.tenants.people != nil {
+		checkDomains, checkDirectories = svc.tenants.people.CheckDomains, svc.tenants.people.CheckDirectories
+	}
 	kept := svc.parts.ViewersKept
 	clean, err := svc.fileCleanJob()
 	if err != nil {
@@ -689,7 +756,8 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 	if err != nil {
 		return nil, err
 	}
-	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && move == nil && checks == nil && kept == 0 {
+	if p.AuditJobs == nil && reconcile == nil && reseal == nil && seal == nil && relate == nil && clean == nil && move == nil && checks == nil && kept == 0 &&
+		checkDomains == nil && checkDirectories == nil {
 		return nil, nil
 	}
 	if p.AuditJobs != nil && (p.AnchorPeriod <= 0 || p.TenantSchema == "") {
@@ -764,6 +832,18 @@ func (svc *Service) startController(c StartConfig, w *Workers) ([]modes.Componen
 		jobs = append(jobs, lease.Job{Name: RelateJobName, Interval: ResealInterval, Run: func(ctx context.Context, _ *lease.Held) error {
 			_, err := relate.Run(ctx)
 			return err
+		}})
+	}
+	if checkDomains != nil {
+		// The record that proves each domain of a tenant is looked up again, and a domain whose record is gone ends.
+		jobs = append(jobs, lease.Job{Name: command.DomainCheckJob, Interval: command.DomainCheckInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			return checkDomains(ctx)
+		}})
+	}
+	if checkDirectories != nil {
+		// Each member whom a request of a directory left is set right: a large group, or a person whom it disabled.
+		jobs = append(jobs, lease.Job{Name: command.DirectoryCheckJob, Interval: command.DirectoryCheckInterval, Run: func(ctx context.Context, _ *lease.Held) error {
+			return checkDirectories(ctx)
 		}})
 	}
 	if kept > 0 {

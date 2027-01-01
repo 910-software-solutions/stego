@@ -797,7 +797,8 @@ func TestCreatedRows(t *testing.T) {
 		c := newCostEnv(t)
 		c.exec(`INSERT INTO orgs (tenant_id, id, name) VALUES ('t1', 'o1', 'O1')`, `INSERT INTO cost_items (tenant_id, id, org_id) VALUES ('t1', 'p0', 'o1')`,
 			`INSERT INTO price_histories (tenant_id, id, cost_item_id, price) VALUES ('t1', 'h0', 'p0', '1')`)
-		c.decision.setRelations(c.grants(relation(t, "user:u-7", "catalog_edit", "t1", "price_history", "h0"), relation(t, "user:u-7", "view", "t1", "price_history", "h0"))...)
+		c.decision.setRelations(c.grants(relation(t, "user:u-7", "catalog_edit", "t1", "price_history", "h0"), relation(t, "user:u-7", "view", "t1", "price_history", "h0"),
+			relation(t, "user:u-7", "view", "t1", "cost_item", "p0"), relation(t, "user:u-7", "edit", "t1", "cost_item", "p0"))...)
 		noteWitness := Witness{Entity: "Note", Field: "cost_item_id", Subject: SubjectCaller, Permission: "edit", Kind: WitnessReference, Relation: "org", Decided: "catalog_edit"}
 		cmd := c.addCostItem(true, []Witness{priceWitness, noteWitness}, nil, c.orgs, c.items, c.prices, c.notes)
 		before := c.tuples()
@@ -826,6 +827,35 @@ func TestCreatedRows(t *testing.T) {
 			t.Fatalf("the move to p6 gave %v, want not found from edit on cost_item:p6 at the provider", err)
 		}
 		c.none("k-lc59-t06-move", len(before), "p6")
+		// A move from a row that this attempt created decides that row at the provider too, although the record of its
+		// create decided the reference of the new row.
+		c.decision.setRelations(c.grants(relation(t, "user:u-7", "catalog_edit", "t1", "price_history", "h8"), relation(t, "user:u-7", "view", "t1", "cost_item", "p0"),
+			relation(t, "user:u-7", "edit", "t1", "cost_item", "p0"))...)
+		c.decision.taken()
+		if _, err := c.call(cmd, "k-lc59-t06-from", func(ctx context.Context, h *Handle[testProbe]) error {
+			p8, err := createItem(ctx, h, "p8")
+			if err != nil {
+				return err
+			}
+			h8, err := repo(t, h, c.prices).Create(ctx, priceRow{ID: "h8", CostItemID: "p8", Price: "1"}, p8)
+			if err != nil {
+				return err
+			}
+			if got := c.decided(false); slices.Contains(got, "edit cost_item:p8") {
+				t.Errorf("the create of h8 was decided as %v, want no decision on cost_item:p8 at the provider", got)
+			}
+			p0, err := repo(t, h, c.items).Get(ctx, "p0")
+			if err != nil {
+				return err
+			}
+			v := h8.Value()
+			v.CostItemID = "p0"
+			_, err = repo(t, h, c.prices).Update(ctx, h8, v, p0)
+			return err
+		}); !errors.Is(err, ErrNotFound) || !slices.Contains(c.decided(false), "edit cost_item:p8") {
+			t.Fatalf("the move from p8 gave %v, want not found from edit on cost_item:p8 at the provider", err)
+		}
+		c.none("k-lc59-t06-from", len(before), "p8", "h8")
 		c.decision.taken()
 		if _, err := c.call(cmd, "k-lc59-t06-note", func(ctx context.Context, h *Handle[testProbe]) error {
 			p7, err := createItem(ctx, h, "p7")

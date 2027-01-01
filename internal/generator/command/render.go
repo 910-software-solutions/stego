@@ -535,8 +535,14 @@ func renderCommandHandlers(w *writer, m *model, c *command) {
 	} else {
 		// The table is named with its schema, so no relation of the same name earlier on the search path stands in
 		// for it.
-		token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE %s = $1 AND id = $2::%s FOR SHARE", r.table, m.tenantKey, r.keyCast)
-		w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, ValidID: command.ValidUUID},\n}))\n\n", c.decl.Permission, r.resourceType, token)
+		columns, entity, lock := "authz_token", "", "SHARE"
+		if r.entity != "" {
+			// The command writes the entity of its resource, so a request that changes the row names the version of it
+			// (ST-SUP-RP10-LC77), and the decision takes the lock of the change (ST-SUP-RP10-LC31).
+			columns, entity, lock = "authz_token, version", fmt.Sprintf(", Entity: %q", r.entity), "NO KEY UPDATE"
+		}
+		token := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND id = $2::%s FOR %s", columns, r.table, m.tenantKey, r.keyCast, lock)
+		w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q%s, ValidID: command.ValidUUID},\n}))\n\n", c.decl.Permission, r.resourceType, token, entity)
 	}
 	spec := fmt.Sprintf("command.ServeSpec[*commands.%s, *commands.%s, %s]", c.request.name, c.response.name, probe)
 	w.f("// %sSpec is what varies with the declaration of %s.\nfunc %sSpec(fill commands.%sFill, options Options) %s {\n", lower, c.decl.Name, lower, c.goName, spec)
@@ -760,7 +766,7 @@ func listStatements(list types.WorkerList, entities []types.Entity, tenantKey st
 		// the C collation, which leads the unique and search indexes of the C collation, so they serve the list.
 		// The collation is named with its schema, so no collation of another schema on the search path takes its place
 		// (security review sec-73, I1).
-		from := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND %s COLLATE pg_catalog.\"C\" = $1", e.columns(), quote(e.table), quote(tenantKey), quote(tenantKey))
+		from := fmt.Sprintf("SELECT %s FROM public.%s WHERE %s = $1 AND %s COLLATE pg_catalog.\"C\" = $1%s", e.columns(), quote(e.table), quote(tenantKey), quote(tenantKey), e.live())
 		read = from + filter + ` ORDER BY "id" LIMIT $2`
 		if list.Lock {
 			lock = from + ` AND "id" = ANY($2::text[]::uuid[])` + filter + ` ORDER BY "id" FOR NO KEY UPDATE`

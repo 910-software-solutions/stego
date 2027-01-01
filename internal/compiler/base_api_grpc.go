@@ -19,18 +19,20 @@ const grpcProcessComponent = "grpc-processes"
 type RPCMethod struct {
 	Name       string
 	descriptor protoreflect.MethodDescriptor
+	// lastVersion is the last major version of the API that has the method, and 0 when the current one has it.
+	lastVersion int
 }
 
 // serviceMethods gives the gRPC methods that the declaration serves: with grpc-application the method of each command
 // and query, and with grpc-processes each method of the proto files. read gives a proto file by its path in the service
 // folder.
 func serviceMethods(service *types.ServiceDeclaration, read func(name string) ([]byte, error)) ([]RPCMethod, error) {
-	declared := map[string]bool{}
+	declared := map[string]int{}
 	for _, command := range service.Commands {
-		declared[command.Method] = true
+		declared[command.Method] = command.LastVersion
 	}
 	for _, query := range service.Queries {
-		declared[query.Method] = true
+		declared[query.Method] = query.LastVersion
 	}
 	delete(declared, "")
 	var methods []RPCMethod
@@ -60,8 +62,9 @@ func serviceMethods(service *types.ServiceDeclaration, read func(name string) ([
 			for i := range service.Methods().Len() {
 				method := service.Methods().Get(i)
 				full := string(service.FullName()) + "/" + string(method.Name())
-				if name == grpcProcessComponent || declared[full] {
-					methods = append(methods, RPCMethod{Name: full, descriptor: method})
+				last, serves := declared[full]
+				if name == grpcProcessComponent || serves {
+					methods = append(methods, RPCMethod{Name: full, descriptor: method, lastVersion: last})
 				}
 			}
 		}
@@ -83,10 +86,13 @@ func readProjectFile(projectDir, name string, limit int64) ([]byte, error) {
 
 // compareMethods holds each gRPC method of the base against the method of the same name of the head. A message keeps
 // each field by its number, with its name, type and place, because a client holds the generated types and can send the
-// protobuf JSON form (AIP-180).
-func compareMethods(found *apiChanges, base, head []RPCMethod) {
+// protobuf JSON form (AIP-180). A method of a version in gone goes with that version, which versionFaults judges.
+func compareMethods(found *apiChanges, base, head []RPCMethod, gone []int) {
 	for _, old := range base {
 		at := slices.IndexFunc(head, func(m RPCMethod) bool { return m.Name == old.Name })
+		if at < 0 && old.lastVersion != 0 && slices.Contains(gone, old.lastVersion) {
+			continue
+		}
 		if at < 0 {
 			found.add(old.Name, apiField{}, "the API no longer serves a gRPC method")
 			continue

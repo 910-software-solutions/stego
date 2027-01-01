@@ -91,12 +91,12 @@ func (d *deriver) flows() {
 		}
 		if check, ok := d.checks[op.ID]; ok && check.Permission != "" {
 			text := fmt.Sprintf("Decides the permission %s on the %s for the caller.", check.Permission, check.ResourceType)
-			if op.Verb == "list" {
+			if op.Verb == "list" || op.Verb == "shared" {
 				text = fmt.Sprintf("Keeps only the rows on whose %s the caller holds the permission %s.", check.ResourceType, check.Permission)
 			}
 			n := step("authorize", check.ID, "", text, "sync", check.Source)
 			switch op.Verb {
-			case "list":
+			case "list", "shared":
 			case "activity", "viewers":
 				// A deny is the same answer as a row that is not there (ST-SUP-RC20-OC70).
 				exit(n, "the caller does not hold the permission "+check.Permission, "404 Not Found", check.Source)
@@ -344,15 +344,22 @@ func (d *deriver) access() error {
 		chain := types.ParentChain(c, first)
 		for _, op := range c.Operations {
 			subject := "operation:" + c.Name + "." + string(op)
-			add(subject, e.ResourceType, e.Permissions[op], fmt.Sprintf("entities[%d].permissions.%s", i, op))
+			// The permission of read decides an operation of a tree (ST-DECL-INV118).
+			by := op.DecidedBy()
+			add(subject, e.ResourceType, e.Permissions[by], fmt.Sprintf("entities[%d].permissions.%s", i, by))
 			check := d.checks[subject]
 			if check.Public {
-				check.Reason = e.PublicReasons[op]
+				check.Reason = e.PublicReasons[by]
 			}
-			// The parent of a list, a create or an upsert is the deepest resource that the request names, and is
-			// decided; every other ancestor is checked for existence and its link only (ST-SUP-RC20-OC24).
-			decideParent := op == types.OpList || op == types.OpCreate || op == types.OpUpsert
-			ancestors, err := d.ancestorChecks(subject, chain, entities, decideParent)
+			// The parent of a list, the children of a tree, a create or an upsert is the deepest resource that the
+			// request names, and is decided; every other ancestor is checked for existence and its link only
+			// (ST-SUP-RC20-OC24).
+			decideParent := op == types.OpList || op == types.OpChildren || op == types.OpCreate || op == types.OpUpsert
+			path := chain
+			if op == types.OpShared {
+				path = nil // It gives only rows that the caller holds itself, and reads no ancestor (ST-DECL-INV118).
+			}
+			ancestors, err := d.ancestorChecks(subject, path, entities, decideParent)
 			if err != nil {
 				return err
 			}
@@ -385,6 +392,11 @@ func (d *deriver) access() error {
 		for _, o := range tenancy.MemberOperations(svc.Tenancy.Members) {
 			if o.Permission != "" {
 				add(memberAction(o), p.ResourceType, o.Permission, "tenancy.members")
+			}
+		}
+		for _, o := range tenancy.ShareOperations(svc.Tenancy.Guests) {
+			if o.Permission != "" {
+				add(memberAction(o), p.ResourceType, o.Permission, "tenancy.guests")
 			}
 		}
 	}

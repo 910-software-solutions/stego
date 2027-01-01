@@ -25,6 +25,7 @@ func setupValidateProject(t *testing.T) (string, string, ReconcilerInput) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -188,6 +189,7 @@ func TestValidate_MissingArchetype(t *testing.T) {
 		const body = `kind: service
 name: test-service
 %slanguage: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -301,6 +303,7 @@ func TestValidate_InvalidFieldType(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -333,6 +336,7 @@ func TestValidate_RefFieldMissingTo(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -365,6 +369,7 @@ func TestValidate_RefFieldBadTarget(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -397,6 +402,7 @@ func TestValidate_EnumFieldNoValues(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -471,6 +477,7 @@ func TestValidate_MissingFill(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -508,6 +515,7 @@ func TestValidate_FillExists(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -561,6 +569,7 @@ func TestValidate_FillBadCollection(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -610,6 +619,7 @@ func TestValidate_CollectionBadEntity(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -643,6 +653,7 @@ func TestValidate_CollectionBadScopeEntity(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -683,6 +694,7 @@ func TestValidate_InvalidOperation(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -716,6 +728,7 @@ func TestValidate_UnknownSlot(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -766,6 +779,7 @@ func TestValidate_SlotCollectionNotDefined(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -818,6 +832,7 @@ func TestValidate_MultipleErrors(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -891,6 +906,7 @@ func TestValidate_ConstraintTypeApplicability(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -960,6 +976,7 @@ func TestValidate_ConstraintTypeApplicability_ValidCombinations(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1004,6 +1021,7 @@ func TestValidate_ComputedWithoutFilledBy(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1036,6 +1054,7 @@ func TestValidate_FilledByWithoutComputed(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1068,6 +1087,7 @@ func TestValidate_ComputedAndFilledByTogether(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1106,6 +1126,7 @@ func TestValidate_FillStatError(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1187,6 +1208,7 @@ qualified_at: 2026-04-01
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1270,6 +1292,7 @@ qualified_at: 2026-04-01
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1314,6 +1337,7 @@ func TestValidate_UniqueCompositeReferencesNonexistentField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1347,6 +1371,7 @@ func TestValidate_UniqueCompositeValidReferences(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1385,6 +1410,7 @@ func TestValidate_CollectionScopeNonexistentField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1425,6 +1451,7 @@ func TestValidate_CollectionScopeValidField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1470,6 +1497,7 @@ func TestValidate_CollectionUpsertKeyNonexistentField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1510,6 +1538,7 @@ func TestValidate_CollectionUpsertKeyValidFields(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1550,6 +1579,7 @@ func TestValidate_UpsertKeyComputedFieldRejected(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1591,6 +1621,7 @@ func TestValidate_DuplicateEntityName(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1628,6 +1659,7 @@ func TestValidate_DuplicateFieldName(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1662,6 +1694,7 @@ func TestValidate_UpsertKeyWithoutUpsertOperation(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1696,6 +1729,7 @@ func TestValidate_UpsertKeyWithUpsertOperation(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1735,6 +1769,7 @@ func TestValidate_UpsertOperationWithoutUpsertKey(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1761,46 +1796,14 @@ collections:
 	assertHasError(t, result, "collection", "includes 'upsert' operation but does not specify upsert_key")
 }
 
-func TestValidate_ConcurrencyWithoutUpsertOperation(t *testing.T) {
+func TestValidate_ConcurrencyIsRemoved(t *testing.T) {
 	projectDir, registryDir, _ := setupValidateProject(t)
 
 	writeFile(t, filepath.Join(projectDir, "service.yaml"), `kind: service
 name: test-service
 archetype: test-arch
 language: go
-entities:
-  - name: Widget
-    fields:
-      - { name: label, type: string }
-collections:
-  widgets:
-    entity: Widget
-    operations: [create, read]
-    concurrency: optimistic
-`)
-
-	input := ReconcilerInput{
-		ReadFill:    readTestFill,
-		ProjectDir:  projectDir,
-		RegistryDir: registryDir,
-		Generators:  map[string]gen.Generator{"stub-api": &stubGenerator{}, "stub-store": &stubGenerator{}},
-		GoVersion:   "1.22",
-		ModuleName:  "github.com/test/svc",
-	}
-	result, err := Validate(input)
-	if err != nil {
-		t.Fatalf("Validate returned error: %v", err)
-	}
-	assertHasError(t, result, "collection", "specifies concurrency")
-}
-
-func TestValidate_ConcurrencyWithUpsertOperation(t *testing.T) {
-	projectDir, registryDir, _ := setupValidateProject(t)
-
-	writeFile(t, filepath.Join(projectDir, "service.yaml"), `kind: service
-name: test-service
-archetype: test-arch
-language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1827,47 +1830,9 @@ collections:
 	if err != nil {
 		t.Fatalf("Validate returned error: %v", err)
 	}
-	// No concurrency errors.
-	for _, e := range result.Errors {
-		if strings.Contains(e.Message, "concurrency") {
-			t.Errorf("unexpected concurrency error: %s", e.Message)
-		}
-	}
-}
-
-func TestValidate_InvalidConcurrencyMode(t *testing.T) {
-	projectDir, registryDir, _ := setupValidateProject(t)
-
-	writeFile(t, filepath.Join(projectDir, "service.yaml"), `kind: service
-name: test-service
-archetype: test-arch
-language: go
-entities:
-  - name: Widget
-    fields:
-      - { name: resource_type, type: string }
-      - { name: resource_id, type: string }
-collections:
-  widgets:
-    entity: Widget
-    operations: [upsert, list]
-    upsert_key: [resource_type, resource_id]
-    concurrency: pessimistic
-`)
-
-	input := ReconcilerInput{
-		ReadFill:    readTestFill,
-		ProjectDir:  projectDir,
-		RegistryDir: registryDir,
-		Generators:  map[string]gen.Generator{"stub-api": &stubGenerator{}, "stub-store": &stubGenerator{}},
-		GoVersion:   "1.22",
-		ModuleName:  "github.com/test/svc",
-	}
-	result, err := Validate(input)
-	if err != nil {
-		t.Fatalf("Validate returned error: %v", err)
-	}
-	assertHasError(t, result, "collection", "invalid concurrency mode \"pessimistic\"")
+	t.Run("ST-SUP-RC20-OC14-T02 The removed key concurrency of a collection is refused with the reason", func(t *testing.T) {
+		assertHasError(t, result, "collection", "has the key concurrency, which is removed: remove the line")
+	})
 }
 
 func TestValidate_CollectionScopeNonexistentEntity(t *testing.T) {
@@ -1878,6 +1843,7 @@ func TestValidate_CollectionScopeNonexistentEntity(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1919,6 +1885,7 @@ func TestValidate_CollectionScopeValid(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -1983,6 +1950,7 @@ collections:
   orgs:
     entity: Org
     operations: [create]
+base_path: /api/v1
 `)
 
 		input := ReconcilerInput{
@@ -2011,6 +1979,7 @@ func TestValidate_DuplicateOperationInCollection(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2049,6 +2018,7 @@ func TestValidate_ShortCircuitWithoutChain(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2103,6 +2073,7 @@ func TestValidate_ShortCircuitWithChain(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2162,6 +2133,7 @@ func TestValidate_ShortCircuitWithFanOut(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2216,6 +2188,7 @@ func TestValidate_DuplicateSlotBinding(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2276,6 +2249,7 @@ func TestValidate_DuplicateSlotBindingDifferentOperators(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2340,6 +2314,7 @@ func TestValidate_EmptyOperationsList(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2372,6 +2347,7 @@ func TestValidate_DuplicateEnumValues(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2410,6 +2386,7 @@ func TestValidate_DistinctEnumValues(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2447,6 +2424,7 @@ func TestValidate_DuplicateUpsertKeyEntry(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2487,6 +2465,7 @@ func TestValidate_DistinctUpsertKeyEntries(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2526,6 +2505,7 @@ func TestValidate_DuplicateUniqueCompositeEntry(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2559,6 +2539,7 @@ func TestValidate_DistinctUniqueCompositeEntries(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2599,6 +2580,7 @@ func TestValidate_SlotBindingWithoutOperator(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2641,6 +2623,7 @@ func TestValidate_SlotBindingWithOperatorPasses(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2698,6 +2681,7 @@ func TestValidate_DuplicateFillInGate(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2754,6 +2738,7 @@ func TestValidate_DuplicateFillInChain(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2808,6 +2793,7 @@ func TestValidate_DuplicateFillInFanOut(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2862,6 +2848,7 @@ func TestValidate_DistinctFillsInOperatorListPass(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2944,6 +2931,7 @@ message SlotResult { bool ok = 1; }
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -2998,6 +2986,7 @@ overrides: none
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3043,6 +3032,7 @@ func TestValidate_SlotBindingMultipleOperators_GateAndChain(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3100,6 +3090,7 @@ func TestValidate_SlotBindingMultipleOperators_GateAndFanOut(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3157,6 +3148,7 @@ func TestValidate_SlotBindingMultipleOperators_ChainAndFanOut(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3214,6 +3206,7 @@ func TestValidate_SlotBindingMultipleOperators_AllThree(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3273,6 +3266,7 @@ func TestValidate_MinLengthGreaterThanMaxLength(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3305,6 +3299,7 @@ func TestValidate_MinGreaterThanMax(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3338,6 +3333,7 @@ func TestValidate_MinLengthEqualsMaxLength(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3375,6 +3371,7 @@ func TestValidate_MinEqualsMax(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3412,6 +3409,7 @@ func TestValidate_ValidRangeConstraints(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3450,6 +3448,7 @@ func TestValidate_InvalidPatternRegex(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3483,6 +3482,7 @@ func TestValidate_ValidPatternRegex(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3533,6 +3533,7 @@ func TestValidate_LanguageMismatchReturnsError(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: python
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -3559,6 +3560,7 @@ func TestValidate_UnsupportedLanguageReturnsError(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: rust
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -3599,7 +3601,7 @@ func TestValidate_BasePathInvalid(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
-base_path: no-leading-slash
+base_path: api/v1
 entities:
   - name: Widget
     fields:
@@ -3674,6 +3676,7 @@ func TestValidate_PatchWithoutPatchable(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3706,6 +3709,7 @@ func TestValidate_PatchableWithoutPatch(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3739,6 +3743,7 @@ func TestValidate_PatchableFieldNotOnEntity(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3772,6 +3777,7 @@ func TestValidate_PatchableComputedField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3806,6 +3812,7 @@ func TestValidate_PatchableRefField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3846,6 +3853,7 @@ func TestValidate_PatchableDuplicateField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3880,6 +3888,7 @@ func TestValidate_PatchWithValidPatchable(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -3917,6 +3926,7 @@ func TestValidate_CORSOverrideDisabledAccepted(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -3983,6 +3993,7 @@ func TestValidate_CORSOverrideInvalidValueRejected(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -4060,6 +4071,7 @@ func TestValidate_CORSOverrideDoesNotAffectPortResolution(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 
 entities:
   - name: Widget
@@ -4129,6 +4141,7 @@ func TestValidate_ImplicitValid(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -4175,6 +4188,7 @@ func TestValidate_ImplicitKeyNotOnEntity(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -4215,6 +4229,7 @@ func TestValidate_ImplicitOverlapsComputedField(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -4249,6 +4264,7 @@ func TestValidate_ImplicitOverlapsScopeKey(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -4290,6 +4306,7 @@ func TestValidate_ImplicitEmptyValue(t *testing.T) {
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -4348,6 +4365,7 @@ qualified_at: 2026-09-25
 name: test-service
 archetype: test-arch
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:
@@ -4437,7 +4455,7 @@ func TestValidateOwnRoutes(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC09-T05 A component route under <base path>/stego/ stops the validation", func(t *testing.T) {
 		_, _, input := setupValidateProject(t)
 		input.Generators["stub-api"] = &routeProvider{stubGenerator: stubGenerator{wiring: &gen.Wiring{}},
-			routes: []gen.HTTPRoute{{Pattern: "POST /widgets"}, {Pattern: "POST /stego/tenants/x/retire"}, {Pattern: "GET /stegosaurus"}}}
+			routes: []gen.HTTPRoute{{Pattern: "POST /api/v1/widgets"}, {Pattern: "POST /api/v1/stego/tenants/x/retire"}, {Pattern: "GET /api/v1/stegosaurus"}}}
 		result, err := Validate(input)
 		if err != nil {
 			t.Fatal(err)
@@ -4448,12 +4466,12 @@ func TestValidateOwnRoutes(t *testing.T) {
 				found = append(found, fault.Found)
 			}
 		}
-		if len(found) != 1 || found[0] != "POST /stego/tenants/x/retire" {
+		if len(found) != 1 || found[0] != "POST /api/v1/stego/tenants/x/retire" {
 			t.Fatalf("the own-route faults are %v, want the one route under /stego/; all faults:\n%s", found, FormatValidation(result))
 		}
 		// The same routes without the one under /stego/ are valid.
 		input.Generators["stub-api"] = &routeProvider{stubGenerator: stubGenerator{wiring: &gen.Wiring{}},
-			routes: []gen.HTTPRoute{{Pattern: "POST /widgets"}, {Pattern: "GET /stegosaurus"}}}
+			routes: []gen.HTTPRoute{{Pattern: "POST /api/v1/widgets"}, {Pattern: "GET /api/v1/stegosaurus"}}}
 		if result, err := Validate(input); err != nil || result.HasErrors() {
 			t.Fatalf("the routes beside /stego/ were refused: %v\n%s", err, FormatValidation(result))
 		}

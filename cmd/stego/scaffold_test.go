@@ -75,6 +75,7 @@ func TestFillWorkflowBuild(t *testing.T) {
 name: fill-workflow
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: Widget
     fields:

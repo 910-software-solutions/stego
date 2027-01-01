@@ -13,7 +13,7 @@ var removedEntitySettings = []struct {
 	declared     func(types.Entity) bool
 }{
 	{"versioned", "each table already has the column version, which each write raises", func(e types.Entity) bool { return e.Versioned }},
-	{"generation_fields", "to let a write win only over the state that the client read, give the entity a field generation and its upsert collection concurrency: optimistic", func(e types.Entity) bool { return len(e.GenerationFields) > 0 }},
+	{"generation_fields", "a write wins only over the state that the client read, because each change of a stored row names the version of the row in If-Match", func(e types.Entity) bool { return len(e.GenerationFields) > 0 }},
 	{"observations", "store what a worker observes in fields with writable: never, and write them in the worker", func(e types.Entity) bool { return len(e.Observations) > 0 }},
 	{"conditions", "store a condition in a field with writable: never, and write it in a worker or a command", func(e types.Entity) bool { return len(e.Conditions) > 0 }},
 	{"cleanup_owners", "clean up in a worker, and delete the row last", func(e types.Entity) bool { return len(e.CleanupOwners) > 0 }},

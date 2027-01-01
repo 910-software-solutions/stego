@@ -31,7 +31,12 @@ document with another header parameter is refused. Each value is at most 1024
 visible ASCII characters. Each operation requires `stegoTenant`,
 except those of the caller alone: `listMyTenants`, `openMyTenant`, `getMyAccount`,
 `addMySignIn`, `detachMySignIn` and `acceptTenantInvitation`. A command requires `idempotencyKey`, such as
-`{idempotencyKey: JSON.stringify(crypto.randomUUID())}`. The client never makes
+`{idempotencyKey: JSON.stringify(crypto.randomUUID())}`. A change of a stored
+row takes the row that was read as `read`, in place of `ifMatch`, and the
+client sends its version: `client.patchOrders({id, read: order, body})`. When
+the row changed after that read, the error has `versionChanged: true`: read the
+row again and decide again (see [The version of a
+row](../../../docs/row-versions.md)). The client never makes
 a key and never sends a request again: to send a write again after an unknown
 outcome, send it with the same key. The optional second
 argument supplies an abort signal and trace context. Results contain `status`,
@@ -95,8 +100,8 @@ overrides:
 ```
 
 `SDKError.apiCode` contains only a declared code, or a code that each service
-can give: `revocation_pending`, `reference.in_use`, `rate.caller_limited` and
-`rate.tenant_limited`. For the last two, the status is 429, and
+can give: `revocation_pending`, `reference.in_use`, `rate.caller_limited`,
+`rate.tenant_limited` and `rate.search_limited`. For the last three, the status is 429, and
 `SDKError.retryAfter` gives the seconds after which to send the same request
 again. The client reads the member
 `code` of an error answer of the media type `application/json` or
@@ -114,6 +119,16 @@ A `401` has two causes, and `SDKError.code` tells them apart:
   same page. Then compare `user.sub` of `client.session()` with the one of before,
   and send the request again only for the same person. When the service refuses
   again, show it and do not sign in again by itself.
+
+When the deployment has a list of sign-in providers with `browser`, three calls use
+it. Each comes back to the page that is open:
+
+- `client.signInProviders()` gives the names of the providers beside the main one.
+- `client.login({provider: name})` signs the person in there.
+- `client.addSignIn(name)` adds a sign-in of that provider to the account of the
+  signed-in person. The page comes back with `sign_in=<code>`. For the codes, see
+  [Add a sign-in in the browser](../../../docs/tenant-members.md#add-a-sign-in-in-the-browser).
+  A service worker of the app must leave `/auth/` alone, or this fails.
 
 See the contract and test record (a retired record, in git history) for limits
 and open work. Browser telemetry and the full Hypershell UI migration remain

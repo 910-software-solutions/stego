@@ -70,6 +70,9 @@ func newParked(svc *Service) (*parked, error) {
 		version: svc.version, declaration: svc.parts.DeclarationVersion}
 	hooks := map[string]outbox.StateHook{authz.DestinationName: svc.authz.StateHook(svc.telemetry.LoggerProvider())}
 	declared := append([]outbox.Rules{authz.Rules()}, svc.parts.Destinations...)
+	if len(svc.parts.Workers.Trees) > 0 {
+		declared = append(declared, command.TreeRemovalRules)
+	}
 	if svc.parts.Files != nil && svc.parts.Files.ObjectStorage {
 		declared = append(declared, filesoutbox.Rules())
 	}

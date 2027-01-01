@@ -34,6 +34,7 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
@@ -253,7 +254,8 @@ func (f *fillFault) log() {
 // refusals is its status and code; ErrDenied is 404 denied, the same answer as a missing row of a read
 // (ST-SUP-RP11-LC06); ErrNotFound that a fill returns is 404 not_found with the audit outcome failed, the same for a
 // row that is not there and one that the caller may not read (ST-SUP-RP10-LC51); ErrInvalid is 400 invalid with the
-// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a change that names
+// field it names (ST-SUP-Q118), or 413 too_large for a change that its audit record cannot hold; a refusal of a tree is
+// 409 with its own code (ErrTreeCircle, ErrTreeDepth, ErrTreeNotEmpty); a change that names
 // no version of its row is 428 row.version_required, and one that names another version 412 row.version_changed
 // (ST-SUP-RP35-LC02); a conflict after the last attempt is 409 conflict; ErrInUse, a delete of a row that other rows
 // refer to, is 409 reference.in_use (ST-SUP-RP10-LC69); a decision that the provider could
@@ -305,6 +307,10 @@ func OutcomeOf(err error, refusals ...*Refusal) Outcome {
 		return Outcome{Status: http.StatusBadRequest, Code: ErrorCodeInvalid, Audit: audit.OutcomeFailed,
 			Field: invalid.field, Reason: invalid.reason}
 	}
+	if code := treeCode(err); code != "" {
+		// The state of the tree refuses the write, and no other write raced it (ST-SUP-RP10-LC66, ST-SUP-RP10-LC67).
+		return Outcome{Status: http.StatusConflict, Code: code, Audit: audit.OutcomeFailed}
+	}
 	code := ErrorCode(err)
 	if code == audit.ErrorCodeConflict {
 		// A unique violation of a declared key names the fields of the key, never a value (ST-SUP-RP10-LC48).
@@ -349,10 +355,11 @@ func unavailableNow(err error) bool {
 // (ST-SUP-RP10-LC69).
 func (o Outcome) RPCStatus() error {
 	st := &spb.Status{Code: int32(RPCCode(o.Status)), Message: o.AnswerCode()}
-	if o.Code == ErrorCodeInUse {
+	switch o.Code {
+	case ErrorCodeTreeCircle, ErrorCodeTreeDepth, ErrorCodeTreeNotEmpty, ErrorCodeInUse:
+		// This 409 is no conflict of two writes: Aborted would tell the client to send the same call again.
 		st.Code = int32(codes.FailedPrecondition)
-	}
-	if o.Code == rowversion.CodeChanged {
+	case rowversion.CodeChanged:
 		// The client reads the row again and sends the change again, which is what ABORTED tells it (google.rpc.Code).
 		st.Code = int32(codes.Aborted)
 	}
@@ -395,18 +402,14 @@ type Bound struct {
 }
 
 // BindIdentity maps the verified identity of ctx to its principal of subjectType, and takes the tenant that the tenant
-// check of the service proved as a membership of that principal (tenant.OfRequest; ST-SUP-RC32-OC04, ST-SUP-RP10-LC34). A
-// context with no verified identity, or one that passed no tenant check, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
+// check of the service proved as a membership or a share of that principal (authz.OfRequest; ST-SUP-RC32-OC04,
+// ST-SUP-RP10-LC34). A context with no verified identity, or one that passed no tenant check, is not bound. A handler binds before it opens any transaction, and answers 401 when it cannot.
 func BindIdentity(ctx context.Context, subjectType string) (Bound, error) {
 	identity, ok := authn.FromContext(ctx)
 	if !ok {
 		return Bound{}, errors.New("command: no verified identity")
 	}
-	p, err := authz.Person(subjectType, identity)
-	if err != nil {
-		return Bound{}, err
-	}
-	t, err := tenant.OfRequest(ctx, p)
+	t, p, err := authz.OfRequest(ctx, subjectType, identity)
 	if err != nil {
 		return Bound{}, err
 	}
@@ -609,7 +612,7 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 			return
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Body: body,
-			Resource: s.Resource(request), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
+			Resource: s.Resource(request), Match: rowversion.Read(r.Header), RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr),
 			UserAgent: r.UserAgent(), Retention: s.Retention}
 		if s.Files != nil {
 			if refused := decideFirst(r.Context(), rt, s, req); refused != nil {
@@ -643,7 +646,7 @@ func Serve[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, P])
 				return
 			}
 		}
-		if req.Fingerprint, err = idempotency.Fingerprint(r.Method, r.URL.Path, covered); err != nil {
+		if req.Fingerprint, err = idempotency.Fingerprint(r.Method, apiversion.Path(r), covered); err != nil {
 			rt.writeProblem(w, http.StatusBadRequest, "", "")
 			return
 		}
@@ -717,7 +720,7 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, awaitStatus(ctx, err)
 		}
 		req := Request{Tenant: b.Tenant, Principal: b.Principal, Key: key, Fingerprint: fingerprint, Body: body,
-			Resource: s.Resource(request), RequestID: NewID(), Retention: s.Retention}
+			Resource: s.Resource(request), Match: rowversion.Of(md.Get(rowversion.Metadata)), RequestID: NewID(), Retention: s.Retention}
 		result, failed := serveRun(ctx, rt, s, req, decode)
 		switch {
 		case failed != nil:
@@ -736,6 +739,9 @@ func ServeRPC[Req, Res proto.Message, P any](rt *Runtime, s ServeSpec[Req, Res, 
 			return none, status.Error(codes.Internal, ErrorCodeInternal)
 		}
 		sendRevocation(ctx, result.Response.Header)
+		if tag := result.Response.Header.Get(rowversion.TagHeader); tag != "" {
+			_ = grpc.SetHeader(ctx, metadata.Pairs(rowversion.TagMetadata, tag))
+		}
 		return response, nil
 	}, nil
 }

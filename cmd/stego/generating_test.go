@@ -33,6 +33,7 @@ const generatingDeclaration = `kind: service
 name: generating
 archetype: rest-crud
 language: go
+base_path: /api/v1
 tenancy: {kind: pooled, key: tenant_id, provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}}
 authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
 audit: {level: change}
@@ -483,7 +484,7 @@ func TestPlanNamesEveryChange(t *testing.T) {
 // withoutNotes is generatingDeclaration with no collection of Note: its release takes the two operations out of the API
 // at once (ST-GEN-INV46).
 var withoutNotes = strings.Replace(generatingDeclaration, "  notes: {entity: Note, operations: [create, read]}\n", "", 1) +
-	"api_breaks:\n  - {operation: POST /notes, reason: a test of the plan}\n  - {operation: \"GET /notes/{id}\", reason: a test of the plan}\n"
+	"api_breaks:\n  - {operation: POST /api/v1/notes, reason: a test of the plan}\n  - {operation: \"GET /api/v1/notes/{id}\", reason: a test of the plan}\n"
 
 func TestStrictPlanRefusesPendingChanges(t *testing.T) {
 	t.Parallel()

@@ -24,7 +24,7 @@ func TestRefusedSettings(t *testing.T) {
 	for _, c := range []struct{ id, setting, service, rule, path, instead string }{
 		{"INV33", "unique_when_live", field("unique: true, unique_when_live: true"), "removed-setting", "entities[0].fields[0].unique_when_live", "a delete removes the row, so its value is free again"},
 		{"INV34", "versioned", entity("versioned: true"), "removed-setting", "entities[0].versioned", "each table already has the column version"},
-		{"INV34", "generation_fields", entity("generation_fields: [title]"), "removed-setting", "entities[0].generation_fields", "concurrency: optimistic"},
+		{"INV34", "generation_fields", entity("generation_fields: [title]"), "removed-setting", "entities[0].generation_fields", "names the version of the row in If-Match"},
 		{"INV34", "observations", entity("observations: {worker: [title]}"), "removed-setting", "entities[0].observations", "writable: never"},
 		{"INV34", "conditions", entity("conditions: {worker: [Ready]}"), "removed-setting", "entities[0].conditions", "writable: never"},
 		{"INV34", "cleanup_owners", entity("cleanup_owners: [worker]"), "removed-setting", "entities[0].cleanup_owners", "delete the row last"},

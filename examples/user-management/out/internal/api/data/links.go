@@ -17,7 +17,7 @@ type OrganizationLink struct {
 
 // organizationLinkView is the declaration of the link of Organization for the query runtime. It has no resource type, so a read
 // through it decides no permission.
-var organizationLinkView = must(query.NewEntity(query.Spec{Name: "OrganizationLink", Schema: "public", Table: "organizations", Key: "id",
+var organizationLinkView = must(query.NewEntity(query.Spec{Name: "OrganizationLink", Schema: "public", Table: "organizations", Key: "id", Link: true,
 	Columns: []string{"id"},
 }, func(r query.Row) (OrganizationLink, error) {
 	var v OrganizationLink
@@ -35,6 +35,7 @@ func EntityOrganizationLinkView() *query.Entity[OrganizationLink] { return organ
 // through it decides no permission. Its write statements match no row, so no write goes through it.
 var OrganizationLinkEntity = command.Must(command.NewEntity(command.EntitySpec[OrganizationLink]{
 	Name:            "OrganizationLink",
+	Link:            true,
 	Select:          "SELECT \"id\"::text FROM public.\"organizations\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid",
 	SelectForUpdate: "SELECT \"id\"::text FROM public.\"organizations\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid FOR NO KEY UPDATE",
 	SelectForDelete: "SELECT \"id\"::text FROM public.\"organizations\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid FOR UPDATE",
@@ -68,7 +69,7 @@ type UserLink struct {
 
 // userLinkView is the declaration of the link of User for the query runtime. It has no resource type, so a read
 // through it decides no permission.
-var userLinkView = must(query.NewEntity(query.Spec{Name: "UserLink", Schema: "public", Table: "users", Key: "id",
+var userLinkView = must(query.NewEntity(query.Spec{Name: "UserLink", Schema: "public", Table: "users", Key: "id", Link: true,
 	Columns: []string{"id", "org_id"},
 }, func(r query.Row) (UserLink, error) {
 	var v UserLink
@@ -89,6 +90,7 @@ func EntityUserLinkView() *query.Entity[UserLink] { return userLinkView }
 // through it decides no permission. Its write statements match no row, so no write goes through it.
 var UserLinkEntity = command.Must(command.NewEntity(command.EntitySpec[UserLink]{
 	Name:            "UserLink",
+	Link:            true,
 	Select:          "SELECT \"id\"::text, \"org_id\"::text FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid",
 	SelectForUpdate: "SELECT \"id\"::text, \"org_id\"::text FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid FOR NO KEY UPDATE",
 	SelectForDelete: "SELECT \"id\"::text, \"org_id\"::text FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid FOR UPDATE",

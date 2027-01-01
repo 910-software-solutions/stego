@@ -18,6 +18,7 @@ import (
 const catalogDeclaration = `name: catalog
 archetype: rest-crud
 language: go
+base_path: /api/v1
 authorization:
   provider: spicedb
   schema_path: authz/schema.zed

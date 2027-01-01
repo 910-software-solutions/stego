@@ -43,6 +43,7 @@ collections:
 | `max_bytes` | The most bytes of one file: 1 byte to 25 MiB, or to 5 GiB with [object storage](object-storage.md). With no value, 10 MiB |
 | `media_types` | A list of 1 to 20 of the types that STEGO can check: `image/jpeg`, `image/png`, `image/webp`, `image/heic`, `video/mp4`, `video/quicktime`, `application/pdf`, `audio/flac` and `audio/wav`. Or the word `any` alone |
 | `name_from` | The string field of the entity that gives the name of the file at a download. Give that field `format: file_name`, which refuses a path, a control character and a name such as `..` |
+| `versions` | `keep`: an upload to a row that has a file adds a version, and each earlier one stays readable. With no value, a row takes one file, one time. See [Keep the versions of a file](#keep-the-versions-of-a-file) |
 | `counts_as_view` | `false` for a preview, such as a small picture that a list shows: its download is no view of the row (see [Download](#download)). With no value, `true` |
 | `sensitivity` | `pii` with no value, because a file can show a person. `public` says that the file is no personal data. It does not open the file to all: the permission decides each download in both cases |
 
@@ -94,7 +95,7 @@ curl -X PUT --data-binary @plan.pdf -H 'Content-Type: application/pdf' \
 |---|---|
 | 201 | The file is stored |
 | 200 | The row has the same bytes already. A client can send an upload again after a broken connection |
-| 409 `file.exists` | The row has another file. A row takes one file, one time: create a new row for a new version |
+| 409 `file.exists` | The row has another file, and the field does not keep versions: create a new row for a new file |
 | 411, 413, 415 | No length; larger than `max_bytes`, or no space for the tenant (`file.space`); a type that the field does not take |
 | 404 | The caller has no permission, or the row is not there |
 | 429 with `Retry-After` | The caller or the tenant is over a [rate limit](commands-queries-workers.md#limit-requests). An upload and a download count one request each |
@@ -143,6 +144,60 @@ A service with a file field cannot have a query with the name `download` or
 
 A photo of a telephone can hold the place where it was made. STEGO stores the
 bytes as they are and removes nothing.
+
+### Keep the versions of a file
+
+With `versions: keep`, a person can upload a changed file to the same row. The
+earlier files stay, with the numbers 1, 2, 3 and so on.
+
+The client must name the version that it replaces, so that two people who change
+one file cannot lose the work of one of them. It gives the `ETag` of the upload or
+of the download in `If-Match`. This is the `sha256` of the row, in quotation
+marks:
+
+```sh
+curl -X PUT --data-binary @plan-2.pdf -H 'Content-Type: application/pdf' \
+  -H "Authorization: Bearer $TOKEN" -H 'If-Match: "<sha256>"' \
+  https://shop.example.com/api/files/v1/documents/<id>/content
+```
+
+| Answer | Meaning |
+|---|---|
+| 201 | The file is the new version. The answer holds its number in `version` |
+| 200 | The last version has the same bytes already. No version is made |
+| 412 `file.version_changed` | Another version is there. Read the row again, and show the person what changed |
+| 428 `file.version_required` | The row has a file, and the request has no `If-Match` |
+
+The first upload of a row needs no `If-Match`.
+
+| Request | Answer |
+|---|---|
+| `GET <collection path>/<id>/<field>` | The last version |
+| `GET <collection path>/<id>/<field>/versions` | A page of the versions, the last one first, each with its number, size, type, hash and time. It takes `pageSize` and `cursor` |
+| `GET <collection path>/<id>/<field>/versions/<version>` | The bytes of one version |
+
+The permission of `read` decides each of these requests, as a download. A
+download of an old version has the name that the row has now.
+
+- **Who made a version:** the audit row of its upload tells it. The list does not.
+- **Space:** each version counts in the space of the tenant.
+- **Delete:** a delete of the row deletes each version. No request deletes one
+  version alone. To take the content of one version away, delete the row.
+- **A fill:** a command or a worker that gives the row another file adds a version
+  too. It holds the row with `lock: true`, so it needs no `If-Match`.
+- **An old version as the last one:** upload its bytes again. No request copies it.
+- **Object storage:** each version is in the same store as the last one, and a
+  move of the store takes all of them. An earlier version takes `Range`, and a
+  download of it writes the same audit row, with its number.
+- **An upload in parts:** put `If-Match` on the request that starts it. Another
+  version can come before the last part. The last request then gets 412
+  `file.version_changed`, and the upload is gone.
+- **A scan:** each version waits for its own answer. A version that the scanner
+  refused stays in the list, and nobody can read it.
+- **A new name of the field:** a field with `old_names` has all routes of this page
+  under each of its names, with the same versions.
+  A refusal names the field as the request did. A client that you generate now has the
+  methods of the new name alone.
 
 ## Commands and workers
 
@@ -203,6 +258,11 @@ create with `Prefer: wait=5`.
 - **TypeScript:** `client.uploadDocumentsContent({id, file})` takes a `Blob`, and
   `client.downloadDocumentsContent({id})` gives a `Blob` and the name of the
   file. A command with files takes `files: {<name>: blob}` beside `body`.
+- **Versions in TypeScript:** give `ifMatch: <the etag of the upload or the download>` to the
+  upload. `client.listDocumentsContentVersions` and
+  `client.downloadDocumentsContentVersion` read the versions. The error has the
+  codes `file.version_changed` and `file.version_required` in `apiCode` with no
+  setting.
 - **Go:** `UploadDocumentsContentWithResponse` takes a `FileUpload` with a reader,
   its size and its type, and holds no more than a piece of it in memory.
   `DownloadDocumentsContentWithResponse` writes to a writer. `DownloadName` gives
@@ -226,6 +286,7 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
 | `STEGO_FILES_TRANSFERS` | The most uploads and downloads of a pod at one time: 1 to 256, and 16 with no value |
 | `STEGO_FILES_TRANSFERS_PER_PRINCIPAL` | The most of them for one principal: 4 with no value |
 | `STEGO_FILES_ROW_GONE_WAIT` | How long a file stays whose row is gone while no delete named it: `0s` to `720h`, and `24h` with no value. A delete of a row never waits |
+| `STEGO_FILES_REMOVE_SHARE` | The largest share of the files, in percent, that one cleaning may remove because their rows are gone: 1 to 100, and 10 with no value |
 
 - **Places:** each upload and download takes one place of the pod, and a command
   takes one for each 4 MiB of its request. The service decides the permission
@@ -261,6 +322,19 @@ least 7 minutes for 25 MiB. For ingress-nginx, set `proxy-body-size` and
   dropped or rows that were deleted by hand cost no file when you put them back in
   this time. The log then has `files.row.gone` with the number of files. Set
   another time with `STEGO_FILES_ROW_GONE_WAIT`.
+- **A cleaning that stops:** the cleaning removes no file of an entity whose rows
+  seem to be gone in these cases. The daily search of the [object
+  storage](object-storage.md) follows the same rules for its objects.
+  - The tables, their policies or the rights of the service are not as the schema
+    states. The log names each difference. Run the migration Job, or put back what
+    was changed by hand.
+  - More than 10 percent of the files would go in one run, or all of them. Up to 10
+    files can always go beside others that stay. If the rows went on purpose, such
+    as with a large delete by hand, set `STEGO_FILES_REMOVE_SHARE` to `100` until
+    the files are gone.
+
+  The log then has `files.removal.stopped`, and the health of the controller tells
+  the reason. Nothing else stops: a delete of a row removes its file as always.
 - **Keys:** each file has a key of its own, sealed with the first key of the key
   ring. A rotation of the ring seals the keys of the files again, and does not
   write the bytes again.
@@ -296,6 +370,13 @@ Two things go later than the row:
   uploads that did not end and the files of deleted rows, and gives their space
   back. The last file field of a service with object storage has [one more
   condition](object-storage.md#change-the-storage).
+- **Keep versions from now on:** add `versions: keep` to a field with files. The
+  files that are there are the version 1, and no schema change is needed. Do it in
+  a release after the one that brings the STEGO release with versions: a pod of an
+  older STEGO release that writes the row takes the number out of the answers until
+  the next upload.
+- **Keep no versions any more:** take `versions` away. The earlier versions stay
+  until their row is deleted, count in the space, and no request reads them.
 - **Retype and seal:** a file field takes none of these schema changes. Each of them
   makes a new column, and the value of a file field only points to bytes that
   are sealed already. Add another field and drop the old one.

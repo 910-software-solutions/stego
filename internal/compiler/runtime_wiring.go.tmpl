@@ -9,7 +9,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,9 +19,10 @@ import (
 
 	"google.golang.org/grpc"
 
-	"github.com/910-software-solutions/stego/registry/runtime/audit"
+{{if .Versions}}	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
+{{end}}	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands .Members}}
+{{- if or .API .Commands .Members .Trees .Guests}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}
@@ -34,6 +34,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/files/objectstore"
 {{- end}}
 {{- end}}
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
@@ -64,6 +65,9 @@ import (
 {{- end}}
 {{- if .Inbox}}
 	subscriptions {{printf "%q" .Inbox}}
+{{- end}}
+{{- range .TreeImports}}
+	{{.Name}} {{printf "%q" .Path}}
 {{- end}}
 )
 
@@ -147,6 +151,9 @@ var grants = []string{
 // routes of its declared commands and queries.
 type Runtime struct {
 	svc       *service.Service
+{{- if .Versions}}
+	versions   *apiversion.Door
+{{- end}}
 {{- if .API}}
 	afterSlots *api.AfterSlots
 {{- end}}
@@ -168,23 +175,7 @@ var declared = service.Auth{Issuer: declaredIssuer, Audience: declaredAudience, 
 
 // StartStage names the stage of a start that a setting, the database pool, the key source or the schema manifest
 // refused, for the failure record of the process, which holds no error text and no value (ST-SUP-RP14-LC05).
-func StartStage(err error) string {
-{{- if or .KafkaTopic .Inbox}}
-	var setting *startSetting
-	if errors.As(err, &setting) {
-		return "service.start.setting." + setting.component + "." + setting.variable
-	}
-{{- end}}
-	return service.StartStage(err)
-}
-{{- if or .KafkaTopic .Inbox}}
-
-// startSetting is a setting that the start of the service refused before the runtime read it: the variable at fault
-// and the registry component that reads it. It holds no value.
-type startSetting struct{ component, variable, problem string }
-
-func (e *startSetting) Error() string { return "the setting " + e.variable + " " + e.problem }
-{{- end}}
+func StartStage(err error) string { return service.StartStage(err) }
 {{- if .KafkaTopic}}
 
 // checkKafkaTopic refuses a worker mode that has no Kafka topic. With none, the destination sends each message to
@@ -192,8 +183,8 @@ func (e *startSetting) Error() string { return "the setting " + e.variable + " "
 // (walkthrough 7, B7).
 func checkKafkaTopic() error {
 	if os.Getenv("STEGO_KAFKA_TOPIC") == "" && os.Getenv("STEGO_KAFKA_TOPIC_FILE") == "" {
-		return &startSetting{component: "kafka-producer", variable: "STEGO_KAFKA_TOPIC",
-			problem: "or STEGO_KAFKA_TOPIC_FILE must be set for the worker mode: it is the topic of every message"}
+		return service.RefusedSetting("kafka-producer", "STEGO_KAFKA_TOPIC",
+			"or STEGO_KAFKA_TOPIC_FILE must be set for the worker mode, as it is the topic of every message")
 	}
 	return nil
 }
@@ -206,7 +197,7 @@ func checkKafkaTopic() error {
 // decision on ST-SUP-Q204).
 func checkConsumerTopic() error {
 	if variable, problem := subscriptions.CheckSettings(); variable != "" {
-		return &startSetting{component: "kafka-consumer", variable: variable, problem: problem}
+		return service.RefusedSetting("kafka-consumer", variable, problem)
 	}
 	return nil
 }
@@ -253,6 +244,37 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- end}}
 			SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
 			Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
+{{- if .Members.DomainRoles}}
+			// The people of a company join a tenant that proved the domain of the company, with one of these roles.
+			DomainRoles: []string{ {{- range $i, $r := .Members.DomainRoles}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
+{{- if .Members.ClaimWait}}
+			AdminClaimWait: {{.Members.ClaimWait.Nanoseconds}} /* {{.Members.ClaimWait}} */,
+{{- end}}
+{{- end}}
+{{- if .Members.Events}}
+			// The service sends change events, so it sends those of a tenant that lost administrators too.
+			Events: {{printf "%q" .Members.Events}},
+{{- end}}
+{{- if .Members.DirectoryRoles}}
+			// The directory of a company says who comes into its tenant, with which of these roles, and who goes.
+			DirectoryRoles: []string{ {{- range $i, $r := .Members.DirectoryRoles}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
+{{- end}}
+		},
+{{- end}}
+{{- if .Guests}}
+		// The entities whose rows a person can share with a guest, and who may give each share (ST-DECL-EN32).
+		Guests: &service.Guests{
+			Permission: {{printf "%q" .Guests.Permission}},
+			Entities: map[string]command.SharedEntity{
+{{- range .Guests.Entities}}
+				{{printf "%q" .ID}}: {ResourceType: {{printf "%q" .ResourceType}}, Relations: []string{ {{- range $i, $r := .Relations}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
+					GivenBy: map[string]string{ {{- range $i, $g := .Gives}}{{if $i}}, {{end}}{{printf "%q" $g.Name}}: {{printf "%q" $g.GivenBy}}{{end -}} },
+					LockRow: {{printf "%q" .LockRow}}},
+{{- end}}
+			},
+			MaxGuests: {{.Guests.MaxGuests}}, MaxPeople: {{.Guests.MaxPeople}},
+			SignInWithin: {{.Guests.Within.Nanoseconds}} /* {{.Guests.Within}} */, SignInProof: {{printf "%q" .Guests.Proof}},
+			Life: {{.Guests.Life.Nanoseconds}} /* {{.Guests.Life}} */, OpenInvitations: {{.Guests.Open}},
 		},
 {{- end}}
 		Limits: limits,
@@ -335,6 +357,22 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 			// (ST-SUP-RC38-OC01).
 			Inboxes: subscriptions.Inboxes,
 {{- end}}
+{{- if .Trees}}
+			// The entities with a tree, whose rows below a deleted row the outbox worker deletes, and their tables, on
+			// which the migration job grants the worker role SELECT and DELETE (ST-SUP-RP10-LC67).
+			Trees: map[string]command.TreeEntity{
+{{- range .Trees}}
+				{{printf "%q" .Entity}}: {{.Value}},
+{{- end}}
+			},
+			TreeTables: []string{ {{- range $i, $t := .Trees}}{{if $i}}, {{end}}{{printf "%q" $t.Table}}{{end -}} },
+{{- if .TreeAttempts}}
+			TreeAttempts: true,
+{{- end}}
+{{- if .TreeValues}}
+			TreeValues: true,
+{{- end}}
+{{- end}}
 		},
 {{- if .Workers}}
 		WorkerEntities: workerrunners.Entities(), WorkerNames: workerrunners.Names(),
@@ -408,7 +446,7 @@ func senders() []outbox.Declared {
 
 // destinations gives the declared rules of each destination that the outbox worker of the service registers: those
 // of the components{{if .API}} and of the after slots of the collections{{end}}{{if .Consumers}} and of the consumed destinations of the workers{{end}}.
-// The runtime adds those of authz itself.
+// The runtime adds those of authz{{if .Trees}} and of the removal of the rows below a deleted row of a tree{{end}} itself.
 func destinations() []outbox.Rules {
 	rules := svcoutbox.Rules()
 {{- if .API}}
@@ -477,13 +515,9 @@ func selectModes() (modes.Selection, error) {
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, len(declaredModes))
-	for i, m := range declaredModes {
-		names[i] = string(m)
-	}
 	for _, m := range parsed {
 		if m != modes.All && !slices.Contains(declaredModes, m) {
-			return nil, fmt.Errorf("modes: the declaration does not state the mode %s; the modes of the service are %s and all", m, strings.Join(names, ", "))
+			return nil, modes.Undeclared(m, declaredModes)
 		}
 	}
 	var selection modes.Selection
@@ -517,7 +551,9 @@ type Telemetry interface{ Instance() string }
 // NewService builds the runtime of the service through the service runtime, from the settings of the deployment and
 // the declaration (ST-SUP-RP14), and makes the command and query handlers, which Routes serves. It reads the settings
 // of the worker mode too when the process runs it, so a missing one stops the start at its stage
-// (ST-SUP-RP14-LC05).{{if .Telemetry}} The runtime of the service takes the instance identity of telemetry, so each
+// (ST-SUP-RP14-LC05). While the database, the worker or relay database, SpiceDB, the key document or the migration of
+// the release is away, it waits and tries again (service.NewWaiting); each other fault stops the start at once. The
+// settings are read once, before the wait.{{if .Telemetry}} The runtime of the service takes the instance identity of telemetry, so each
 // line of the process names one instance (core49 follow-up).{{end}}
 func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context) (rt *Runtime, err error) {
 {{- if .Telemetry}}
@@ -591,7 +627,7 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 {{- if .Telemetry}}
 	svcParts.Instance = telemetry.Instance()
 {{- end}}
-	svc, err := service.New(ctx, settings, svcParts)
+	svc, err := service.NewWaiting(ctx, settings, svcParts, workerSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -605,7 +641,7 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 {{- if .Telemetry}}
 	svcParts.Instance = telemetry.Instance()
 {{- end}}
-	svc, err := service.New(ctx, settings, svcParts)
+	svc, err := service.NewWaiting(ctx, settings, svcParts, workerSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -617,6 +653,14 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 			rt = nil
 		}
 	}()
+{{- if .Versions}}
+	if rt.versions, err = apiversion.New(apiVersions); err != nil {
+		return nil, err
+	}
+	if err = rt.versions.Meter(svc.Telemetry().MeterProvider()); err != nil {
+		return nil, err
+	}
+{{- end}}
 {{- if .Commands}}
 	if err = commandhandlers.Register(rt.routes, svc.Commands(), commandhandlers.BoundFills(), commandhandlers.Options{Retention: retention}); err != nil {
 		return nil, err
@@ -673,6 +717,11 @@ func NewService({{if .Telemetry}}telemetry Telemetry, {{end}}ctx context.Context
 		case "members":
 			// What the members of a tenant do with each other (ST-SUP-RC27-OC22 to ST-SUP-RC27-OC25).
 			rt.routes.Handle(o.Route, svc.MemberRoute(o.Operation))
+{{- end}}
+{{- if .Guests}}
+		case "shares":
+			// The shares of the rows of a tenant and the caller's own ones.
+			rt.routes.Handle(o.Route, svc.ShareRoute(o.Operation))
 {{- end}}
 		case "account":
 			// The own account of the caller and the changes of its sign-ins (ST-SUP-RC27-OC34).
@@ -750,6 +799,10 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	}
 	workers, err := rt.svc.Start(ctx, service.StartConfig{Selection: background, Workers: workerSettings, DrainBound: DrainBound,
 		LeaseSettings: lease.Settings{Renew: LeaseRelease}})
+	if errors.Is(err, health.ErrStopped) {
+		// The process was told to stop while the workers waited for a part that was away.
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}
@@ -768,6 +821,20 @@ func (rt *Runtime) Run(ctx context.Context) error {
 // SignIn answers the public document that names the sign-in provider of the service, and 404 when the deployment gives
 // no public URL (ST-SUP-RP14-LC16).
 func (rt *Runtime) SignIn() http.Handler { return rt.svc.SignIn() }
+
+{{- if and .Members .Members.DirectoryRoles}}
+
+// Directory answers the directories of the companies at their one address, outside the verifier: a directory proves itself
+// by the secret of its connection and has no token of a person. A process that does not run the api mode answers 503.
+func (rt *Runtime) Directory() http.Handler {
+	if !rt.selection.Has(modes.API) {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "this process does not run the api mode", http.StatusServiceUnavailable)
+		})
+	}
+	return rt.svc.Directory()
+}
+{{- end}}
 
 // Readiness answers the readiness of the worker and controller modes that the process runs, and names each worker
 // that stopped and each job that is not healthy (ST-SUP-RP09-LC05); before Run started the workers they are not
@@ -806,6 +873,30 @@ func (rt *Runtime) Readiness() http.Handler {
 // (ST-SUP-RP04-LC07).
 const tenantSchema = "public"
 
+{{if .Versions -}}
+// apiVersions are the major versions of the API that the declaration serves (ST-DECL-INV129), and the routes that only
+// an earlier one has, each at the base path of its last version.
+var apiVersions = apiversion.Config{
+	Prefix:   {{printf "%q" .Versions.Prefix}},
+	Current:  {{.Versions.Current}},
+	Document: {{.Versions.Document}},
+	Earlier: []apiversion.Earlier{
+{{- range .Versions.Earlier}}
+		// Version {{.Version}} is deprecated from {{.Deprecated}}, and {{.Until}} is its last day.
+		{Version: {{.Version}}, Deprecated: time.Unix({{.DeprecatedUnix}}, 0), End: time.Unix({{.EndUnix}}, 0)},
+{{- end}}
+	},
+	Kept: []string{
+{{- range .Versions.Kept}}
+		{{printf "%q" .}},
+{{- end}}
+	},
+}
+
+// Versioned puts the door of the API versions before next, the whole handler of the process (ST-SUP-RP34).
+func (rt *Runtime) Versioned(next http.Handler) http.Handler { return rt.versions.Handler(next) }
+
+{{end -}}
 // Routes serves the declared commands and queries, each at its route, the revocation status route and, in the api
 // mode, the parked-message routes.
 func (rt *Runtime) Routes() http.Handler { return rt.routes }

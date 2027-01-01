@@ -13,12 +13,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/loaded"
+	"github.com/910-software-solutions/stego/registry/runtime/limit"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 
 	"go.opentelemetry.io/otel/metric"
@@ -63,6 +65,10 @@ type Spec struct {
 	// ResourceType is the authorization resource type of the entity. Empty means the entity is not protected: a
 	// declaration that binds an authorization provider gives every entity one (ST-STD-TXN-R18).
 	ResourceType string
+	// Link is true for the link of an entity, which gives only the key of a row and of the row above it: a generated
+	// handler checks the path of a row through it (ST-SUP-RC20-OC24). It has no resource type, and it is the one entity
+	// with no resource type that a guest reads (ST-SUP-RP11-LC31).
+	Link bool
 	// ReadPermission is the permission that the entity declares for read; ListPermission the one for list.
 	ReadPermission string
 	ListPermission string
@@ -107,6 +113,9 @@ type Spec struct {
 	// it refuses, decides it as a missing row, and answers ErrNotFound, so a malformed key never fails the read
 	// statement with 500 (walkthrough 10, B4). Nil checks no form.
 	ValidID func(id string) bool
+	// Tree declares that the rows of the entity form a tree. Nil is an entity that is no tree: each of its statements
+	// is as it was before trees, and Children, Path, Size and Shared refuse it.
+	Tree *Tree
 }
 
 // ColumnType is the declared type of a column, by which the read audit converts its value (Spec.Types).
@@ -145,8 +154,12 @@ func (t ColumnType) known() bool {
 // is an error that names the column and the type and never holds the value, so the read gives no result.
 func auditValue(column string, t ColumnType, v any) (any, error) {
 	if t == ColumnFile || t == ColumnScannedFile {
-		f, err := fileOf(v, t == ColumnScannedFile)
-		if err != nil {
+		into := files.Into
+		if t == ColumnScannedFile {
+			into = files.IntoScanned
+		}
+		var f files.File
+		if err := into(&f).Scan(v); err != nil {
 			return nil, fmt.Errorf("query: the column %s holds a value that is not of its declared type %s", column, t)
 		}
 		return f.Audited(), nil
@@ -368,31 +381,29 @@ func (r Row) Time(column string) (time.Time, error) {
 }
 
 // File reads a file column: what the row holds of its file, and the zero file for a row with none.
-func (r Row) File(column string) (files.File, error) { return r.file(column, false) }
+func (r Row) File(column string) (files.File, error) { return r.file(column, files.Into) }
 
 // ScannedFile is File for a field that declares a scan: the file shows the mark of its scan.
-func (r Row) ScannedFile(column string) (files.File, error) { return r.file(column, true) }
+func (r Row) ScannedFile(column string) (files.File, error) { return r.file(column, files.IntoScanned) }
 
-func (r Row) file(column string, scans bool) (files.File, error) {
+func (r Row) file(column string, into func(*files.File) sql.Scanner) (files.File, error) {
 	v, ok := r.Value(column)
 	if !ok {
 		return files.File{}, fmt.Errorf("query: the row has no column %s", column)
 	}
-	f, err := fileOf(v, scans)
-	if err != nil {
+	var f files.File
+	if err := into(&f).Scan(v); err != nil {
 		return files.File{}, fmt.Errorf("query: the column %s: %w", column, err)
 	}
 	return f, nil
 }
 
-// fileOf reads the value of a file column as the driver gives it.
-func fileOf(v any, scans bool) (files.File, error) {
-	var f files.File
-	into := files.Into(&f)
-	if scans {
-		into = files.IntoScanned(&f)
-	}
-	return f, into.Scan(v)
+// KeptFile is File for a field that keeps its versions: its file always has the number of its version.
+func (r Row) KeptFile(column string) (files.File, error) { return r.file(column, files.IntoKept) }
+
+// ScannedKeptFile is File for a field that declares a scan and keeps its versions.
+func (r Row) ScannedKeptFile(column string) (files.File, error) {
+	return r.file(column, files.IntoScannedKept)
 }
 
 // auditState is the state of an entity for the audit row of a read: each column and its value, converted by the
@@ -471,6 +482,9 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 	if spec.ResourceType != "" && (spec.ReadPermission == "" || spec.ListPermission == "") {
 		return nil, fmt.Errorf("query: the protected entity %s needs a read and a list permission", spec.Name)
 	}
+	if spec.Link && spec.ResourceType != "" {
+		return nil, fmt.Errorf("query: the link %s has a resource type, and a link is read with no decision", spec.Name)
+	}
 	selectList := strings.Join(spec.Columns, ", ")
 	if spec.ResourceType != "" {
 		selectList += ", " + spec.TokenColumn
@@ -517,11 +531,15 @@ func NewEntity[T any](spec Spec, load func(Row) (T, error)) (*Entity[T], error) 
 			return nil, fmt.Errorf("query: the entity %s declares %q in the C collation, which is not one of its text columns other than the key", spec.Name, column)
 		}
 	}
+	if err := spec.checkTree(); err != nil {
+		return nil, err
+	}
 	spec.Columns = append([]string(nil), spec.Columns...)
 	spec.Collated = append([]string(nil), spec.Collated...)
 	spec.Unsearched = append([]string(nil), spec.Unsearched...)
 	spec.Prefixed = append([]string(nil), spec.Prefixed...)
 	spec.Types = maps.Clone(spec.Types)
+	spec.Tree = spec.Tree.clone()
 	return &Entity[T]{e: entity{spec: spec, table: spec.Schema + "." + spec.Table, selectList: selectList, pii: pii},
 		load: load}, nil
 }
@@ -619,8 +637,12 @@ func (l *life) close() {
 // core is the part of a handle that does not depend on the probe type: the bound transaction, tenant and principal,
 // the query, the authorization handle and the audit of the reads of personal data.
 type core struct {
-	life      life
-	tx        *sql.Tx
+	life life
+	// connection is the transaction of the handle; a call changes it only while it has the handle alone (pause).
+	connection
+	// reconnect gives the handle a new connection after a wait, and lost is the error of a wait that failed.
+	reconnect func(context.Context) error
+	lost      error
 	tenant    tenant.Tenant
 	principal authz.Principal
 	query     *Query
@@ -628,6 +650,8 @@ type core struct {
 	authz     *authz.Handle
 	audit     *auditor
 	requestID string
+	// decided tells that a decision gave a guest an answer (core.decide).
+	decided atomic.Bool
 	// download is the entity whose file a download route gives, or nil for each other call, and personalFile tells that
 	// the file is personal data.
 	download     *entity
@@ -636,6 +660,10 @@ type core struct {
 	overBound metric.Int64Counter
 	// searchAbandoned is the counter of lists over MaxForeignResults of the runtime, or nil.
 	searchAbandoned metric.Int64Counter
+	// searches, longLists and searchBusy are those of the runtime.
+	searches   *limit.Share
+	longLists  *longLists
+	searchBusy metric.Int64Counter
 }
 
 // Handle is the query handle that a query fill gets (ST-SUP-RP11-LC01): bound to one READ ONLY store transaction,
@@ -689,7 +717,8 @@ func bind[P any](ctx context.Context, rt *Runtime, tx *sql.Tx, t tenant.Tenant, 
 	if isolation != "read committed" {
 		return nil, errors.New("query: the transaction of a query is not READ COMMITTED")
 	}
-	c := &core{tx: tx, tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound, searchAbandoned: rt.searchAbandoned}
+	c := &core{tenant: t, principal: p, query: q, reads: map[*entity]bool{}, overBound: rt.overBound, searchAbandoned: rt.searchAbandoned,
+		searches: rt.searches, longLists: rt.longLists, searchBusy: rt.searchBusy}
 	for _, r := range q.reads {
 		e := r.info()
 		c.reads[e] = true
@@ -700,12 +729,15 @@ func bind[P any](ctx context.Context, rt *Runtime, tx *sql.Tx, t tenant.Tenant, 
 			return nil, fmt.Errorf("query: the query %s reads the entity %s, which holds pii, and the runtime has no audit", q.name, e.spec.Name)
 		}
 	}
-	if rt.authz != nil {
-		handle, err := rt.authz.Bind(tx, t, p, nil)
+	if err := c.bindTo(rt, connection{tx: tx, give: func() {}}); err != nil {
+		return nil, err
+	}
+	c.reconnect = func(ctx context.Context) error {
+		conn, err := rt.connect(ctx, t)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		c.authz = handle
+		return c.bindTo(rt, conn)
 	}
 	if rt.audit != nil {
 		c.audit = &auditor{rt: rt, done: map[string]bool{}}
@@ -780,7 +812,8 @@ func (r *Repository[T]) load(row Row, token authz.Token) (Loaded[T], error) {
 // transaction with the tenant predicate, then, for a protected entity, decides the entity's read permission on it
 // at the floor through the authorization handle; a row that is not there and a deny are both ErrNotFound, with no
 // data from the row. A read of an entity with a pii field writes its audit row before Get returns the value
-// (ST-SUP-RP11-LC08).
+// (ST-SUP-RP11-LC08). A row of a tree that is marked, or that is below a marked row, is a missing row: it is not read,
+// and it is decided as one (ST-SUP-RP11-LC26).
 func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	c := r.core
 	if err := c.life.enter(); err != nil {
@@ -794,8 +827,8 @@ func (r *Repository[T]) Get(ctx context.Context, id string) (Loaded[T], error) {
 	// A key that does not have the form of the entity's key is a missing row: no statement reads it, and it is decided
 	// as a missing row is (walkthrough 10, B4).
 	if e.spec.ValidID == nil || e.spec.ValidID(id) {
-		rows, err := c.tx.QueryContext(ctx, "SELECT "+e.selectList+" FROM "+e.table+" WHERE "+TenantColumn+" = $1 AND "+
-			e.spec.Key+" = $2", c.tenant.ID(), id)
+		statement, args := e.rowStatement(id)
+		rows, err := c.tx.QueryContext(ctx, statement, append([]any{c.tenant.ID()}, args...)...)
 		if err != nil {
 			return nil, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}

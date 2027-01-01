@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 )
 
 // ApplyResource binds a manifest kind to a collection with the generated REST
@@ -23,7 +25,7 @@ import (
 // Such resources have no PATCH fields; metadata.name is an optional output label.
 // An absent apiVersion is accepted for existing files. A supplied version must match.
 // IdempotentWrites states that the service keeps the Idempotency-Key of the create and the patch of the resource,
-// as for a Command. ConditionalPatch states that the patch takes If-Match with the generation of the resource, which
+// as for a Command. ConditionalPatch states that the patch takes If-Match with the version of the resource, which
 // apply then sends as it read it (ST-SUP-RC04-OC38). A field with no flag is a secret member, writeOnly or
 // x-sensitive, which only a private apply file gives, as only a private --body FILE gives it to a command
 // (ST-SUP-RC04-OC32).
@@ -36,10 +38,10 @@ type ApplyResource struct {
 	Tenant bool
 }
 type applyPlan struct {
-	resource                           ApplyResource
-	name, id, method, path, generation string
-	body                               map[string]json.RawMessage
-	payload                            []byte
+	resource                        ApplyResource
+	name, id, method, path, version string
+	body                            map[string]json.RawMessage
+	payload                         []byte
 }
 
 // NotCompared names the secret fields that apply left out of the write of a resource that exists, and never a value
@@ -282,20 +284,14 @@ func sameDocument(p *applyPlan, row map[string]json.RawMessage) bool {
 	return true
 }
 
-// readGeneration gives the generation of a found resource as the text of a strong entity tag, such as "3", for the
-// If-Match of its patch (ST-SUP-RC04-OC38).
-func readGeneration(p *applyPlan, row map[string]json.RawMessage) error {
-	var n json.Number
-	d := json.NewDecoder(bytes.NewReader(row["generation"]))
-	d.UseNumber()
-	if d.Decode(&n) != nil {
-		return fmt.Errorf("%s %q: the service does not return the generation of the resource, which its patch needs in If-Match", p.resource.Kind, p.name)
+// readVersion gives the tag of the version of a found resource, such as "3", for the If-Match of its patch
+// (ST-SUP-RC04-OC38).
+func readVersion(p *applyPlan, row map[string]json.RawMessage) error {
+	var version int64
+	if json.Unmarshal(row["version"], &version) != nil || version < 1 {
+		return fmt.Errorf("%s %q: the service does not return the version of the resource, which its patch needs in If-Match", p.resource.Kind, p.name)
 	}
-	value, err := n.Int64()
-	if err != nil || value < 0 {
-		return fmt.Errorf("%s %q: the service does not return the generation of the resource, which its patch needs in If-Match", p.resource.Kind, p.name)
-	}
-	p.generation = `"` + strconv.FormatInt(value, 10) + `"`
+	p.version = rowversion.TagOf(version)
 	return nil
 }
 
@@ -682,7 +678,7 @@ func runApply(ctx context.Context, app Application, args []string, output io.Wri
 			} else if storedPatch(p, row) {
 				p.method = "UNCHANGED"
 			} else if p.resource.ConditionalPatch {
-				if err := readGeneration(p, row); err != nil {
+				if err := readVersion(p, row); err != nil {
 					return err
 				}
 			}
@@ -709,9 +705,9 @@ func runApply(ctx context.Context, app Application, args []string, output io.Wri
 			continue
 		}
 		request := headers
-		if p.generation != "" {
+		if p.version != "" {
 			request = headers.Clone()
-			request.Set("If-Match", p.generation)
+			request.Set(rowversion.Header, p.version)
 		}
 		response, retried, requestErr := send(ctx, p.resource.IdempotentWrites, transport, p.method, p.path, request, p.payload)
 		outcomeErr := requestErr
@@ -748,7 +744,7 @@ func runApply(ctx context.Context, app Application, args []string, output io.Wri
 			if success {
 				revocation.keep(ctx, response)
 			}
-			if !success && !retried && p.method == "PATCH" && p.generation != "" && response.StatusCode == 412 {
+			if !success && !retried && p.method == "PATCH" && p.version != "" && response.StatusCode == 412 {
 				results[i].Status = "failed"
 				outcomeErr = fmt.Errorf("%s %q: the resource changed after apply read it; apply again (HTTP 412)", p.resource.Kind, p.name)
 			} else if !success {

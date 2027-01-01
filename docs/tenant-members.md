@@ -256,6 +256,9 @@ tenancy:
 | `invitation_life` | The life of an invitation, 1 hour to 168 hours. The default is 168 hours, 7 days. |
 | `open_invitations` | The most open invitations of one tenant, 1 to 1000. The default is 100. |
 | `max_members` | The most members of one tenant, 1 to 10,000. The default is 1000. |
+| `join.domain.roles` | The roles that a domain of a company may give, of those in `roles`. With none, the default, nobody joins by a domain. |
+| `join.domain.admin_claim_wait` | How long a member waits who claims the admin role by a proof of the domain, 0 to 336 hours. The default is 0. |
+| `join.directory.roles` | The roles that the directory of a company may give. With none, the default, no tenant connects a directory. |
 
 **The name of a role is its permanent ID.** The rows and the tuples of the people
 hold it, so never give it another meaning, and never use a name again. To change
@@ -309,6 +312,7 @@ acceptance takes an `Idempotency-Key`. No route is of the operator.
 | 409 `member.exists` | The caller is a member already. The invitation stays open for another person. |
 | 409 `member.limit`, `invitation.limit` | The tenant or the person has as many as it may. |
 | 401 `auth.sign_in_not_recent` | The sign-in of the caller is too old. |
+| 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. This limit holds in each mode of the rate limits. |
 
 ### Build an invitation in your app
 
@@ -372,10 +376,17 @@ backend answers 401 with `error: sign_in_not_recent` and a `login_url`:
   person is out already.
 - **The operator still sets the administrators** with the route above. A person who
   is no longer in that list loses the admin role, and stays a member when they
-  have another role.
+  have another role. With no other role they are removed, and an invitation from
+  before then admits them no more. Invite them again, or name them again.
 
 A service that is already live can add `members` later. Each member has the
 admin role then, as before.
+
+## Let a whole company in
+
+An invitation admits one person. To admit the people of a company by its domain,
+or by its directory with SCIM, declare `join`. See
+[Let the people of a company join](company-join.md).
 
 ## Accounts
 
@@ -403,7 +414,8 @@ stranger with a good token gets no account, and 403 for each tenant.
 
 ## Let a person change how they sign in
 
-From the next stego release, an account can have up to 10 sign-ins, at any of
+From rest-crud 3.364.0 (rpc-service and browser-service 1.364.0),
+an account can have up to 10 sign-ins, at any of
 the providers that the service trusts
 ([the list of providers](operations.md#let-one-service-trust-several-sign-in-providers-oidc-auth)).
 Each of them opens the same account, with the same tenants, rows and rights.
@@ -461,8 +473,13 @@ Each answer gives the account as it is then:
   makes a new account for a sign-in in the list that opens none, and gives the
   relation to that account, and writes the line
   `migrate.provisioning.sign_in_taken_off`.
-- The browser backend cannot add a second sign-in yet: its tokens never reach
-  the page, so an app needs its own sign-in to do step 2.
+- **Ask before the second visit.** `GET <base path>/stego/my-account` also gives
+  `change_until`, the time until which this sign-in may change the account, or
+  null, and `sign_in_max_age`, in seconds. When it is null or near, send the
+  person to sign in again first.
+- **In an app with the browser backend,** the page has no token, so it cannot do
+  step 2. The browser backend does the three steps itself: see
+  [Add a sign-in in the browser](#add-a-sign-in-in-the-browser).
 
 | Answer | Meaning |
 |---|---|
@@ -474,6 +491,84 @@ Each answer gives the account as it is then:
 | 409 `account.sign_in_limit` | The account has 10 sign-ins. |
 | 429 `account.sign_in_changes_limit` | The account added 20 sign-ins in 24 hours. |
 | 409 `account.last_sign_in` | No other sign-in of the account works. |
+
+### Add a sign-in in the browser
+
+From rest-crud 3.365.0 (rpc-service and browser-service 1.365.0),
+a page of a browser service can let a signed-in
+person add a sign-in. No token reaches the page.
+
+1. Give the browser service the list of providers that the API has, with
+   `STEGO_SIGN_IN_PROVIDERS_FILE`. Add `browser` to each provider that a page can
+   offer:
+
+   ```yaml
+   - name: public
+     issuer: https://accounts.example.net
+     audience: 1234.apps.example.net
+     accept_id_token: true
+     browser:
+       client_id: 1234.apps.example.net
+       client_secret_file: /etc/stego/sign-in/public-secret
+       scopes: [email]
+   ```
+
+2. At the provider, register the address
+   `https://<host of the app>/auth/callback/<name>`.
+3. In the page, start with a POST and the CSRF value of `GET /auth/session`, and
+   send the whole window to the address in the answer. That address is one of your
+   app, and it goes on to the provider. A request of a script or a frame gets 403
+   there, so a harmful script in your page never sees the address of the provider:
+
+   ```js
+   const answer = await fetch("/auth/attach?provider=public&return_to=/settings",
+     { method: "POST", headers: { "X-CSRF-Token": session.csrf_token } });
+   const body = await answer.json();
+   if (answer.ok) location.assign(body.continue_url);
+   else if (body.error === "sign_in_not_recent") location.assign(body.login_url + "&return_to=/settings");
+   ```
+
+   With the TypeScript client, `await client.addSignIn("public")` does this step.
+
+4. The person signs in at the provider and comes back to
+   `/settings?sign_in=attached`. The session is the one from before.
+
+`GET /auth/providers` gives the names of the providers that a page can offer, with
+no session.
+
+| `sign_in` | Meaning |
+|---|---|
+| `attached`, `already_attached` | The account has the sign-in. |
+| `cancelled` | The person stopped at the provider. |
+| `sign_in_taken` | The sign-in opens another account that is in use. |
+| `sign_in_limit` | The account has 10 sign-ins. |
+| `sign_in_refused` | The provider or the API did not take the sign-in. |
+| `sign_in_not_recent`, `second_sign_in_not_recent` | One of the two sign-ins is too old. Start again. |
+| `no_account` | The session opens no account. |
+| `signed_out` | The session that started ended on the way. |
+| `unavailable` | The provider or the API did not answer. Start again. |
+
+- **Anybody can write a link with such a code.** Show it as a message only, and
+  read `GET <base path>/stego/my-account` for the sign-ins that the account has.
+- **Only the page can start it, and only the same browser and session finish
+  it.** So no other site can add a sign-in, neither theirs to this account nor
+  this person's to theirs.
+- The page cannot send a token to `POST …/stego/my-account/sign-ins` itself: the
+  browser backend answers 403.
+- The provider needs PKCE with S256 and a revocation address in its discovery
+  document. `client_id` is the `audience` when `accept_id_token` is true.
+- **To sign in with the added sign-in,** go to
+  `/auth/login?provider=<name>&return_to=/`. With no `provider`, the login goes to
+  the provider of `STEGO_BROWSER_ISSUER`, as before.
+- **A service worker of your app must leave `/auth/` alone:** in its `fetch`
+  handler, return with no `respondWith` for each address under `/auth/`. A request
+  that the worker sends itself is no navigation of the window, so
+  `/auth/attach/start` answers it with 403 and nobody can add a sign-in.
+- A provider that is away gives 503, and stops nobody else. The browser service
+  writes the line `browser.sign_in_provider.away`. It asks that provider again
+  after 1 second, and then after a wait that grows to 30 seconds.
+- The sign-in goes to the API of `api_prefix`. When another API has the accounts,
+  name it in `service.yaml`: `accounts_api: <a name of apis>`.
 
 ## What the service keeps
 
@@ -487,7 +582,8 @@ person came in and who was removed. An invitation has the digest of its secret,
 its roles, its times, and the accounts of who made it and who accepted it. The
 runtime role cannot read these tables: it calls functions that each answer for
 one person or one tenant. A service does not start on a database without them, and
-says so: run the migration job first.
+says so: run the migration job first. With `join` there are more tables: see
+[what the service keeps of a company](company-join.md#what-the-service-keeps).
 
 Each change of a sign-in writes one row of `stego_sign_in_changes` in the same
 step, and the log line `account.sign_in.changed`. Both hold IDs only. A person has

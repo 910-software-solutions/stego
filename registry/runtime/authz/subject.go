@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,11 +11,17 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/staging"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // ServiceAccountType is the subject type of a system principal: a worker, a controller or the relay calls with the
 // subject service_account:<name> (ST-SUP-RP06-LC07).
 const ServiceAccountType = "service_account"
+
+// GuestType is the subject type of a guest: a person who is no member of the tenant of the transaction and was given a
+// relation on some of its rows (ST-SUP-RP06-LC07). A guest is guest:<ID>, with the ID that the same person has under the
+// declared person type, so no tuple of the person type and no wildcard of it ever counts for a guest.
+const GuestType = tenant.GuestType
 
 // Subject is the subject of an evaluation or of a tuple, in the shape of OpenID AuthZEN 1.0: a type and an ID.
 // There is no wildcard subject: an evaluation or a tuple with the ID * is refused.
@@ -46,7 +53,7 @@ var ErrNoAccount = errors.New("authz: the sign-in of the identity has no account
 // SubjectOf maps a verified identity of the authentication runtime to the subject of the declared subject type, whose ID
 // is the account of the sign-in and never its issuer, its subject or another claim (ST-SUP-RP06-LC07, ST-SUP-RP33-LC03).
 // It takes the concrete authn.Identity, so no other type can declare an account of its own. It gives ErrNoAccount for a
-// sign-in with no account, and for the zero Identity.
+// sign-in with no account, and for the zero Identity. It refuses the subject type guest, which only Guest gives.
 func SubjectOf(subjectType string, identity authn.Identity) (Subject, error) {
 	account, ok := identity.Account()
 	if !ok {
@@ -55,16 +62,23 @@ func SubjectOf(subjectType string, identity authn.Identity) (Subject, error) {
 	return AccountSubject(subjectType, account)
 }
 
+// errPersonGuest is the error of a declared person type that is the type of a guest: a member would then hold what was
+// given to a guest, and a guest what a member holds.
+var errPersonGuest = errors.New("authz: the person type cannot be guest, the subject type of a guest")
+
 // AccountSubject is the subject of a grant to the person of account, an ID that the account runtime gave, such as for a
 // first administrator that Provision names (ST-SUP-RC27-OC13). It is the subject that SubjectOf gives for each sign-in of
 // that account. It refuses each text that has not the form of an account ID. A sub that is a UUID has that form, so a caller
-// that got the text from a request asks Accounts.Exists first. It refuses the subject type service_account.
+// that got the text from a request asks Accounts.Exists first. It refuses the subject types service_account and guest.
 func AccountSubject(subjectType, account string) (Subject, error) {
 	if !authn.ValidAccount(account) {
 		return Subject{}, errors.New("authz: the text is not an account ID")
 	}
 	if subjectType == ServiceAccountType {
 		return Subject{}, errors.New("authz: a person cannot have the subject type service_account")
+	}
+	if subjectType == GuestType {
+		return Subject{}, errPersonGuest
 	}
 	subject := Subject{Type: subjectType, ID: account}
 	if err := subject.valid(); err != nil {
@@ -93,7 +107,7 @@ func ServiceAccount(name string) (Subject, error) {
 type principalMark = seal.PrincipalMark
 
 // Principal is who acts in a transaction: a person, mapped from a verified identity, or a system, as its service
-// account. Its fields are unexported, so a principal comes only from Person, System or StagingPrincipal, and its
+// account. Its fields are unexported, so a principal comes only from Person, Guest, System or StagingPrincipal, and its
 // subject is never zero or a wildcard.
 type Principal struct {
 	principalMark
@@ -128,6 +142,46 @@ func Newcomer(subjectType string) (Principal, error) {
 	}
 	return principal(subject), nil
 }
+
+// Guest is the principal of a verified person in a tenant that they are no member of, where they hold a relation on some
+// rows: the subject guest:<account>, with the account that Person gives (ST-SUP-RP06-LC07). The command runtime and the
+// query runtime refuse a guest each step in which no permission is decided (ST-SUP-RP10-LC78, ST-SUP-RP11-LC31). It gives
+// ErrNoAccount for a sign-in with no account, and for the zero Identity.
+func Guest(identity authn.Identity) (Principal, error) {
+	account, ok := identity.Account()
+	if !ok {
+		return Principal{}, ErrNoAccount
+	}
+	if !authn.ValidAccount(account) {
+		return Principal{}, errors.New("authz: the text is not an account ID")
+	}
+	return principal(Subject{Type: GuestType, ID: account}), nil
+}
+
+// OfRequest gives the tenant and the principal of a request together: of identity, the verified person of ctx, in the
+// tenant to which the tenant check of the service let them in (ST-SUP-RP04-LC12). The principal is a guest where the check
+// found a share and no membership, else the person of subjectType. It is the one maker of the principal of a request in a
+// tenant, so no route takes a guest for a member. A request that passed no tenant check gets neither.
+func OfRequest(ctx context.Context, subjectType string, identity authn.Identity) (tenant.Tenant, Principal, error) {
+	var p Principal
+	var err error
+	if tenant.AsGuest(ctx) {
+		p, err = Guest(identity)
+	} else {
+		p, err = Person(subjectType, identity)
+	}
+	if err != nil {
+		return tenant.Tenant{}, Principal{}, err
+	}
+	t, err := tenant.OfRequest(ctx, p)
+	if err != nil {
+		return tenant.Tenant{}, Principal{}, err
+	}
+	return t, p, nil
+}
+
+// IsGuest reports whether p is a guest.
+func (p Principal) IsGuest() bool { return p.subject.Type == GuestType }
 
 // System is the principal of a worker, a controller or the relay named name: its subject is
 // service_account:<name> (ST-SUP-RP06-LC07, ST-SUP-RP06-LC10).

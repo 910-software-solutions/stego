@@ -67,6 +67,7 @@ var apiName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 type settings struct {
 	DynamicStyles                                                 bool
 	RuntimeConfigOffset                                           int
+	AccountsAPI                                                   string
 	Prefix, RolesClaim, LogoutScope, TelemetryService, OAuthScope string
 	Routes                                                        []string
 	APIs                                                          []api
@@ -96,7 +97,7 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 		return s, fmt.Errorf("local application port must be 1024 through 65535")
 	}
 	for key := range values {
-		if key != "dynamic_styles" && key != "additional_scopes" && key != "telemetry_service_name" && key != "asset_bundle" && key != "api_prefix" && key != "routes" && key != "assets" && key != "roles_claim" && key != "logout_scope" && key != "sessions_per_person" && key != "apis" && key != "file_documents" {
+		if key != "dynamic_styles" && key != "additional_scopes" && key != "telemetry_service_name" && key != "asset_bundle" && key != "api_prefix" && key != "routes" && key != "assets" && key != "roles_claim" && key != "logout_scope" && key != "sessions_per_person" && key != "apis" && key != "accounts_api" && key != "file_documents" {
 			return s, fault(key, key, "unknown browser-backend setting %q", key)
 		}
 	}
@@ -180,6 +181,12 @@ func (g *Generator) config(values map[string]any) (settings, error) {
 				return s, fault(fmt.Sprintf("file_documents[%d]", i), item, "browser-backend file_documents[%d] requires a project-relative path of its own", i)
 			}
 			s.FileDocuments = append(s.FileDocuments, name)
+		}
+	}
+	if value, present := values["accounts_api"]; present {
+		s.AccountsAPI, _ = value.(string)
+		if !slices.ContainsFunc(s.APIs, func(a api) bool { return a.Name == s.AccountsAPI }) {
+			return s, fault("accounts_api", value, "browser accounts_api must be the name of an entry of apis; leave it out for the API of api_prefix")
 		}
 	}
 	routes, ok := values["routes"].([]any)

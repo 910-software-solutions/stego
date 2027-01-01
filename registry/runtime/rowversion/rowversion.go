@@ -18,17 +18,23 @@ import (
 )
 
 // Header and TagHeader are the header of a request that names the version of a change, and the header of an answer
-// that gives the version of its row. Metadata is the key of the version in the metadata of a gRPC call.
+// that gives the version of its row. Metadata and TagMetadata are their keys in the metadata of a gRPC call and answer.
 const (
 	Header    = "If-Match"
 	TagHeader = "ETag"
 	Metadata  = "if-match"
+
+	TagMetadata = "etag"
+
+	// AbsentHeader is the header of an upsert that is to make a new row only: its value is * (RFC 9110, section 13.1.2).
+	AbsentHeader = "If-None-Match"
 )
 
-// The fixed codes of the two refusals.
+// The fixed codes of the refusals.
 const (
 	CodeRequired = "row.version_required"
 	CodeChanged  = "row.version_changed"
+	CodeExists   = "row.exists"
 )
 
 var (
@@ -36,24 +42,36 @@ var (
 	ErrRequired = errors.New("rowversion: the change names no version of the row")
 	// ErrChanged is the error of a change that names another version than the stored row has: 412.
 	ErrChanged = errors.New("rowversion: the row has another version than the change names")
+	// ErrExists is the error of an upsert that is to make a new row only, when the row is there: 412.
+	ErrExists = errors.New("rowversion: the row is there already")
 )
 
-// Status gives the HTTP status and the fixed code of ErrRequired and ErrChanged, and false for each other error.
+// Status gives the HTTP status and the fixed code of ErrRequired, ErrChanged and ErrExists, and false for each other error.
 func Status(err error) (status int, code string, ok bool) {
 	switch {
 	case errors.Is(err, ErrRequired):
 		return http.StatusPreconditionRequired, CodeRequired, true
 	case errors.Is(err, ErrChanged):
 		return http.StatusPreconditionFailed, CodeChanged, true
+	case errors.Is(err, ErrExists):
+		return http.StatusPreconditionFailed, CodeExists, true
 	}
 	return 0, "", false
 }
 
-// Tag gives the strong entity tag of the version of a row, such as "7" with its double quotes.
-func Tag(version int64) string { return `"` + strconv.FormatInt(version, 10) + `"` }
+// TagOf gives the strong entity tag of the version of a row, such as "7" with its double quotes.
+func TagOf(version int64) string { return `"` + strconv.FormatInt(version, 10) + `"` }
 
 // SetTag writes the version of the row of an answer into its header.
-func SetTag(h http.Header, version int64) { h.Set(TagHeader, Tag(version)) }
+func SetTag(h http.Header, version int64) { h.Set(TagHeader, TagOf(version)) }
+
+// AbsentOnly tells whether the headers of an upsert ask for a new row only, with If-None-Match: *. Another value names
+// versions, which an upsert does not take here: it is as a request with no If-None-Match, so a stored row still needs
+// its version. When it is true and the row of the key is stored, the upsert gives ErrExists, after the caller's
+// permission on the row, as Check does.
+func AbsentOnly(h http.Header) bool {
+	return strings.TrimSpace(strings.Join(h.Values(AbsentHeader), ",")) == "*"
+}
 
 // Match is what a request names in If-Match. The zero Match names nothing.
 type Match struct {
@@ -113,7 +131,7 @@ func (m Match) Required() error {
 
 // Check gives nil when the request names version, ErrRequired when it names none, and ErrChanged otherwise. Call it on
 // the locked row, after the caller's permission on it, so that no answer tells of a row that the caller may not change.
-func (m Match) Check(version int64) error { return m.CheckTag(Tag(version)) }
+func (m Match) Check(version int64) error { return m.CheckTag(TagOf(version)) }
 
 // CheckTag is Check for a thing whose strong tag is another text, such as the hash of the bytes of a file.
 func (m Match) CheckTag(tag string) error {

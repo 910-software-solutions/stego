@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 )
 
 // Declaration is what the declaration of jwt-auth states for one service, which the generated package gives. An empty
@@ -166,7 +168,7 @@ func (a answer) writeAuthError(w http.ResponseWriter, r *http.Request, detail st
 func (a answer) writeAuthChallenge(w http.ResponseWriter, r *http.Request, detail, challenge string) {
 	response := map[string]any{
 		"type": a.errorType, "title": "Unauthorized", "status": http.StatusUnauthorized,
-		"detail": detail, "code": a.errorCode, "instance": r.URL.Path,
+		"detail": detail, "code": a.errorCode, "instance": apiversion.Path(r),
 		"timestamp": time.Now().UTC().Format(time.RFC3339),
 	}
 	w.Header().Set("Content-Type", "application/problem+json")

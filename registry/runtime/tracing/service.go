@@ -3,7 +3,6 @@ package tracing
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log"
 	"math"
@@ -15,6 +14,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/trace"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/badsetting"
 )
 
 // ServiceEvent permits fixed common events. It cannot carry user data or errors.
@@ -131,7 +132,7 @@ func readLogLevel(value string) (int, error) {
 	case "error":
 		return 3, nil
 	}
-	return 1, errors.New("STEGO_LOG_LEVEL must be debug, info, warn or error")
+	return 1, badsetting.New(LogLevelSetting, "must be debug, info, warn or error", "STEGO_LOG_LEVEL must be debug, info, warn or error")
 }
 func severityRank(severity string) int {
 	switch severity {

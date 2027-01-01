@@ -36,9 +36,9 @@ func budgetLiteral(l *types.RateLimit) (string, error) {
 	return fmt.Sprintf("service.Budget{Rate: %q, Burst: %d}", rate, burst), nil
 }
 
-// rateLimits gives the rate limits of the service. operations gives the pattern of each operation of a collection, by
+// rateLimits gives the rate limits of the service. operations gives the patterns of each operation of a collection, by
 // <collection>.<operation>, as the rest-api component registers it, and streams the queries that gRPC alone serves.
-func rateLimits(svc *types.ServiceDeclaration, operations map[string]string, streams map[string]bool) (rateLimitData, error) {
+func rateLimits(svc *types.ServiceDeclaration, operations map[string][]string, streams map[string]bool) (rateLimitData, error) {
 	limits := svc.ResolvedRateLimits()
 	data := rateLimitData{Mode: limits.Mode}
 	var err error
@@ -71,20 +71,16 @@ func rateLimits(svc *types.ServiceDeclaration, operations map[string]string, str
 			if l == nil {
 				continue
 			}
-			var patterns []string
-			if pattern := operations[c.Name+"."+string(op)]; pattern != "" {
-				patterns = append(patterns, pattern)
-			}
-			if err := add("collections."+c.Name+"."+string(op), l, patterns...); err != nil {
+			if err := add("collections."+c.Name+"."+string(op), l, operations[c.Name+"."+string(op)]...); err != nil {
 				return data, err
 			}
 		}
 	}
 	// A command and a query have one bucket for HTTP and gRPC, so a caller does not get two by using both.
-	declared := func(route, method string, stream bool) []string {
+	declared := func(route, method string, last int, stream bool) []string {
 		var patterns []string
 		if verb, target, ok := strings.Cut(route, " "); ok && !stream {
-			patterns = append(patterns, verb+" "+strings.TrimSuffix(svc.BasePath, "/")+target)
+			patterns = append(patterns, verb+" "+strings.TrimSuffix(types.VersionBase(svc.BasePath, last), "/")+target)
 		}
 		if method != "" {
 			patterns = append(patterns, "/"+method)
@@ -93,14 +89,14 @@ func rateLimits(svc *types.ServiceDeclaration, operations map[string]string, str
 	}
 	for _, c := range svc.Commands {
 		if c.RateLimit != nil {
-			if err := add("commands."+c.Name, c.RateLimit, declared(c.Route, c.Method, false)...); err != nil {
+			if err := add("commands."+c.Name, c.RateLimit, declared(c.Route, c.Method, c.LastVersion, false)...); err != nil {
 				return data, err
 			}
 		}
 	}
 	for _, q := range svc.Queries {
 		if q.RateLimit != nil {
-			if err := add("queries."+q.Name, q.RateLimit, declared(q.Route, q.Method, streams[q.Name])...); err != nil {
+			if err := add("queries."+q.Name, q.RateLimit, declared(q.Route, q.Method, q.LastVersion, streams[q.Name])...); err != nil {
 				return data, err
 			}
 		}

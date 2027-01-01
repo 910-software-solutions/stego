@@ -20,7 +20,9 @@ name: jwt-auth
 # Identity, Verifier or GrantPolicy, imports the runtime package (docs/upgrade.md).
 # Version 3.1.0 takes the setting STEGO_PUBLIC_URL, with which a public document tells apps where to sign in
 # (ST-SUP-Q312). It needs runtime v0.269.0.
-version: 3.1.0
+# Version 3.2.0 reads STEGO_AUTHN_COMPANY_DOMAIN and STEGO_AUTHN_COMPANY, the claims that tell the company of a sign-
+# in, for a join by a domain or a directory. It needs runtime v0.270.0.
+version: 3.2.0
 stage: ga
 output_namespace: internal/auth
 # The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).
@@ -108,6 +110,18 @@ environment:
     description: "The audience that each bearer token must name, which must be equal to the audience setting. When it has no value, the verifier uses the audience setting."
     secret: false
     example: "my-service"
+  - name: STEGO_AUTHN_COMPANY_DOMAIN
+    type: string
+    required: false
+    description: "What proves the company domain of a sign-in, for a join by domain: claim=<claim>, email=<claim>,verified=<claim>, or only=<domain>. Never name a claim that a user can write."
+    secret: false
+    example: "claim=hd"
+  - name: STEGO_AUTHN_COMPANY
+    type: string
+    required: false
+    description: "The claim that tells the companies of the sign-in provider apart, when it signs in the people of more than one. The directory of a company then holds for that company only."
+    secret: false
+    example: "tid"
   - name: STEGO_PUBLIC_URL
     type: url
     required: false

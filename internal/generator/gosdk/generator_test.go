@@ -331,7 +331,7 @@ func testGeneratedSDK(t *testing.T, traced bool) {
 	}
 	files = append(files, gen.File{Path: "sdk/client_test.go", Content: []byte(runtimeTest)})
 	files = append(files, gen.File{Path: "sdk/nullable_test.go", Content: nullableRuntimeTest})
-	names := []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC14-T01_ReferenceInUse_tells_the_answer_409_reference.in_use_from_another_409", "TestHTTPSAndStatus/ST-SUP-RC06-OC12-T01_RateLimited_tells_the_answer_of_a_limit_and_its_retry_time_from_another_429", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestNullableExchange"}
+	names := []string{"", "TestHTTPSAndStatus", "TestHTTPSAndStatus/ST-SUP-RC06-OC03-T02_The_emitted_SDK_client_reads_an_int64_above_2^53_and_the_int64_bounds_exactly", "TestHTTPSAndStatus/ST-SUP-RC06-OC11-T01_RevocationPending_tells_the_answer_503_revocation_pending_and_its_retry_time_from_another_503", "TestHTTPSAndStatus/ST-SUP-RC06-OC14-T01_ReferenceInUse_tells_the_answer_409_reference.in_use_from_another_409", "TestHTTPSAndStatus/ST-SUP-RC06-OC12-T01_RateLimited_tells_the_answer_of_a_limit_and_its_retry_time_from_another_429", "TestHTTPSAndStatus/ST-SUP-RC06-OC10-T01_The_client_sends_the_idempotency_key_that_its_caller_gives", "TestHTTPSAndStatus/ST-SUP-RC06-OC17-T01_IfMatch_gives_the_If-Match_of_the_row_that_was_read,_and_VersionChanged_tells_the_answer_of_a_row_that_changed_since", "TestNullableExchange"}
 	if traced {
 		files = append(files, gen.File{Path: "sdk/files_test.go", Content: filesRuntimeTest})
 		names = append(names, "TestFiles",
@@ -423,7 +423,7 @@ func TestHTTPSAndStatus(t *testing.T){
   }
   if r.URL.Path!="/widgets/one"&&r.URL.Path!="/prefix/widgets/one"&&!strings.HasPrefix(r.URL.Path,"/widgets/"){t.Error("unexpected API path")}
   if r.URL.Path=="/widgets/missing"{w.WriteHeader(404);return}
-  if code,ok:=strings.CutPrefix(r.URL.Path,"/widgets/limit-");ok{w.Header().Set("Content-Type","application/problem+json");if code!="none"{w.Header().Set("Retry-After","7")};w.WriteHeader(429);w.Write([]byte("{\"status\":429,\"code\":\""+map[string]string{"caller":"rate.caller_limited","tenant":"rate.tenant_limited","none":"rate.tenant_limited","quota":"quota.exceeded"}[code]+"\"}"));return}
+  if code,ok:=strings.CutPrefix(r.URL.Path,"/widgets/limit-");ok{w.Header().Set("Content-Type","application/problem+json");if code!="none"{w.Header().Set("Retry-After","7")};w.WriteHeader(429);w.Write([]byte("{\"status\":429,\"code\":\""+map[string]string{"caller":"rate.caller_limited","tenant":"rate.tenant_limited","search":"rate.search_limited","none":"rate.tenant_limited","quota":"quota.exceeded"}[code]+"\"}"));return}
   if r.URL.Path=="/widgets/pending"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","1");w.Header().Set("Authz-Revocation","pending");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"revocation_pending\"}"));return}
   if r.URL.Path=="/widgets/unavailable"{w.Header().Set("Content-Type","application/problem+json");w.Header().Set("Retry-After","2");w.WriteHeader(503);w.Write([]byte("{\"status\":503,\"code\":\"unavailable\"}"));return}
   if r.URL.Path=="/widgets/malformed"{w.Header().Set("Content-Type","application/json");w.Write([]byte("private-token"));return}
@@ -477,6 +477,10 @@ func TestHTTPSAndStatus(t *testing.T){
   if err!=nil||again.StatusCode()!=503{t.Fatal("the client lost the 503",err)}
   if sent:=taken();len(sent)!=1||len(sent[0])!=1||sent[0][0]!="key-unavailable"{t.Fatalf("the client sent %q for an answer 503, want one request with the caller's key and no retry of its own",sent)}
  })
+ t.Run("ST-SUP-RC06-OC17-T01 IfMatch gives the If-Match of the row that was read, and VersionChanged tells the answer of a row that changed since",func(t *testing.T){
+  if got:=IfMatch(7);got!="\"7\""{t.Fatal("the tag of version 7 is",got)}
+  if !VersionChanged(412)||VersionChanged(409)||VersionChanged(428)||VersionChanged(200){t.Fatal("VersionChanged tells another answer than 412")}
+ })
  t.Run("ST-SUP-RC06-OC14-T01 ReferenceInUse tells the answer 409 reference.in_use from another 409",func(t *testing.T){
   if ReferenceInUseCode!="reference.in_use"||!ReferenceInUse(409,[]byte("{\"status\":409,\"code\":\"reference.in_use\"}")){t.Fatal("the answer reference.in_use was not told")}
   for _,other:=range []struct{status int;body string}{{409,"{\"code\":\"conflict\"}"},{404,"{\"code\":\"reference.in_use\"}"},{409,"no JSON"},{409,""}}{
@@ -495,7 +499,7 @@ func TestHTTPSAndStatus(t *testing.T){
   if _,ok:=RevocationPending(404,got.HTTPResponse.Header,got.Body);ok{t.Fatal("a 404 was told as revocation_pending")}
  })
  t.Run("ST-SUP-RC06-OC12-T01 RateLimited tells the answer of a limit and its retry time from another 429",func(t *testing.T){
-  for id,want:=range map[string]time.Duration{"limit-caller":7*time.Second,"limit-tenant":7*time.Second,"limit-none":time.Second,"limit-quota":0}{
+  for id,want:=range map[string]time.Duration{"limit-caller":7*time.Second,"limit-tenant":7*time.Second,"limit-search":7*time.Second,"limit-none":time.Second,"limit-quota":0}{
    got,err:=client.GetWidgetWithResponse(context.Background(),id);if err!=nil||got.StatusCode()!=429{t.Fatal("SDK lost the 429",err)}
    if after,ok:=RateLimited(got.StatusCode(),got.HTTPResponse.Header,got.Body);after!=want||ok!=(want!=0){t.Fatalf("the answer of %s gave %v %v, want %v",id,after,ok,want)}
    if _,ok:=RateLimited(503,got.HTTPResponse.Header,got.Body);ok{t.Fatal("a 503 was told as the answer of a limit")}

@@ -1,0 +1,69 @@
+package {{.}}
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
+
+// TreeCheck is what the step that makes an entity a tree checks over the rows
+// of its table: the schema and the name of the table and the column of the
+// parent, each with no quotes, for an owned table the tenant column as a
+// quoted identifier and the schema of the tenant list, and the most levels of
+// the tree.
+type TreeCheck struct {
+	Schema, Table, Parent      string
+	TenantColumn, TenantSchema string
+	MaxDepth                   int
+}
+
+// treeWait is the fault of a step that finds rows which are no tree.
+var treeWait = contractWait{"schema_change.tree_broken", "table", "rows of the table name their parents in a circle, or are deeper than the max_depth of the tree: find them with a recursive query from the rows with no parent, give them another parent or none, or declare a larger max_depth, then run the migration job again; the line migrate: the step is refused names the step, the table and the counts"}
+
+// RegisterTreeStep adds the validate migration of a step that makes an entity
+// a tree (RegisterValidateStep), which first checks that the rows are a tree
+// (ST-SUP-RC01-OC59). The most levels are in the check and not in body, so a
+// later release may declare another number and keep the digest of the step.
+func RegisterTreeStep(name, body string, tree TreeCheck, constraints ...ValidateConstraint) {
+	RegisterValidateStep(name, body, constraints...)
+	m := &migrations[len(migrations)-1]
+	validate := m.Func
+	m.Func = func(ctx context.Context, tx *sql.Tx) error {
+		if err := checkTree(ctx, tx, name, tree); err != nil {
+			return err
+		}
+		return validate(ctx, tx)
+	}
+}
+
+// checkTree refuses a table with a row that no walk of at most MaxDepth levels
+// from a row with no parent reaches, for each tenant of the tenant list under
+// its tenant setting: the row is in a circle or below one, or it is too deep.
+// The refusal gives the two counts and no value of a row. A new database has
+// no tenant list yet, and its table no page.
+func checkTree(ctx context.Context, tx *sql.Tx, name string, tree TreeCheck) error {
+	c := ContractStep{TenantColumn: tree.TenantColumn, TenantSchema: tree.TenantSchema}
+	table, parent := quoteIdentifier(tree.Schema)+"."+quoteIdentifier(tree.Table), quoteIdentifier(tree.Parent)
+	var empty bool
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.pg_relation_size(pg_catalog.to_regclass($1)) OPERATOR(pg_catalog.=) 0", table).Scan(&empty); err != nil || empty {
+		return err
+	}
+	// Each row has one parent, so a walk down from the rows with none comes to a row at most once and ends.
+	outside := func(limit string) string {
+		return "WITH RECURSIVE down (id, level) AS (SELECT t.id, 1 FROM " + table + " t WHERE t." + parent + " IS NULL UNION ALL " +
+			"SELECT t.id, d.level OPERATOR(pg_catalog.+) 1 FROM down d JOIN " + table + " t ON t." + parent + " OPERATOR(pg_catalog.=) d.id" + limit + ") " +
+			"SELECT (SELECT pg_catalog.count(*) FROM " + table + ") OPERATOR(pg_catalog.-) (SELECT pg_catalog.count(*) FROM down)"
+	}
+	broken, err := tenantCount(ctx, tx, c, outside(fmt.Sprintf(" WHERE d.level OPERATOR(pg_catalog.<) %d", tree.MaxDepth)))
+	if err != nil || broken == 0 {
+		return err
+	}
+	circles, err := tenantCount(ctx, tx, c, outside(""))
+	if err != nil {
+		return err
+	}
+	wait := treeWait
+	wait.object = tree.Schema + "." + tree.Table
+	return &contractRefusal{text: fmt.Sprintf("the step %s does not make %s.%s a tree: %d rows are in a circle of parents or below one, and %d rows are deeper than the max_depth %d of the tree; give these rows another parent or none, or declare a larger max_depth, then run the migration job again",
+		name, tree.Schema, tree.Table, circles, broken-circles, tree.MaxDepth), wait: wait}
+}

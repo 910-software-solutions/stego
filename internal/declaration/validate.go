@@ -145,6 +145,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	}
 	faults.Service = append(faults.Service, validateConventionOverrides(service.Overrides)...)
 	faults.Service = append(faults.Service, validateAPIBreaks(service)...)
+	faults.Service = append(faults.Service, validateAPIVersions(service)...)
 
 	faults.Service = append(faults.Service, validateArchetype(service.Archetype)...)
 	faults.Service = append(faults.Service, validateNameForms(service)...)
@@ -158,6 +159,7 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Service = append(faults.Service, validateTenancyKey(service)...)
 	faults.Service = append(faults.Service, validateMembers(service)...)
 	faults.Service = append(faults.Service, validateProvisioning(service)...)
+	faults.Service = append(faults.Service, validateGuests(service)...)
 	faults.Entities = append(faults.Entities, validateEntityTenants(service.Entities)...)
 	faults.Entities = append(faults.Entities, validateLockAtMost(service.Entities)...)
 	faults.Service = append(faults.Service, validateTenantlessPaths(service)...)
@@ -177,14 +179,17 @@ func Validate(service *types.ServiceDeclaration, undeclared ...parser.Undeclared
 	faults.Entities = append(faults.Entities, validateEvents(service)...)
 	faults.Entities = append(faults.Entities, validateMoney(service)...)
 	faults.Entities = append(faults.Entities, validateWritable(service)...)
+	faults.Entities = append(faults.Entities, validateValueFrom(service)...)
 	faults.Entities = append(faults.Entities, validateSearchable(service)...)
 	faults.Entities = append(faults.Entities, validateKeyLength(service)...)
 	faults.Entities = append(faults.Entities, validateKeyBytes(service)...)
 	faults.Entities = append(faults.Entities, validateDeclaredInvariants(service)...)
+	faults.Entities = append(faults.Entities, validateTrees(service)...)
 	faults.Entities = append(faults.Entities, validateRemovedSettings(service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionReferences(service.Collections, service.Entities)...)
 	faults.Collections = append(faults.Collections, validateCollectionOps(service.Collections, ledgerEntities(service.Entities))...)
 	faults.Collections = append(faults.Collections, validateLedgerCollections(service)...)
+	faults.Collections = append(faults.Collections, validateTreeCollections(service)...)
 	faults.Collections = append(faults.Collections, validateActivity(service)...)
 	faults.Collections = append(faults.Collections, validateMixinUniqueness(service.Mixins)...)
 
@@ -1112,31 +1117,13 @@ func validateCollectionReferences(collections []types.Collection, entities []typ
 			})
 		}
 
-		// Validate concurrency requires upsert operation.
-		if c.Concurrency != "" && !hasUpsertOp {
+		if c.Concurrency != "" {
 			errs = append(errs, ValidationError{
 				Category: "collection",
 				Rule:     "concurrency",
 				Path:     collectionPath(c.Name) + ".concurrency",
-				Found:    string(c.Concurrency),
-				Message:  fmt.Sprintf("collection %q specifies concurrency %q but does not include 'upsert' in its operations list — concurrency is only meaningful with the upsert operation", c.Name, c.Concurrency),
-			})
-		}
-
-		// Validate concurrency value is a recognized mode.
-		if c.Concurrency != "" && !types.ValidConcurrencyModes[c.Concurrency] {
-			var validModes []string
-			for mode := range types.ValidConcurrencyModes {
-				validModes = append(validModes, string(mode))
-			}
-			sort.Strings(validModes)
-			errs = append(errs, ValidationError{
-				Category: "collection",
-				Rule:     "concurrency",
-				Path:     collectionPath(c.Name) + ".concurrency",
-				Found:    string(c.Concurrency),
-				Allowed:  validModes,
-				Message:  fmt.Sprintf("collection %q has invalid concurrency mode %q — valid modes: %v", c.Name, c.Concurrency, validModes),
+				Found:    c.Concurrency,
+				Message:  fmt.Sprintf("collection %q has the key concurrency, which is removed: remove the line. Each update, patch, delete and upsert of a stored row now names the version of the row in If-Match, with no line in the declaration, and the client sends the ETag of its last read in place of the field generation", c.Name),
 			})
 		}
 

@@ -13,7 +13,8 @@ import (
 // the archetype that it resolved from the registry: its language, and the declaration text of its example content
 // (ST-SUP-EN03 field Example content) with its placeholders. Scaffold puts the service name and the module path in the
 // placeholders, and refuses a name that is not a service name and a text that does not declare a service of the
-// archetype and language. With no example text, the declaration holds no example content: no entity and no collection.
+// archetype and language. With no example text, the declaration holds no example content: no entity and no collection,
+// and a base path for the first major version of the API of the service.
 // With limits, which tells that the archetype counts requests, the declaration states the rate limits with the mode
 // enforce and the default numbers (ST-DECL-CLI01), and Scaffold refuses an example text that does not.
 func Scaffold(name, archetype, language string, example []byte, module, servicePlaceholder, modulePlaceholder string, limits bool) ([]byte, error) {
@@ -26,7 +27,7 @@ func Scaffold(name, archetype, language string, example []byte, module, serviceP
 		return nil, fmt.Errorf("the project folder name %q is not a service name: a service name does not end with %s, because %s; rename the folder and run stego init again", name, workerSuffix, workerSuffixReason)
 	}
 	if len(example) == 0 {
-		empty := types.ServiceDeclaration{Kind: "service", Name: name, Archetype: archetype, Language: language, Entities: []types.Entity{}, Collections: []types.Collection{}}
+		empty := types.ServiceDeclaration{Kind: "service", Name: name, Archetype: archetype, Language: language, BasePath: "/api/" + name + "/v1", Entities: []types.Entity{}, Collections: []types.Collection{}}
 		if limits {
 			empty.RateLimits = types.DefaultRateLimits(types.RateLimitsEnforce, false)
 		}

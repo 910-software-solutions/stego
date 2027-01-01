@@ -182,6 +182,7 @@ test('ST-SUP-RC24-OC07-T04 A 401 for an old sign-in gives the address of a new o
       .map(login_url => [{error: 'sign_in_not_recent', login_url}]),
     [answer, 401, {'Content-Type': 'text/html'}],
   ]) await assert.rejects(old(body, status, headers), e => e instanceof SDKError && e.code === 'reauth_required' && e.loginUrl === undefined, JSON.stringify(body));
+  await assert.rejects(old({...answer, login_url: loginUrl + '&provider=google'}), e => e.code === 'sign_in_not_recent' && e.loginUrl === loginUrl + '&provider=google');
   await assert.rejects(old(answer, 403), e => e.code === 'http_error' && e.loginUrl === undefined);
   let destination;
   const sdk = client(async () => json(record));
@@ -190,8 +191,39 @@ test('ST-SUP-RC24-OC07-T04 A 401 for an old sign-in gives the address of a new o
   const target = new URL(destination);
   assert.equal(target.origin + target.pathname, origin + '/auth/login');
   assert.equal(target.searchParams.get('max_age'), '900'); assert.equal(target.searchParams.get('return_to'), '/people?tab=roles');
+  // A session of a further provider signs in again there.
+  sdk.login(loginUrl + '&provider=google');
+  assert.equal(new URL(destination).searchParams.get('provider'), 'google');
   destination = undefined;
-  for (const bad of ['https://evil.example/', '/auth/login', '', null, 1]) assert.throws(() => sdk.login(bad), error('invalid_input'));
+  for (const bad of ['https://evil.example/', '/auth/login', '', null, 1, {}, {provider: 'x&a=b'}, {provider: 'google', x: 1}]) assert.throws(() => sdk.login(bad), error('invalid_input'));
+  assert.equal(destination, undefined);
+});
+
+test('ST-SUP-RC24-OC22-T01 A page signs a person in at a provider of the list, and adds a sign-in with no address of the provider', async () => {
+  const calls = [];
+  let destination, attach = () => json({continue_url: '/auth/attach/start'}), providers = {providers: ['google', 'apple']};
+  const sdk = client(async (url, options) => {
+    calls.push([options.method, url, options.headers['X-CSRF-Token'], options.body]);
+    if (url === origin + '/auth/providers') return json(providers);
+    if (url === origin + '/auth/session') return session();
+    return attach();
+  });
+  globalThis.location = {origin, pathname: '/settings', search: '?tab=me', assign: value => { destination = value; }};
+  assert.deepEqual(await sdk.signInProviders(), ['google', 'apple']);
+  for (const wrong of [{}, {providers: 'google'}, {providers: ['//evil.example']}, []]) { providers = wrong; await assert.rejects(sdk.signInProviders(), error('invalid_response')); }
+  sdk.login({provider: 'google'});
+  assert.equal(destination, origin + '/auth/login?provider=google&return_to=%2Fsettings%3Ftab%3Dme');
+  calls.length = 0;
+  assert.equal(await sdk.addSignIn('google'), undefined);
+  assert.equal(destination, origin + '/auth/attach/start');
+  assert.deepEqual(calls.map(c => c[0] + ' ' + c[1]), ['GET ' + origin + '/auth/session', 'POST ' + origin + '/auth/attach?provider=google&return_to=%2Fsettings%3Ftab%3Dme']);
+  assert.ok(calls[1][2] && calls[1][3] === undefined);
+  destination = undefined; calls.length = 0;
+  for (const bad of [undefined, '', 'Google', 'x&return_to=//evil.example', {provider: 'google'}]) await assert.rejects(sdk.addSignIn(bad), error('invalid_input'));
+  assert.equal(calls.length, 0);
+  for (const continue_url of ['https://evil.example/', '//evil.example/auth/attach/start', 'javascript:alert(1)', undefined]) { attach = () => json({continue_url}); await assert.rejects(sdk.addSignIn('google'), error('invalid_response')); }
+  attach = () => json({error: 'sign_in_not_recent', login_url: '/auth/login?max_age=900', statusCode: 401}, 401);
+  await assert.rejects(sdk.addSignIn('google'), e => e.code === 'sign_in_not_recent' && e.loginUrl === '/auth/login?max_age=900');
   assert.equal(destination, undefined);
 });
 
@@ -235,6 +267,23 @@ test('ST-SUP-RC24-OC15-T01 The emitted client sends a declared forwarded header 
   const before = requests.length;
   for (const input of [{id: 'r1'}, {id: 'r1', idempotencyKey: ''}, {id: 'r1', idempotencyKey: 'a b'}, {id: 'r1', idempotencyKey: 'k\r\nX-Evil: 1'}, {id: 'r1', idempotencyKey: 'k'.repeat(1025)}, {id: 'r1', idempotencyKey: 7}, {id: 'r1', idempotencyKey: '"k"', 'Idempotency-Key': '"k"'}]) await assert.rejects(sdk.archiveRecord(input), error('invalid_input'));
   assert.equal(requests.length, before);
+});
+test('ST-SUP-RC24-OC21-T01 A change takes the row that was read, sends its version, and tells a row that changed since', async () => {
+  const requests = []; let status = 204;
+  const sdk = client(async (url, options) => {
+    if (url.endsWith('/auth/session')) return session();
+    requests.push([url, options]);
+    return status === 204 ? new Response(null, {status}) : new Response('{"code":"row.version_changed"}', {status, headers: {'Content-Type': 'application/problem+json'}});
+  });
+  await sdk.replaceRecord({id: 'r1', read: {id: 'r1', name: 'One', version: 7}});
+  assert.equal(requests[0][1].headers['If-Match'], '"7"');
+  for (const read of [undefined, null, 7, '"7"', {}, {version: '7'}, {version: 0}, {version: 1.5}, {version: 2 ** 53}]) await assert.rejects(sdk.replaceRecord({id: 'r1', read}), error('invalid_input'));
+  await assert.rejects(sdk.replaceRecord({id: 'r1'}), error('invalid_input'));
+  assert.equal(requests.length, 1);
+  status = 412;
+  await assert.rejects(sdk.replaceRecord({id: 'r1', read: {version: 7}}), failure => failure.versionChanged === true && failure.status === 412);
+  status = 409;
+  await assert.rejects(sdk.replaceRecord({id: 'r1', read: {version: 7}}), failure => failure.versionChanged === false);
 });
 test('ST-SUP-RC24-OC14-T02 The emitted client checks the uuid, byte and decimal int64 forms of a service document in each direction', async () => {
   const good = {...record, ref: '01A1F36A-1892-7268-b845-86cb7837c2c8', blob: 'aGk=', big: '-9223372036854775808'};
@@ -310,6 +359,7 @@ test('ST-SUP-RC24-OC17-T01 The error of a limited request names its code and its
   for (const [code, after, wantCode, wantAfter] of [
     ['rate.caller_limited', '3', 'rate.caller_limited', 3],
     ['rate.tenant_limited', '40', 'rate.tenant_limited', 40],
+    ['rate.search_limited', '2', 'rate.search_limited', 2],
     ['rate.other_limited', '3', undefined, 3],
   ]) {
     let calls = 0;

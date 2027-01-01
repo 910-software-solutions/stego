@@ -22,7 +22,8 @@ const exampleFixture = "testdata/runtime_example"
 // against the local PostgreSQL server of localtest (STEGO_TEST_POSTGRES_DSN, else a container that the test binary starts) and a local SpiceDB container, and calls the
 // example's collections over HTTP; then it changes the migrated database once for each kind of object of the schema
 // manifest and sees each start refused, and starts the service with no DATABASE_URL and on a closed database port and
-// reads the stage of each failure record; last it provisions a tenant through the generated route, creates and reads
+// reads the stage of each failure record; then it starts the service while each part that it needs is away, and brings
+// the part back; last it provisions a tenant through the generated route, creates and reads
 // an organization, retires the tenant and starts the service again, and the readiness stays healthy (#379 gap). A
 // missing server fails the test: a missing result is not a pass.
 func TestRuntimeExample(t *testing.T) {
@@ -43,6 +44,11 @@ func TestRuntimeExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.write("out/examplecheck/example_test.go", string(check))
+	waits, err := os.ReadFile(filepath.Join(exampleFixture, "check", "wait_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.write("out/examplecheck/wait_test.go", string(waits))
 	p.useLocalRuntime()
 	p.goCommand("mod", "tidy")
 	// Build before vet so both commands can use the same compiled packages.
@@ -51,7 +57,7 @@ func TestRuntimeExample(t *testing.T) {
 	p.goCommand("build", "-trimpath", "-ldflags=-w", "-o", binary, "./out")
 	p.goCommand("vet", "-trimpath", "./out/...")
 	endpoint, key := startWiringSpiceDB(t)
-	cmd := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestProvisionRetire|TestRepeatedUpsert)$", "./out/examplecheck")
+	cmd := exec.Command(wiringPinnedGo(), "test", "-trimpath", "-count=1", "-timeout="+innerTimeout(t).String(), "-v", "-run", "^(TestExample|TestSchemaManifest|TestStartFailure|TestStartWait|TestProvisionRetire|TestRepeatedUpsert)$", "./out/examplecheck")
 	cmd.Dir = p.dir
 	cmd.Env = localtest.GoEnv(wiringPath(), postgres, "STEGO_TEST_SPICEDB="+endpoint, "STEGO_TEST_SPICEDB_KEY="+key, "STEGO_EXAMPLE_BINARY="+binary)
 	// The inner run and each process it starts are in a process group of their own, which the cleanup stops.
@@ -93,6 +99,13 @@ func TestRuntimeExample(t *testing.T) {
 			t.Fatalf("the start failure check of the example did not run and pass (go test: %v):\n%s", runErr, output)
 		}
 	})
+	for _, check := range startWaitChecks {
+		t.Run(check, func(t *testing.T) {
+			if runErr != nil || !strings.Contains(string(output), "--- PASS: TestStartWait/"+strings.ReplaceAll(check, " ", "_")+" ") {
+				t.Fatalf("the check of a start that waits did not run and pass (go test: %v):\n%s", runErr, output)
+			}
+		})
+	}
 	t.Run(provisionRetireCheck, func(t *testing.T) {
 		name := strings.ReplaceAll(provisionRetireCheck, " ", "_")
 		if runErr != nil || !strings.Contains(string(output), "--- PASS: TestProvisionRetire/"+name+" ") {
@@ -107,6 +120,14 @@ func TestRuntimeExample(t *testing.T) {
 			}
 		})
 	}
+}
+
+// startWaitChecks are the checks of TestStartWait in the module of the example, each with the ID of the test record it
+// proves.
+var startWaitChecks = []string{
+	"ST-SUP-RP14-LC26-T01 The service binary waits, alive and not ready, for each part that is away, and serves when it is back",
+	"ST-SUP-RP14-LC26-T02 A service binary that is told to stop while it waits ends at once with the exit code 0",
+	"ST-SUP-RP14-LC05-T09 The service binary stops at once for each setting that only a person can repair and names the class, the object and the remedy",
 }
 
 // nilTelemetryCheck is the check of TestExample that the generated NewService refuses a nil telemetry runtime with an
@@ -124,10 +145,10 @@ const provisionRetireCheck = "ST-SUP-RC35-OC13-T13 The generated user-management
 // repeatedUpsertChecks are the checks of TestRepeatedUpsert in the module of the example, each with the ID of the
 // test record it proves.
 var repeatedUpsertChecks = []string{
-	"ST-SUP-RC20-OC13-T07 An upsert sent twice before the relay runs waits for the caller's own write and updates the row",
+	"ST-SUP-RC20-OC13-T07 An upsert sent twice before the relay runs waits for the caller's own write, finds the row and asks for its version",
 	"ST-SUP-RC20-OC13-T08 An upsert of a key that a hidden row of another caller holds answers 409 at once and changes nothing",
 	"ST-SUP-RC20-OC13-T09 A repeated upsert over a waiter limit answers 503 revocation_pending and changes nothing",
-	"ST-SUP-RC20-OC13-T10 Upserts of one new key that a caller sends at one time give one insert and updates",
+	"ST-SUP-RC20-OC13-T10 Upserts of one new key that a caller sends at one time give one insert and ask the others for its version",
 }
 
 // innerMargin is the part of the outer test's time that the inner go test leaves for the checks of its output and

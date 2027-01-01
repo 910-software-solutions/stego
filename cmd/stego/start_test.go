@@ -514,6 +514,21 @@ func scaffoldsPassChecking(t *testing.T) {
 	}
 }
 
+// stegoDeps runs stego deps in the project folder of a scaffold, with the environment of localtest.GoEnv and no
+// GOPROXY=off: go mod tidy finds the module of a test package that no go.mod names, such as github.com/kr/text below
+// gopkg.in/yaml.v3, only in a proxy. So it has the checked module cache as its only proxy, as each go command of a
+// generated module has (ST-STD-LOCAL-R03), and reaches no host.
+func stegoDeps(t *testing.T, folder, archetype string) {
+	t.Helper()
+	home := t.TempDir()
+	command := exec.Command(stegoBinary(t), "deps")
+	command.Dir = folder
+	command.Env = localtest.GoEnv("STEGO_REGISTRY=", "STEGO_MODULE=example.com/"+archetype, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"))
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("%s: stego deps: %v: %s", archetype, err, output)
+	}
+}
+
 func TestArchetypeScaffolds(t *testing.T) {
 	t.Parallel()
 	// The same init and validate run proves both records. A failure applies to both.
@@ -525,6 +540,10 @@ func TestArchetypeScaffolds(t *testing.T) {
 			environment := moduleOf(archetype)
 			signExampleFill(t, project, archetype, environment, "plan", "apply", "validate")
 			for _, command := range [][]string{{"validate"}, {"apply"}, {"deps"}, {"apply"}, {"drift"}} {
+				if command[0] == "deps" {
+					stegoDeps(t, project, archetype)
+					continue
+				}
 				if run := stegoIn(t, project, environment, command...); run.code != 0 {
 					t.Fatalf("%s: stego %v: exit %d: %s%s", archetype, command, run.code, run.stdout, run.stderr)
 				}
@@ -851,7 +870,7 @@ func TestArchetypeScaffolds(t *testing.T) {
 			t.Errorf("stego init changed the configuration: %v", err)
 		}
 		declaration, err := os.ReadFile(filepath.Join(project, "service.yaml"))
-		if err != nil || !strings.Contains(string(declaration), "name: "+name+"\n") || strings.Contains(string(declaration), "{{") {
+		if err != nil || !strings.Contains(string(declaration), "name: "+name+"\n") || !strings.Contains(string(declaration), "base_path: /api/"+name+"/v1\n") || strings.Contains(string(declaration), "{{") {
 			t.Errorf("the declaration does not hold the service name in place of its placeholders: %v\n%s", err, declaration)
 		}
 		signExampleFill(t, project, "rpc-service", nil, "validate")

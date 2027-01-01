@@ -21,7 +21,8 @@ func TestRateLimitWiring(t *testing.T) {
 				{Name: "close", Route: "POST /close"}},
 			Queries: []types.Query{{Name: "watch", Route: "GET /watch", Method: "billing.v1.Billing/Watch", RateLimit: &types.RouteLimit{Tenant: rate("1/s", "")}}},
 		}
-		patterns := map[string]string{"invoices.create": "POST /api/v1/invoices", "invoices.read": "GET /api/v1/invoices/{id}", "invoices.list": "GET /api/v1/invoices", "notes.read": "GET /api/v1/notes/{id}"}
+		// The list has two patterns, as children of a tree has: its limit holds for both.
+		patterns := map[string][]string{"invoices.create": {"POST /api/v1/invoices"}, "invoices.read": {"GET /api/v1/invoices/{id}"}, "invoices.list": {"GET /api/v1/invoices", "GET /api/v1/invoices/{id}/children"}, "notes.read": {"GET /api/v1/notes/{id}"}}
 		limits, err := rateLimits(svc, patterns, map[string]bool{"watch": true})
 		if err != nil {
 			t.Fatal(err)
@@ -40,7 +41,7 @@ func TestRateLimitWiring(t *testing.T) {
 	Tenant: service.Budget{Rate: "200/s", Burst: 1000},
 	Routes: []service.RouteLimit{
 		{Name: "collections.invoices.create", Patterns: []string{"POST /api/v1/invoices"}, Caller: service.Budget{Rate: "60/m", Burst: 20}},
-		{Name: "collections.invoices.list", Patterns: []string{"GET /api/v1/invoices"}, Unlimited: true},
+		{Name: "collections.invoices.list", Patterns: []string{"GET /api/v1/invoices", "GET /api/v1/invoices/{id}/children"}, Unlimited: true},
 		{Name: "commands.send-campaign", Patterns: []string{"POST /api/v1/campaigns/{id}", "/billing.v1.Billing/Send"}, Caller: service.Budget{Rate: "10/h", Burst: 5}, Tenant: service.Budget{Rate: "50/h", Burst: 20}},
 		{Name: "queries.watch", Patterns: []string{"/billing.v1.Billing/Watch"}, Tenant: service.Budget{Rate: "1/s", Burst: 1}},
 	}}`

@@ -58,6 +58,14 @@ type roundPort struct {
 	onDelete func(ctx context.Context, name string) error
 }
 
+// endLeases ends the lease of each message that a stopped worker still held, so the test does not wait for its time.
+func (e *pgEnv) endLeases(t *testing.T) {
+	t.Helper()
+	if _, err := e.admin.ExecContext(context.Background(), "UPDATE stego_outbox.messages SET lease_until = pg_catalog.now() WHERE lease_until IS NOT NULL"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // stoppingPort is a real port whose write fails before it, after its filtered deletes, or after it.
 type stoppingPort struct {
 	Relationships
@@ -384,6 +392,7 @@ func TestRounds(t *testing.T) {
 			if got := floorText(t, env); got != wantFloor {
 				t.Fatalf("%s: the floor is %q, want %q", stage, got, wantFloor)
 			}
+			env.endLeases(t)
 			again := &roundPort{}
 			env.startWorker(t, env.relay(t, again))
 			env.waitAll(t, outbox.Done)
@@ -669,6 +678,7 @@ func TestRounds(t *testing.T) {
 				if n := env.scalar(t, "SELECT count(*) FROM stego_outbox.messages WHERE state = 'done' AND kind = 'authz.touch'"); n != "0" {
 					t.Fatalf("%s: the grant is done before the relay stopped", stage)
 				}
+				env.endLeases(t)
 			}
 			env.startWorker(t, env.relay(t, db.provider))
 			env.waitAll(t, outbox.Done)

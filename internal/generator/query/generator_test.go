@@ -236,7 +236,7 @@ func TestTenantOfWait(t *testing.T) {
 				continue
 			}
 			waits++
-			if !strings.Contains(string(text), "tenant.OfRequest(r.Context(), p)") || strings.Contains(string(text), "tenant.New(") {
+			if !strings.Contains(string(text), "authz.OfRequest(r.Context(), h.cfg.SubjectType, id)") || strings.Contains(string(text), "tenant.New(") {
 				t.Errorf("%s does not take the proved tenant", name)
 			}
 		}
@@ -446,14 +446,14 @@ func TestCodePointSpec(t *testing.T) {
 		search := func(e types.Entity) (bool, []string) {
 			return postgresadapter.CodePointSearch(e, ctx.Collections, "tenant_id")
 		}
-		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, nil, nil, search)
+		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, nil, nil, search, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got, want := spec(string(view), "Order"), `CodePoint: true, Collated: []string{"status"},`; !strings.Contains(got, want) {
 			t.Errorf("the view entity of Order is %q, want %s", got, want)
 		}
-		none, err := ViewFile("data", []string{"Order"}, ctx.Entities, nil, nil, nil)
+		none, err := ViewFile("data", []string{"Order"}, ctx.Entities, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -502,14 +502,14 @@ func TestUnsearchedSpec(t *testing.T) {
 		if want := `Unsearched: []string{"note", "tag", "body_text"},`; !strings.Contains(contract, want) {
 			t.Errorf("the query entity of Order is %q, want %s", contract, want)
 		}
-		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, map[string]map[string]bool{"Order": {"tag": true}}, nil, nil)
+		view, err := ViewFile("data", []string{"Order"}, ctx.Entities, map[string]map[string]bool{"Order": {"tag": true}}, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got, want := spec(string(view)), `Unsearched: []string{"note", "body_text"},`; !strings.Contains(got, want) {
 			t.Errorf("the view entity of Order with tag implicit is %q, want %s", got, want)
 		}
-		plain, err := ViewFile("data", []string{"Order"}, shopContext(t).Entities, nil, nil, nil)
+		plain, err := ViewFile("data", []string{"Order"}, shopContext(t).Entities, nil, nil, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

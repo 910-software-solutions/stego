@@ -325,7 +325,7 @@ func TestHTTPSignalStopsService(t *testing.T) {
 			t.Skip("Windows does not support this POSIX signal test")
 		}
 		cmd := exec.Command(os.Args[0], "-test.run=^TestHTTPSignalChild$")
-		cmd.Env = append(os.Environ(), "STEGO_HTTP_SIGNAL_TEST=1", "PORT=0")
+		cmd.Env = append(os.Environ(), "STEGO_HTTP_SIGNAL_TEST=1", "PORT="+freePort(t))
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -458,4 +458,19 @@ func TestHTTPShutdownReportsStalledUpgradedHandler(t *testing.T) {
 		}
 		<-finished
 	})
+}
+
+// freePort gives a free port of the loopback address: the service takes a port from 1 to 65535 and never 0.
+func freePort(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
 }

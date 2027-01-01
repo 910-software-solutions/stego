@@ -284,6 +284,7 @@ var fillBaseService = ownedByCaller(onRuntimePath(`kind: service
 name: fills
 archetype: rest-crud
 language: go
+base_path: /api/v1
 rate_limits: {mode: enforce}
 entities:
   - name: User

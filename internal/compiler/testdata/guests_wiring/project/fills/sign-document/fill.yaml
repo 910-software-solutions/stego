@@ -1,0 +1,3 @@
+kind: fill
+name: sign-document
+implements: command.command

@@ -132,7 +132,7 @@ const (
 type Settings struct {
 	// Providers are the sign-in providers that the verifier trusts, 1 to MaxProviders with different issuers
 	// (ST-SUP-RP13-LC29). Empty: the one provider that Issuer, Audience, Algorithms, SubjectClaim, RoleClaim,
-	// AcceptIDToken and Keys state. New refuses settings that state both.
+	// AcceptIDToken, CompanyDomain, Company and Keys state. New refuses settings that state both.
 	Providers []Provider
 	// Issuer is the HTTPS URL that the iss claim must equal exactly.
 	Issuer string
@@ -150,6 +150,10 @@ type Settings struct {
 	// AttributeClaims are the names of the top-level claims that the Identity carries as attributes, at most
 	// MaxAttributes (ST-SUP-RP13-LC18).
 	AttributeClaims []string
+	// CompanyDomain says which sign-ins prove a company domain, and Company names the claim that tells apart the
+	// companies of an issuer that serves more than one, such as tid or hd. The deployment states both; empty: none.
+	CompanyDomain CompanyDomain
+	Company       string
 	// Header is the request header that Middleware reads. Empty: Authorization.
 	Header string
 	// BareToken opts the configured header in to a bare token with no Bearer scheme, for a proxy such as
@@ -369,9 +373,10 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (Identity, error) {
 	if undeclared {
 		return Identity{}, errDeclaredKeyID
 	}
+	domain, company := t.company.read(claims)
 	return Identity{issuer: issuer, subject: subject, roles: roles,
 		attributes: p.attributes, username: p.username, email: p.email, emailVerified: p.emailVerified, givenName: p.givenName,
-		familyName: p.familyName, expires: expires, issued: issued, authTime: authTime, hasAuthTime: hasAuthTime}, nil
+		familyName: p.familyName, companyDomain: domain, company: company, companyMissing: company == "" && len(t.company.idOf) > 0, expires: expires, issued: issued, authTime: authTime, hasAuthTime: hasAuthTime}, nil
 }
 
 // tokenKind refuses a token that is no access token (ST-SUP-RP13-LC03): a logout token, which holds events, always;

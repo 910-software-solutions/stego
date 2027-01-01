@@ -258,6 +258,10 @@ func manifestSource(models []tableModel, key string, optional map[string][]syncT
 			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", prefixName(table.name, column),
 				append(append([]string{}, table.lead...), lowerName(column)))
 		}
+		if table.tree != "" {
+			// The tree index (ST-SUP-RC01-OC59).
+			fmt.Fprintf(&b, "{Name: %q, Columns: %#v, Lookup: true},\n", treeName(table.name, table.tree), treeKeys(table))
+		}
 		// The partial unique index of each unique invariant (ST-SUP-RC01-OC17).
 		for _, invariant := range table.invariants {
 			if invariant.kind == invariantUnique {

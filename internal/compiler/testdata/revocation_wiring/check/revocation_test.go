@@ -570,7 +570,7 @@ func start(t *testing.T) *service {
 	port, exited := s.run(t, "api")
 	s.base = "http://127.0.0.1:" + port
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		response, err := http.Get(s.base + "/livez")
+		response, err := http.Get(s.base + "/readyz")
 		if err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
@@ -579,11 +579,11 @@ func start(t *testing.T) *service {
 		}
 		select {
 		case <-exited:
-			t.Fatal("the service stopped before it answered /livez")
+			t.Fatal("the service stopped before it answered /readyz")
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the service does not answer /livez with 200 in 30 seconds")
+			t.Fatal("the service does not answer /readyz with 200 in 30 seconds")
 		}
 	}
 	return s
@@ -866,7 +866,7 @@ func TestRevocationWiring(t *testing.T) {
 		stop := s.startRelay(t)
 		s.complete(t, alice, location(t, created))
 		stop()
-		for _, r := range []reply{s.do(t, &alice, http.MethodPut, basePath+"/documents/"+id, `{"title":"renamed"}`),
+		for _, r := range []reply{s.do(t, &alice, http.MethodPut, basePath+"/documents/"+id, `{"title":"renamed"}`, "If-Match", `"1"`),
 			s.do(t, &alice, http.MethodGet, basePath+"/documents/"+id, "")} {
 			if r.code != http.StatusOK || r.header.Get(authz.RevocationHeader) != "" || r.header.Get(authz.RevocationLocationHeader) != "" {
 				t.Fatalf("an update and a read of %s answered %d %v %s, want 200 with no revocation header", id, r.code, r.header, r.body)
@@ -1058,16 +1058,16 @@ func TestRevocationWiring(t *testing.T) {
 		path := location(t, created)
 		item := basePath + "/documents/" + id
 		// With no header an update before the delivery is decided at once and denied: the gap of W12-B1.
-		if r := s.do(t, &bob, http.MethodPut, item, `{"title":"early"}`, "Prefer", "wait=5"); r.code != http.StatusNotFound || r.took > time.Second {
+		if r := s.do(t, &bob, http.MethodPut, item, `{"title":"early"}`, "If-Match", `"1"`, "Prefer", "wait=5"); r.code != http.StatusNotFound || r.took > time.Second {
 			t.Fatalf("an update before the delivery with no %s answered %d after %s, want 404 at once", authz.RevocationAfterHeader, r.code, r.took)
 		}
 		// A value that is no identity is a bad request, before any decision.
-		if r := s.do(t, &bob, http.MethodPut, item, `{"title":"bad"}`, authz.RevocationAfterHeader, "not-an-id"); r.code != http.StatusBadRequest {
+		if r := s.do(t, &bob, http.MethodPut, item, `{"title":"bad"}`, "If-Match", `"1"`, authz.RevocationAfterHeader, "not-an-id"); r.code != http.StatusBadRequest {
 			t.Fatalf("an update with a bad %s answered %d %s, want 400", authz.RevocationAfterHeader, r.code, r.body)
 		}
 		stopped := make(chan func(), 1)
 		go func() { time.Sleep(300 * time.Millisecond); stopped <- s.startRelay(t) }()
-		r := s.do(t, &bob, http.MethodPut, item, `{"title":"renamed"}`, authz.RevocationAfterHeader, path, "Prefer", "wait=5")
+		r := s.do(t, &bob, http.MethodPut, item, `{"title":"renamed"}`, "If-Match", `"1"`, authz.RevocationAfterHeader, path, "Prefer", "wait=5")
 		defer (<-stopped)()
 		// The update enqueued no tuple, so it answers no revocation header: the wait sets none.
 		if r.code != http.StatusOK || r.header.Get(authz.RevocationHeader) != "" || !strings.Contains(string(r.body), "renamed") {
@@ -1251,7 +1251,7 @@ func TestRevocationWiring(t *testing.T) {
 		s.fake.refuseDeletes = true
 		s.fake.mu.Unlock()
 		defer func() { s.fake.mu.Lock(); s.fake.refuseDeletes = false; s.fake.mu.Unlock() }()
-		deleted := s.do(t, &alice, http.MethodDelete, basePath+"/documents/"+id, "")
+		deleted := s.do(t, &alice, http.MethodDelete, basePath+"/documents/"+id, "", "If-Match", `"1"`)
 		if deleted.code != http.StatusNoContent {
 			t.Fatalf("the delete answered %d, want 204: %s", deleted.code, deleted.body)
 		}

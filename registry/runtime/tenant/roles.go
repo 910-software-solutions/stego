@@ -86,18 +86,7 @@ CREATE TABLE IF NOT EXISTS {{schema}}.stego_invitations (
 DELETE FROM {{schema}}.stego_invitations AS i USING {{schema}}.stego_tenants AS t
 	WHERE t.tenant_id = i.tenant_id AND t.retired_at IS NOT NULL;
 
-CREATE OR REPLACE FUNCTION {{schema}}.stego_lock_members(p_tenant text) RETURNS boolean
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
-	IF p_tenant IS NULL OR p_tenant = '' OR p_tenant IS DISTINCT FROM pg_catalog.current_setting('app.tenant', true) THEN
-		RAISE EXCEPTION 'stego_lock_members: the tenant % is not the tenant of the transaction', p_tenant;
-	END IF;
-	PERFORM pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('stego.tenant-list:' || p_tenant, 0));
-	PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('stego.members:' || p_tenant, 0));
-	RETURN EXISTS (SELECT 1 FROM {{schema}}.stego_tenants WHERE tenant_id = p_tenant AND retired_at IS NULL);
-END
-$$;
-
+` + lockMembersText + `
 CREATE OR REPLACE FUNCTION {{schema}}.stego_add_member(p_person text, p_tenant text) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -107,7 +96,7 @@ BEGIN
 		IF NOT v_room THEN
 			RETURN false;
 		END IF;
-		INSERT INTO {{schema}}.stego_members (person, tenant_id) VALUES (p_person, p_tenant);
+		INSERT INTO {{schema}}.stego_members (person, tenant_id, added_at) VALUES (p_person, p_tenant, pg_catalog.clock_timestamp());
 		-- The operator admits the person, so a block of an administrator ends.
 		DELETE FROM {{schema}}.stego_join_blocks WHERE tenant_id = p_tenant AND person = p_person;
 	END IF;
@@ -151,6 +140,8 @@ BEGIN
 		AND r.person <> ALL (p_persons) RETURNING r.person LOOP
 		PERFORM {{schema}}.stego_end_invitations(p_tenant, v_person);
 		IF NOT EXISTS (SELECT 1 FROM {{schema}}.stego_member_roles AS r WHERE r.tenant_id = p_tenant AND r.person = v_person) THEN
+			-- Whom the operator takes out comes back as whom an administrator removes does: by a later invitation alone.
+			PERFORM {{schema}}.stego_block_join(p_tenant, v_person);
 			PERFORM {{schema}}.stego_drop_member(p_tenant, v_person);
 		END IF;
 		RETURN QUERY SELECT 'removed'::text, v_person;

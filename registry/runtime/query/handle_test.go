@@ -102,6 +102,9 @@ type fakeDecision struct {
 	asked  []authz.SearchRequest
 	// hook, when set, runs in each evaluation with the context of the call; an error of it is the call's error.
 	hook func(ctx context.Context) error
+	// grants, when it is set, answers the reads of direct grants, which reads holds.
+	grants func(authz.GrantRequest) authz.GrantResult
+	reads  []authz.GrantRequest
 }
 
 func allowAll(authz.EvaluationRequest) bool { return true }
@@ -186,6 +189,27 @@ func (f *fakeDecision) Search(_ context.Context, r authz.SearchRequest) (authz.S
 }
 
 func (f *fakeDecision) Searches() bool { return f.search != nil }
+
+func (f *fakeDecision) Grants(_ context.Context, r authz.GrantRequest) (authz.GrantResult, error) {
+	if f.grants == nil {
+		return authz.GrantResult{}, authz.ErrNoSearch
+	}
+	f.mu.Lock()
+	f.reads = append(f.reads, r)
+	f.mu.Unlock()
+	return f.grants(r), nil
+}
+
+// requests gives the number of requests that the provider got: evaluations, batches, searches and reads of grants.
+func (f *fakeDecision) requests() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := len(f.calls) + len(f.batches) + len(f.asked) + len(f.reads)
+	for _, batch := range f.batches {
+		n -= len(batch)
+	}
+	return n
+}
 
 func (f *fakeDecision) recorded() []authz.EvaluationRequest {
 	f.mu.Lock()

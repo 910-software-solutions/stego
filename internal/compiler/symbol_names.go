@@ -11,7 +11,8 @@ func reservedImportNames() map[string]bool {
 	names["stegoDatabaseStage"] = true
 	names["stegoDatabaseFault"] = true
 	names["stegoModes"] = true
-	for _, name := range []string{"stegoHTTPTransport", "stegoHTTPReadTLSFile", "stegoHTTPOpenTLSFile"} {
+	for _, name := range []string{"stegoHTTPTransport", "stegoHTTPReadTLSFile", "stegoHTTPOpenTLSFile", "stegoHTTPAddress", "stegoHTTP", "stegoHTTPStart", "stegoStartHTTP",
+		"stegoSettingFault", "stegoListenFault", "stegohealth", "stegootel"} {
 		names[name] = true
 	}
 	for _, name := range types.Universe.Names() {

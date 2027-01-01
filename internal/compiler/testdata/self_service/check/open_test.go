@@ -107,7 +107,7 @@ type fixture struct {
 }
 
 // start makes a database with the roles of the tenancy component, runs the migration job of the binary and starts two
-// replicas in every mode, until both answer /livez.
+// replicas in every mode, until both answer /readyz.
 func start(t *testing.T) *fixture {
 	dsn, endpoint, spiceKey, binary := os.Getenv("STEGO_TEST_POSTGRES_DSN"), os.Getenv("STEGO_TEST_SPICEDB"), os.Getenv("STEGO_TEST_SPICEDB_KEY"), os.Getenv("STEGO_OPEN_BINARY")
 	if dsn == "" || endpoint == "" || binary == "" {
@@ -165,7 +165,8 @@ func start(t *testing.T) *fixture {
 	env := append(common, "DATABASE_URL="+as(stegoruntime.RuntimeRole), "STEGO_WORKER_DATABASE_URL="+as(stegoruntime.WorkerRole),
 		"STEGO_RELAY_DATABASE_URL="+as(stegoruntime.RelayRole), "STEGO_QUERY_CURSOR_KEY_FILE="+writeFile(t, "cursor.key", cursor), "STEGO_SERVICE_VERSION=1.0.0",
 		"STEGO_SECRET_KEY_RING_FILE="+writeFile(t, "key-ring", []byte("1 "+base64.StdEncoding.EncodeToString(ring)+"\n")),
-		"STEGO_AUTHN_ISSUER="+f.issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_URL="+keys.URL+"/keys", "STEGO_AUTHN_CA_FILE="+ca)
+		"STEGO_AUTHN_ISSUER="+f.issuer, "STEGO_AUTHN_AUDIENCE="+audience, "STEGO_AUTHN_KEYS_URL="+keys.URL+"/keys", "STEGO_AUTHN_CA_FILE="+ca,
+		"STEGO_AUTHN_COMPANY_DOMAIN=email=email,verified=email_verified")
 	f.a, f.b = replica(t, binary, env), replica(t, binary, env)
 	f.restart = func() string { return replica(t, binary, env) }
 	return f
@@ -195,7 +196,7 @@ func replica(t *testing.T, binary string, env []string) string {
 	})
 	base := "http://127.0.0.1:" + port
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if response, err := http.Get(base + "/livez"); err == nil {
+		if response, err := http.Get(base + "/readyz"); err == nil {
 			response.Body.Close()
 			if response.StatusCode == http.StatusOK {
 				return base
@@ -203,11 +204,11 @@ func replica(t *testing.T, binary string, env []string) string {
 		}
 		select {
 		case <-exited:
-			t.Fatalf("the service stopped before it answered /livez:\n%s", log)
+			t.Fatalf("the service stopped before it answered /readyz:\n%s", log)
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the service does not answer /livez")
+			t.Fatal("the service does not answer /readyz")
 		}
 	}
 }
@@ -250,9 +251,15 @@ func (f *fixture) send(base, sub, method, path, body string, headers ...string) 
 		_, _ = rand.Read(key)
 		request.Header.Set("Idempotency-Key", `"k-`+hex.EncodeToString(key)+`"`)
 	}
+	if method == http.MethodPut || method == http.MethodDelete {
+		request.Header.Set("If-Match", `"1"`) // No check changes a row twice.
+	}
 	for _, h := range headers {
 		name, value, _ := strings.Cut(h, ": ")
 		request.Header.Set(name, value)
+	}
+	if request.Header.Get("If-None-Match") != "" {
+		request.Header.Del("If-Match") // The first save of an upsert names no version.
 	}
 	response, err := http.DefaultClient.Do(request)
 	must(f.t, err)
@@ -293,17 +300,33 @@ func (f *fixture) write(operation v1.RelationshipUpdate_Operation, relation, sub
 	return written.GetWrittenAt().GetToken()
 }
 
-// settle repeats a write whose effect showed, and raises the revocation floor to it under the lock of the floor, as the
-// relay does. SpiceDB may answer two checks at the same floor from two states, so without it a later check may not
-// see the write again.
+// settle is write that raises the revocation floor to the write, as raised does.
 func (f *fixture) settle(operation v1.RelationshipUpdate_Operation, relation, subject string) {
+	f.t.Helper()
+	f.raised(func() string { return f.write(operation, relation, subject) })
+}
+
+// relate touches the relations and raises the revocation floor to them, as raised does.
+func (f *fixture) relate(updates ...*v1.RelationshipUpdate) {
+	f.t.Helper()
+	f.raised(func() string {
+		written, err := f.spice.WriteRelationships(f.ctx, &v1.WriteRelationshipsRequest{Updates: updates})
+		must(f.t, err)
+		return written.GetWrittenAt().GetToken()
+	})
+}
+
+// raised runs a write at SpiceDB, which gives its token, and raises the revocation floor to it, both under the lock of
+// the floor, as the relay does. SpiceDB may answer two checks at the same floor from two states, so without it a check
+// may not see the write, also after one that saw it.
+func (f *fixture) raised(write func() string) {
 	f.t.Helper()
 	tx, err := f.admin.Begin()
 	must(f.t, err)
 	defer func() { _ = tx.Rollback() }()
 	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
 	must(f.t, err)
-	token, err := authz.NewToken(f.write(operation, relation, subject))
+	token, err := authz.NewToken(write())
 	must(f.t, err)
 	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(f.t, err)

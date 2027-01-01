@@ -86,6 +86,7 @@ func TestValidateImplicitPatch(t *testing.T) {
 name: events
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: Event
     fields:
@@ -126,6 +127,7 @@ func TestValidateUpsertKeyRequired(t *testing.T) {
 name: settings
 archetype: rest-crud
 language: go
+base_path: /api/v1
 entities:
   - name: Setting
     fields:

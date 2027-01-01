@@ -13,6 +13,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/files"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 )
 
 // The headers and the media type of an upload that can continue, as draft-ietf-httpbis-resumable-upload-16 (2026-11-23)
@@ -46,7 +47,9 @@ var errUploadHeaders = &FileError{Status: http.StatusBadRequest, Code: CodeFileU
 // any, and answers 201 with the address. HEAD there tells how many bytes are stored, PATCH stores the bytes after them,
 // and DELETE ends the upload. The PATCH that ends it with Upload-Complete: ?1 can carry Repr-Digest, sets the file on its
 // row as an upload in one request does, and can be sent again with no bytes when its answer was lost. Each request
-// decides the permission on the row, and the end decides it again. No informational answer is sent.
+// decides the permission on the row, and the end decides it again. In a field that keeps its versions the PUT names in
+// If-Match the version that the upload replaces, and the end is refused with 412 when another version came meanwhile
+// (ST-SUP-RC20-OC74). No informational answer is sent.
 func ServeResumableUpload[T any](rt *Runtime, spec UploadSpec[T], uploadID func(r *http.Request) string) (put, address http.Handler, err error) {
 	plain, err := ServeUpload(rt, spec)
 	if err != nil {
@@ -80,7 +83,7 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 	if ok && complete {
 		// The whole file is in this request. It needs no address: the client gets the answer or sends the file again.
 		if size, ok = uploadNumber(r.Header, UploadLengthHeader); ok && size != r.ContentLength {
-			u.rt.writeOutcome(w, u.named(errUploadHeaders).outcome())
+			u.rt.writeOutcome(w, u.shown(r, u.named(errUploadHeaders).outcome()))
 			return
 		}
 		u.serve(&completing{ResponseWriter: w}, r)
@@ -100,10 +103,10 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 		}
 		return u.checkScan(r, size)
 	}, func(ctx context.Context, req Request, there files.File) (Result, error) {
-		if !there.IsZero() {
-			return Result{}, fileExists(u.field.Name)
+		if err := u.takes(rowversion.Read(r.Header), there); err != nil {
+			return Result{}, err
 		}
-		c, err := u.stage(ctx, r, req, size)
+		c, err := u.stage(ctx, r, req, there, size)
 		if err != nil {
 			return Result{}, err
 		}
@@ -117,16 +120,30 @@ func (u *upload[T]) begin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// stage writes the record of an upload of size bytes that its client can continue.
-func (u *upload[T]) stage(ctx context.Context, r *http.Request, req Request, size int64) (c *files.Continued, err error) {
+// stage writes the record of an upload of size bytes that its client can continue, and that replaces there, the file of the
+// decided row.
+func (u *upload[T]) stage(ctx context.Context, r *http.Request, req Request, there files.File, size int64) (c *files.Continued, err error) {
+	of := u.owner(req)
+	if u.field.Keep {
+		var refused error
+		if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
+			of.Version, refused, err = u.nextAfter(ctx, tx, req, there)
+			return err
+		}); err != nil {
+			return nil, u.stored(ctx, err)
+		}
+		if refused != nil {
+			return nil, refused
+		}
+	}
 	if size > largeBytes {
-		return u.stageLarge(ctx, r, req, size, true)
+		return u.stageLarge(ctx, r, req, of, size, true)
 	}
 	if err := u.rt.filesWait(ctx); err != nil {
 		return nil, err
 	}
 	if err := u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
-		c, err = u.rt.files.StageContinued(ctx, tx, req.Tenant.ID(), u.owner(req), r.Header.Get("Content-Type"), size, u.rt.fileSpace(), u.rt.leaveObjects)
+		c, err = u.rt.files.StageContinued(ctx, tx, req.Tenant.ID(), of, r.Header.Get("Content-Type"), size, u.rt.fileSpace(), u.rt.leaveObjects)
 		return err
 	}); err != nil {
 		return nil, u.stored(ctx, err)
@@ -213,28 +230,57 @@ func (u *upload[T]) limits() string {
 	return fmt.Sprintf("max-size=%d, max-age=%d", u.field.MaxBytes, int64(files.ResumableFor/time.Second))
 }
 
+// nextAfter gives the number of the version after there, the file of the decided row, or the refusal of an upload that
+// replaces it while another version came meanwhile. The record of the upload keeps the number until its end, which can
+// be a day later and in another pod: an upload whose number is not the next one any more is refused then.
+func (u *upload[T]) nextAfter(ctx context.Context, tx files.Tx, req Request, there files.File) (next int, refused, err error) {
+	of := u.owner(req)
+	if next, err = files.Next(ctx, tx, req.Tenant.ID(), of); err != nil {
+		return 0, nil, err
+	}
+	var last files.File
+	if of.Version = next - 1; of.Version > 0 {
+		if last, err = files.Version(ctx, tx, req.Tenant.ID(), of); err != nil {
+			return 0, nil, err
+		}
+	}
+	if last.ID() != there.ID() {
+		return 0, fileChanged(u.field.Name), nil
+	}
+	return next, nil, nil
+}
+
 // find reads the upload id, whose turn this request takes. there is the file of the row, from the decision of the
-// request.
-func (u *upload[T]) find(ctx context.Context, req Request, there files.File, id string) (c *files.Continued, err error) {
+// request. became is the file that an upload that ended is now: the one of the row, or an earlier version of a field that
+// keeps its versions.
+func (u *upload[T]) find(ctx context.Context, req Request, there files.File, id string) (c *files.Continued, became files.File, err error) {
 	err = u.rt.inTenant(ctx, req.Tenant, func(tx files.Tx) (err error) {
-		c, err = u.rt.files.Continue(ctx, tx, req.Tenant.ID(), u.owner(req), id)
+		if c, err = u.rt.files.Continue(ctx, tx, req.Tenant.ID(), u.owner(req), id); err != nil || !c.Ended() {
+			return err
+		}
+		if became = there; there.ID() == c.ID() {
+			return nil
+		}
+		if !u.field.Keep {
+			// The row holds no such file any more.
+			return files.ErrNotFound
+		}
+		became, err = files.Version(ctx, tx, req.Tenant.ID(), c.Owner())
+		became = became.OfField(there)
 		return err
 	})
 	switch {
 	case errors.Is(err, files.ErrNotFound):
-		return nil, ErrDenied
+		return nil, files.File{}, ErrDenied
 	case err != nil:
-		return nil, u.stored(ctx, err)
-	case c.Ended() && there.ID() != c.ID():
-		// The row holds no such file any more.
-		return nil, ErrDenied
+		return nil, files.File{}, u.stored(ctx, err)
 	}
-	return c, nil
+	return c, became, nil
 }
 
 // place answers how many bytes of the upload are stored.
 func (u *upload[T]) place(ctx context.Context, req Request, there files.File, id string) (Result, error) {
-	c, err := u.find(ctx, req, there, id)
+	c, _, err := u.find(ctx, req, there, id)
 	if err != nil {
 		return Result{}, err
 	}
@@ -248,7 +294,7 @@ func (u *upload[T]) place(ctx context.Context, req Request, there files.File, id
 
 // cancel removes the upload with its bytes.
 func (u *upload[T]) cancel(ctx context.Context, req Request, there files.File, id string) (Result, error) {
-	c, err := u.find(ctx, req, there, id)
+	c, _, err := u.find(ctx, req, there, id)
 	if err != nil {
 		return Result{}, err
 	}
@@ -263,7 +309,7 @@ func (u *upload[T]) cancel(ctx context.Context, req Request, there files.File, i
 
 // proceed stores the bytes of a request that continues the upload id, and ends the upload when complete says so.
 func (u *upload[T]) proceed(ctx context.Context, w http.ResponseWriter, r *http.Request, req Request, there files.File, id string, offset int64, complete bool, digest []byte) (Result, error) {
-	c, err := u.find(ctx, req, there, id)
+	c, became, err := u.find(ctx, req, there, id)
 	if err != nil {
 		return Result{}, err
 	}
@@ -279,10 +325,10 @@ func (u *upload[T]) proceed(ctx context.Context, w http.ResponseWriter, r *http.
 		return Result{}, u.named(errUploadHeaders)
 	}
 	if c.Ended() {
-		if err := u.fits(there, digest); err != nil {
+		if err := u.fits(became, digest); err != nil {
 			return Result{}, err
 		}
-		response, err := fileResponse(http.StatusOK, there)
+		response, err := fileResponse(http.StatusOK, became)
 		if err != nil {
 			return Result{}, err
 		}
@@ -309,9 +355,21 @@ func (u *upload[T]) proceed(ctx context.Context, w http.ResponseWriter, r *http.
 		u.abandon(ctx, req.Tenant, c)
 		return Result{}, err
 	}
-	result, err := u.show(ctx, r, req, f)
-	var exists *FileError
-	if err == nil && result.Response.Status != http.StatusCreated || errors.As(err, &exists) && exists.Code == CodeFileExists {
+	result, err := u.show(ctx, r, req, f, func(ctx context.Context, repo *Repository[T], there files.File) error {
+		if !u.field.Keep {
+			return u.takes(rowversion.Match{}, there)
+		}
+		next, err := files.Next(ctx, filesTx{rowsTx{repo.st}}, req.Tenant.ID(), u.owner(req))
+		if err != nil {
+			return repo.st.fail(ctx, "number a version of a file", err)
+		}
+		if next != c.Owner().Version {
+			return fileChanged(u.field.Name)
+		}
+		return nil
+	})
+	var refused *FileError
+	if err == nil && result.Response.Status != http.StatusCreated || errors.As(err, &refused) && (refused.Code == CodeFileExists || refused.Code == CodeFileChanged) {
 		u.abandon(ctx, req.Tenant, c)
 	}
 	if err != nil {

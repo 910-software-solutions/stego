@@ -79,7 +79,7 @@ func sendersTo(svc *types.ServiceDeclaration, destination string) []string {
 	}
 	for _, s := range svc.Subscriptions {
 		if s.Name == destination {
-			out = append(out, "the subscription "+s.Name)
+			out = append(out, "the subscription "+s.WrittenName())
 		}
 	}
 	return out

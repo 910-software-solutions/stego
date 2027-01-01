@@ -12,9 +12,10 @@ import (
 	client "github.com/910-software-solutions/stego/registry/runtime/httpclient"
 )
 
-// limitedCodes are the problem codes with which the service refuses a request over a rate limit, before it does any
-// work for it (ST-SUP-RP10-LC68, ST-SUP-RP14-LC19).
-var limitedCodes = map[string]bool{"rate.caller_limited": true, "rate.tenant_limited": true}
+// limitedCodes are the problem codes with which the service refuses a request over a limit: a rate limit, before it does
+// any work for the request (ST-SUP-RP10-LC68, ST-SUP-RP14-LC19), or the long lists of one caller, which change nothing
+// (ST-SUP-RP11-LC32).
+var limitedCodes = map[string]bool{"rate.caller_limited": true, "rate.tenant_limited": true, "rate.search_limited": true}
 
 // longestLimitWait is the longest Retry-After that the CLI waits for before it sends a limited request again.
 const longestLimitWait = 5

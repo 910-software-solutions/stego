@@ -96,12 +96,38 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ` + table + ` TO ` + runtimeRole + `;
 	return text, nil
 }
 
+// viewersRemoverColumns are the columns that ForgetViews names, so a role that only removes entries reads no actor.
+var viewersRemoverColumns = []string{"tenant_id", "resource_type", "resource_id"}
+
+// ViewersRemoverGrants gives the text that the migration job runs after ViewersMigration for the worker role. When the
+// worker role removes rows of an entity, as the removal below a deleted row of a tree does (ST-SUP-RP10-LC67), it
+// needs the statement of ForgetViews: USAGE on the schema, DELETE on the entries and SELECT on the columns that name
+// the row, and nothing on the marks of the erased persons. Otherwise the text takes back what an earlier release gave.
+func ViewersRemoverGrants(workerRole string, removes bool) (string, error) {
+	if !plainName.MatchString(workerRole) {
+		return "", errors.New("query: the worker role of the viewers is not a lower-case SQL name")
+	}
+	text := `
+REVOKE ALL ON ` + viewersTable + ` FROM ` + workerRole + `;
+REVOKE ALL ON SCHEMA ` + ViewersSchema + ` FROM ` + workerRole + `;
+`
+	if removes {
+		text += `GRANT USAGE ON SCHEMA ` + ViewersSchema + ` TO ` + workerRole + `;
+GRANT SELECT (` + strings.Join(viewersRemoverColumns, ", ") + `), DELETE ON ` + viewersTable + ` TO ` + workerRole + `;
+`
+	}
+	return text, nil
+}
+
 // ViewersManifest gives what the code of the viewers needs of the database that ViewersMigration makes for the role
 // (ST-SUP-RP15-LC01): each table with its columns, its primary key, its tenant policy and exactly the grants of the
-// runtime role, in a schema that only the runtime role uses.
-func ViewersManifest(runtimeRole string) (manifest.Manifest, error) {
-	if !plainName.MatchString(runtimeRole) {
-		return manifest.Manifest{}, errors.New("query: the runtime role of the viewers is not a lower-case SQL name")
+// runtime role, in a schema that only the runtime role uses; and the grants of ViewersRemoverGrants for each of the
+// roles removers.
+func ViewersManifest(runtimeRole string, removers ...string) (manifest.Manifest, error) {
+	for _, role := range append([]string{runtimeRole}, removers...) {
+		if !plainName.MatchString(role) {
+			return manifest.Manifest{}, errors.New("query: a role of the viewers is not a lower-case SQL name")
+		}
 	}
 	table := func(name string, key []string, times ...string) manifest.Table {
 		var columns []manifest.Column
@@ -122,8 +148,12 @@ func ViewersManifest(runtimeRole string) (manifest.Manifest, error) {
 	}
 	entries := table(ViewersTable, []string{"tenant_id", "resource_type", "resource_id", "actor_id"}, "first_viewed_at", "last_viewed_at")
 	entries.Columns = append(entries.Columns, manifest.Column{Name: "last_downloaded_at", Type: "timestamp with time zone"})
+	for _, role := range removers {
+		entries.Grants = append(entries.Grants, manifest.Grant{Role: role, Privileges: []string{"DELETE"}},
+			manifest.Grant{Role: role, Privileges: []string{"SELECT"}, Columns: viewersRemoverColumns})
+	}
 	return manifest.Manifest{
-		Schemas: []manifest.Schema{{Name: ViewersSchema, Usage: []string{runtimeRole}}},
+		Schemas: []manifest.Schema{{Name: ViewersSchema, Usage: append([]string{runtimeRole}, removers...)}},
 		Tables: []manifest.Table{
 			entries,
 			table(ForgottenTable, []string{"tenant_id", "actor_id"}, "forgotten_at")}}, nil

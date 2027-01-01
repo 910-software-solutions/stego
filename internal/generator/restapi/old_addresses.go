@@ -22,6 +22,14 @@ import (
 // collectionAddress is one address of a collection: its path below the base path, and the kind of its rows there.
 type collectionAddress struct{ path, kind string }
 
+// servedAddress is an address in the versions of the API that the service serves together: last is the last version
+// that has it, or 0 when the current one has it, and kinds is the kind in each earlier version.
+type servedAddress struct {
+	collectionAddress
+	last  int
+	kinds map[int]string
+}
+
 // maxOldAddresses bounds the addresses of one collection: each entity of its path has several names, and an earlier
 // release can have served each combination.
 const maxOldAddresses = 32
@@ -72,6 +80,37 @@ func collectionAddresses(c types.Collection, collections map[string]types.Collec
 	return out, nil
 }
 
+// servedAddresses gives the addresses of a collection in all the versions of the API that the service serves together,
+// the present one first: each with its last version, and its kind in each version.
+func servedAddresses(ctx gen.Context, c types.Collection, collections map[string]types.Collection, entities map[string]types.Entity) ([]servedAddress, error) {
+	present, err := collectionAddresses(c, collections, entities, apiVersion(ctx.BasePath))
+	if err != nil {
+		return nil, err
+	}
+	var out []servedAddress
+	for _, address := range present {
+		out = append(out, servedAddress{collectionAddress: address})
+	}
+	// From the newest earlier version on, so the first one that has an address is its last one.
+	for _, version := range ctx.EarlierVersionNumbers() {
+		addresses, err := collectionAddresses(c, collections, entities, version)
+		if err != nil {
+			return nil, err
+		}
+		for _, address := range addresses {
+			i := slices.IndexFunc(out, func(a servedAddress) bool { return a.path == address.path })
+			if i < 0 {
+				i, out = len(out), append(out, servedAddress{collectionAddress: address, last: version})
+			}
+			if out[i].kinds == nil {
+				out[i].kinds = map[int]string{}
+			}
+			out[i].kinds[version] = address.kind
+		}
+	}
+	return out, nil
+}
+
 // validateOldAddresses refuses an old address that another collection has, now or before.
 func validateOldAddresses(ctx gen.Context, collections map[string]types.Collection, entities map[string]types.Entity) error {
 	form := func(p string) string {
@@ -85,7 +124,7 @@ func validateOldAddresses(ctx gen.Context, collections map[string]types.Collecti
 	}
 	owner := map[string]string{}
 	for _, c := range ctx.Collections {
-		addresses, err := collectionAddresses(c, collections, entities, apiVersion(ctx.BasePath))
+		addresses, err := servedAddresses(ctx, c, collections, entities)
 		if err != nil {
 			return err
 		}
@@ -104,28 +143,37 @@ func validateOldAddresses(ctx gen.Context, collections map[string]types.Collecti
 func oldRoutes(ctx gen.Context, collections map[string]types.Collection, entities map[string]types.Entity) ([]string, error) {
 	var lines []string
 	for _, c := range ctx.Collections {
-		addresses, err := collectionAddresses(c, collections, entities, apiVersion(ctx.BasePath))
+		addresses, err := servedAddresses(ctx, c, collections, entities)
 		if err != nil {
 			return nil, err
 		}
 		for _, old := range addresses[1:] {
-			add := func(from, to httpRoute) {
-				lines = append(lines, fmt.Sprintf("{Old: %q, New: %q, Address: %q}", from.pattern(), to.path, ctx.BasePath+old.path))
+			// The door of the versions stands before this one, so a request to an old address has the current base path.
+			add := func(from, to httpRoute, last int) {
+				limit := ""
+				if last := types.EarlierLast(last, old.last); last != 0 {
+					limit = fmt.Sprintf(", Last: %d", last)
+				}
+				lines = append(lines, fmt.Sprintf("{Old: %q, New: %q, Address: %q%s}", from.pattern(), to.path, ctx.BasePath+old.path, limit))
 			}
 			for _, op := range c.Operations {
-				from, err := collectionHTTPRoute(op, ctx.BasePath+old.path)
+				from, err := collectionHTTPRoutes(op, ctx.BasePath+old.path)
 				if err != nil {
 					return nil, err
 				}
-				to, err := collectionHTTPRoute(op, ctx.BasePath+addresses[0].path)
+				last := c.OperationLastVersion(op)
+				to, err := collectionHTTPRoutes(op, types.VersionBase(ctx.BasePath, last)+addresses[0].path)
 				if err != nil {
 					return nil, err
 				}
-				add(from, to)
+				for i := range from {
+					add(from[i], to[i], last)
+				}
 			}
-			to := fileHTTPRoutes(c, entities[c.Entity], ctx.BasePath+addresses[0].path)
-			for i, from := range fileHTTPRoutes(c, entities[c.Entity], ctx.BasePath+old.path) {
-				add(from, to[i])
+			to := fileHTTPRoutes(ctx, c, entities[c.Entity], addresses[0].path)
+			for i, from := range fileHTTPRoutes(ctx, c, entities[c.Entity], old.path) {
+				from.path = ctx.BasePath + strings.TrimPrefix(from.path, types.VersionBase(ctx.BasePath, from.last))
+				add(from, to[i], from.last)
 			}
 		}
 	}
@@ -178,36 +226,85 @@ func generateDoor(ctx gen.Context, collections map[string]types.Collection, enti
 // addressed tells whether the kind and the links of an answer depend on the address of the request.
 func (w *runtimeHandlerWriter) addressed() bool { return len(w.c.addresses) > 1 }
 
-// addressHelpers writes the kind and the link of a row at the address that the client used.
+// versionedKinds tells whether the kind of a row differs between two versions of the API at one address.
+func (w *runtimeHandlerWriter) versionedKinds() bool {
+	return w.envelope && slices.ContainsFunc(w.c.addresses, func(a servedAddress) bool {
+		for _, kind := range a.kinds {
+			if kind != a.kind {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// requested tells whether the answer depends on the version or on the address of the request, so its writer takes the
+// request.
+func (w *runtimeHandlerWriter) requested() bool { return w.versioned() || w.addressed() && w.envelope }
+
+// addressHelpers writes the kind and the link of a row at the address that the client used, and in the version.
 func (w *runtimeHandlerWriter) addressHelpers() {
-	if !w.addressed() || !w.envelope {
+	if !w.envelope || !w.addressed() && !w.versionedKinds() {
 		return
 	}
 	c := w.c
-	w.f("// %sKind gives the kind of a row of %s at the address of the request (ST-SUP-RC20-OC77).\nfunc %sKind(r *http.Request) string {\n\tswitch apinames.Address(r.Context()) {\n", c.camel, c.decl.Name, c.camel)
-	for _, old := range c.addresses[1:] {
-		if old.kind != c.addresses[0].kind {
-			w.f("\tcase %q:\n\t\treturn %q\n", w.ctx.BasePath+old.path, old.kind)
+	w.f("// %sKind gives the kind of a row of %s at the address of the request (ST-SUP-RC20-OC77).\nfunc %sKind(r *http.Request) string {\n", c.camel, c.decl.Name, c.camel)
+	// kinds writes the kind at each address of one version, and in the end that at the present address.
+	kinds := func(kind func(servedAddress) string) {
+		present, at := kind(c.addresses[0]), ""
+		for _, old := range c.addresses[1:] {
+			if k := kind(old); k != "" && k != present {
+				at += fmt.Sprintf("\tcase %q:\n\t\treturn %q\n", w.ctx.BasePath+old.path, k)
+			}
 		}
+		if at != "" {
+			w.f("\tswitch apinames.Address(r.Context()) {\n%s\t}\n", at)
+		}
+		w.f("\treturn %q\n", present)
 	}
-	w.f("\t}\n\treturn %q\n}\n\n", c.addresses[0].kind)
+	if w.versionedKinds() {
+		w.f("\tswitch apiversion.Of(r.Context()) {\n")
+		for _, version := range w.ctx.EarlierVersionNumbers() {
+			w.f("\tcase %d:\n", version)
+			kinds(func(a servedAddress) string { return a.kinds[version] })
+		}
+		w.f("\t}\n")
+	}
+	kinds(func(a servedAddress) string {
+		if a.last != 0 && w.versionedKinds() {
+			return "" // each version that has the address is above
+		}
+		return a.kind
+	})
+	w.f("}\n\n")
+	if !w.addressed() {
+		return
+	}
 	chain := ""
 	if len(c.chain) > 1 {
 		chain = fmt.Sprintf(", chain [%d]string", len(c.chain))
 	}
 	w.f("// %sHref gives the link of a row at the address of the request.\nfunc %sHref(r *http.Request, v %s%s) string {\n\tswitch apinames.Address(r.Context()) {\n", c.camel, c.camel, c.entity.Name, chain)
 	for _, old := range c.addresses[1:] {
-		w.f("\tcase %q:\n\t\treturn %s\n", w.ctx.BasePath+old.path, c.hrefAt(w.ctx.BasePath+old.path, "v"))
+		w.f("\tcase %q:\n\t\treturn %s\n", w.ctx.BasePath+old.path, w.inVersion(c.hrefAt(w.ctx.BasePath+old.path, "v")))
 	}
-	w.f("\t}\n\treturn %s\n}\n\n", c.hrefExpr("v"))
+	w.f("\t}\n\treturn %s\n}\n\n", w.hrefExpr("v"))
 }
 
 // kindExpr is the expression of the kind of a row in an answer.
 func (w *runtimeHandlerWriter) kindExpr() string {
-	if w.addressed() {
+	if w.envelope && (w.addressed() || w.versionedKinds()) {
 		return w.c.camel + "Kind(r)"
 	}
 	return fmt.Sprintf("%q", w.c.addresses[0].kind)
+}
+
+// listKind is the expression of the kind of a page of rows.
+func (w *runtimeHandlerWriter) listKind() string {
+	if w.addressed() || w.versionedKinds() {
+		return w.kindExpr() + `+"List"`
+	}
+	return fmt.Sprintf("%q", w.c.addresses[0].kind+"List")
 }
 
 // kinds are the names of the entity that a request may give as its kind, the present one first.
@@ -248,7 +345,7 @@ func (w *runtimeHandlerWriter) requestPath() string {
 	if w.addressed() {
 		return "apinames.Path(r)"
 	}
-	return "r.URL.Path"
+	return requestPath(w.versioned())
 }
 
 // addOldAddresses writes the operations of a collection at its old addresses into the document, each deprecated and
@@ -256,7 +353,7 @@ func (w *runtimeHandlerWriter) requestPath() string {
 // and each later one has IDs with its own address. A client of STEGO leaves the old addresses out and has the first IDs
 // (openapicontract.WithoutOldAddresses). below are the operations of the paths below a row, such as of its files and its
 // activity, by the end of the path.
-func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddress, collection, item map[string]openAPIOperation, below map[string]map[string]openAPIOperation, entity, patch string) {
+func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddress, collection, item map[string]openAPIOperation, beside, below map[string]map[string]openAPIOperation, entity, patch, treeItem string) {
 	schemas := []string{entity, entity + "CreateRequest", entity + "UpdateRequest", patch}
 	if len(addresses) == 1 {
 		return
@@ -292,6 +389,14 @@ func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddre
 				}
 				spec.Components.Schemas[schemaName] = schema
 			}
+			// The item of a tree refers to the row, so it has a schema for the old kind too.
+			if schema, ok := spec.Components.Schemas[treeItem]; ok {
+				name := treeItem + "Of" + old.kind
+				schema = schemaAt(schema, refs)
+				schema.OldAddress = true
+				spec.Components.Schemas[name] = schema
+				refs["#/components/schemas/"+treeItem] = "#/components/schemas/" + name
+			}
 		}
 		at := func(operations map[string]openAPIOperation) map[string]openAPIOperation {
 			out := map[string]openAPIOperation{}
@@ -322,8 +427,11 @@ func addOldAddresses(spec *openAPISpec, base string, addresses []collectionAddre
 		for end, operations := range below {
 			spec.Paths[base+old.path+"/{id}"+end] = openAPIPathItem{Operations: at(operations)}
 		}
+		for end, operations := range beside {
+			spec.Paths[base+old.path+end] = openAPIPathItem{Operations: at(operations)}
+		}
 	}
-	for _, operations := range append(slices.Collect(maps.Values(below)), collection, item) {
+	for _, operations := range append(slices.AppendSeq(slices.Collect(maps.Values(below)), maps.Values(beside)), collection, item) {
 		for method, op := range operations {
 			op.OperationID = named(op.OperationID, 0)
 			operations[method] = op
@@ -418,6 +526,9 @@ func takeOldKinds(paths, schemas map[string]any, kinds [][]string) {
 // instanceAsSent makes errors.go name the path that the client sent as the instance of a problem, and not the present
 // address that apinames.Door gave the request.
 func instanceAsSent(source []byte) []byte {
-	source = bytes.Replace(source, []byte("svcErr.Instance = r.URL.Path"), []byte("svcErr.Instance = apinames.Path(r)"), 1)
+	for _, sent := range []string{requestPath(false), requestPath(true)} {
+		source = bytes.Replace(source, []byte("svcErr.Instance = "+sent), []byte("svcErr.Instance = apinames.Path(r)"), 1)
+	}
+	source = bytes.Replace(source, []byte("\t"+apiVersionImport+"\n"), nil, 1)
 	return bytes.Replace(source, []byte("\n)\n"), []byte("\n\n\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n)\n"), 1)
 }

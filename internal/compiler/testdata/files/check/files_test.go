@@ -201,7 +201,12 @@ func start(t *testing.T, extra ...string) *service {
 	}
 	s.refused = func(t *testing.T, extra ...string) string {
 		t.Helper()
-		output, err := run(append(append([]string{}, serving...), extra...))
+		// The service of the check runs beside this one, so this start gets a port of its own: a start opens its port first.
+		own, err := net.Listen("tcp", "127.0.0.1:0")
+		must(t, err)
+		free := fmt.Sprint(own.Addr().(*net.TCPAddr).Port)
+		own.Close()
+		output, err := run(append(append([]string{}, serving...), append([]string{"PORT=" + free}, extra...)...))
 		if err == nil {
 			t.Fatalf("the service started with %q", extra)
 		}
@@ -229,7 +234,7 @@ func start(t *testing.T, extra ...string) *service {
 			}
 		}
 		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-			if response, err := http.Get("http://127.0.0.1:" + port + "/livez"); err == nil {
+			if response, err := http.Get("http://127.0.0.1:" + port + "/readyz"); err == nil {
 				response.Body.Close()
 				if response.StatusCode == http.StatusOK {
 					return
@@ -262,11 +267,22 @@ func start(t *testing.T, extra ...string) *service {
 	must(t, err)
 	t.Cleanup(func() { conn.Close() })
 	s.operator = s.as(t, "operator", "")
-	_, err = v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+	// The floor is raised to the relation under its lock, as the relay of the service does, so each check sees it.
+	tx, err := s.admin.Begin()
+	must(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	must(t, err)
+	written, err := v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: strings.ReplaceAll(strings.TrimSuffix(stegoruntime.RuntimeRole, "_runtime"), "_", "-")}, Relation: "operator",
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: s.operator.subject}}}}}})
 	must(t, err)
+	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
+	must(t, err)
+	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	must(t, err)
+	must(t, tx.Commit())
 	return s
 }
 
@@ -339,6 +355,13 @@ func (s *service) send(t *testing.T, c caller, method, path string, body io.Read
 	request.Header.Set(tenant.Header, c.tenant)
 	for i := 0; i < len(headers); i += 2 {
 		request.Header.Set(headers[i], headers[i+1])
+	}
+	// A patch and a delete of a row name its version, as a client that read it does. The part of an upload names none.
+	if row := request.Header; (method == http.MethodDelete || method == http.MethodPatch && row.Get("Upload-Offset") == "") && row.Get("If-Match") == "" {
+		row.Set("If-Match", `"1"`)
+		if tag := s.get(t, c, path).header.Get("ETag"); tag != "" {
+			row.Set("If-Match", tag)
+		}
 	}
 	if request.Header.Get("Content-Length") == "none" {
 		request.Header.Del("Content-Length")
@@ -737,6 +760,32 @@ func TestFiles(t *testing.T) {
 		}
 	})
 
+	// mismatches is how often the start tells that the database is not as the schema states.
+	mismatches := func() int { return strings.Count(s.log.String(), "schema.manifest.mismatch") }
+	hidden := 0
+	t.Run("ST-SUP-RP31-LC02-T21 In a generated service a policy that hides the rows of an entity costs no file, and the log tells why the cleaning stopped", func(t *testing.T) {
+		all := s.count(t, "SELECT count(*) FROM stego_files.files")
+		var name, using, check string
+		must(t, s.admin.QueryRow("SELECT policyname, qual, coalesce(with_check, qual) FROM pg_policies WHERE schemaname = 'public' AND tablename = 'clips' AND permissive = 'PERMISSIVE' ORDER BY policyname LIMIT 1").Scan(&name, &using, &check))
+		_, err := s.admin.Exec("ALTER POLICY " + quote(name) + " ON clips USING (false)")
+		must(t, err)
+		s.restart(t)
+		eventually(t, "the cleaning did not stop", func() bool { return strings.Contains(s.log.String(), "files.removal.stopped") })
+		if n := s.count(t, "SELECT count(*) FROM stego_files.files"); n != all {
+			t.Errorf("%d files of %d are left", n, all)
+		}
+		hidden = mismatches()
+		_, err = s.admin.Exec("ALTER POLICY " + quote(name) + " ON clips USING (" + using + ") WITH CHECK (" + check + ")")
+		must(t, err)
+		s.restart(t)
+		eventually(t, "files still wait for their removal", func() bool {
+			return s.count(t, "SELECT count(*) FROM stego_files.files WHERE row_gone_at IS NOT NULL") == 0
+		})
+		if n := s.count(t, "SELECT count(*) FROM stego_files.files"); n != all {
+			t.Errorf("%d files of %d are left after the policy is back", n, all)
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC65-T10 A setting of the files that is no number, or that the memory cannot hold, stops the start at its stage", func(t *testing.T) {
 		for _, c := range []struct{ setting, stage string }{
 			{"STEGO_FILES_TENANT_BYTES=0", "service.start.setting.command.STEGO_FILES_TENANT_BYTES"},
@@ -844,7 +893,7 @@ func TestFiles(t *testing.T) {
 		}
 	})
 
-	if text := s.log.String(); strings.Contains(text, "schema.manifest.mismatch") {
-		t.Errorf("the database does not satisfy the schema manifest:\n%s", text)
+	if n := mismatches(); n != hidden {
+		t.Errorf("the database does not satisfy the schema manifest at %d starts, want %d:\n%s", n, hidden, s.log)
 	}
 }

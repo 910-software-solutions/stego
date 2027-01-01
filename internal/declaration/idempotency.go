@@ -21,6 +21,11 @@ var operationMethods = map[types.Operation]string{
 	types.OpDelete: "DELETE",
 	types.OpPatch:  "PATCH",
 
+	types.OpChildren: "GET",
+	types.OpPath:     "GET",
+	types.OpSize:     "GET",
+	types.OpShared:   "GET",
+
 	types.OpActivity: "GET",
 	types.OpViewers:  "GET",
 }

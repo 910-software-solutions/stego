@@ -67,9 +67,17 @@ func validateCommandFill(commands []types.Command, facts Facts) []ValidationErro
 	return faults
 }
 
+// treeRemovalDestination and treeRemovalWorker are the outbox destination of the rows below a deleted row of a tree,
+// and the name of the runs of its worker (TreeRemovalDestination and TreeRemovalWorker of registry/runtime/command).
+const (
+	treeRemovalDestination = "command.tree-removals"
+	treeRemovalWorker      = "tree-removal"
+)
+
 // reservedDestinations are the outbox destinations that no effect may name: a relationship tuple goes only through
-// the authorization handle, and an audit row only through the audit runtime.
-var reservedDestinations = map[string]bool{"authz": true, "audit": true}
+// the authorization handle, an audit row only through the audit runtime, and the removal of the rows below a row of a
+// tree only through the delete of the row.
+var reservedDestinations = map[string]bool{"authz": true, "audit": true, treeRemovalDestination: true}
 
 // validateCommandEffects checks each effect of each command (ST-DECL-INV42): its destination is one that an active
 // component declares or that a worker of the declaration consumes, it is not authz or audit, and its effect name is
@@ -102,7 +110,7 @@ func effectFaults(kind, name, path string, effects []types.Effect, own string, f
 		case effect.Destination == "" || effect.Name == "":
 			faults = append(faults, ValidationError{Category: kind, Rule: rule, Path: at, Found: effect.String(), Message: fmt.Sprintf("%s %q has the effect %q with no destination or no name; give both", kind, name, effect.String())})
 		case reservedDestinations[effect.Destination]:
-			faults = append(faults, ValidationError{Category: kind, Rule: rule, Path: at + ".destination", Found: effect.Destination, Message: fmt.Sprintf("%s %q stages the effect %q for %s, which is not an effect: a relationship goes only through the authorization handle and an audit row only through the audit runtime", kind, name, effect.String(), effect.Destination)})
+			faults = append(faults, ValidationError{Category: kind, Rule: rule, Path: at + ".destination", Found: effect.Destination, Message: fmt.Sprintf("%s %q stages the effect %q for %s, which is not an effect: a relationship goes only through the authorization handle, an audit row only through the audit runtime, and the removal of the rows of a tree only through the delete of their root", kind, name, effect.String(), effect.Destination)})
 		case own != "" && effect.Destination == own:
 			faults = append(faults, ValidationError{Category: kind, Rule: rule, Path: at + ".destination", Found: effect.Destination, Message: fmt.Sprintf("%s %q stages the effect %q for the destination it consumes itself; stage it for another destination", kind, name, effect.String())})
 		case !known[effect.Destination]:
@@ -121,6 +129,7 @@ func effectFaults(kind, name, path string, effects []types.Effect, own string, f
 // operationRoute is one command or query route, with the place that declares it.
 type operationRoute struct {
 	kind, name, path, route string
+	lastVersion             int
 }
 
 // validateOperationRoutes checks that each command declares a route with POST and each query a route with GET, that
@@ -131,7 +140,7 @@ type operationRoute struct {
 func validateOperationRoutes(service *types.ServiceDeclaration, facts Facts) []ValidationError {
 	var routes []operationRoute
 	for i, command := range service.Commands {
-		routes = append(routes, operationRoute{"command", command.Name, commandPath(i) + ".route", command.Route})
+		routes = append(routes, operationRoute{"command", command.Name, commandPath(i) + ".route", command.Route, command.LastVersion})
 	}
 	streams := QueryStreams(service, facts)
 	for i, query := range service.Queries {
@@ -139,7 +148,7 @@ func validateOperationRoutes(service *types.ServiceDeclaration, facts Facts) []V
 			// A stream query, or a query whose method is not known while the component set did not resolve.
 			continue
 		}
-		routes = append(routes, operationRoute{"query", query.Name, queryPath(i) + ".route", query.Route})
+		routes = append(routes, operationRoute{"query", query.Name, queryPath(i) + ".route", query.Route, query.LastVersion})
 	}
 	var faults []ValidationError
 	mux := http.NewServeMux()
@@ -164,7 +173,7 @@ func validateOperationRoutes(service *types.ServiceDeclaration, facts Facts) []V
 			faults = append(faults, ValidationError{Category: r.kind, Rule: "operation-route", Path: r.path, Found: r.route, Message: fmt.Sprintf("%s %q has the route %q, whose segment %q holds a wildcard and more; a wildcard {name} must be a whole segment of the path, so give the verb its own segment, such as %s %s", r.kind, r.name, r.route, segment, method, strings.ReplaceAll(routePath, "}:", "}/"))})
 			continue
 		}
-		if err := registerRoute(mux, OperationPattern(service.BasePath, r.route)); err != nil {
+		if err := registerRoute(mux, OperationPattern(types.VersionBase(service.BasePath, r.lastVersion), r.route)); err != nil {
 			faults = append(faults, ValidationError{Category: r.kind, Rule: "operation-route", Path: r.path, Found: r.route, Message: fmt.Sprintf("%s %q has the route %q: %v", r.kind, r.name, r.route, err)})
 		}
 	}

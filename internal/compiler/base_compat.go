@@ -69,14 +69,15 @@ type BaseCheck struct {
 	Warnings []BaseWarning `json:"warnings,omitempty"`
 }
 
-// RenamedThing is the service, an entity, a field of one, or a command, a query, a worker or a controller, which Kind
-// tells, whose name is not its ID, by the names that the author wrote.
+// RenamedThing is the service, an entity, a field of one, or another named part (types.Part), whose name is not its ID,
+// by the names that the author wrote. Kind and Name are those of a part, and Of the ledger or the destination it is of.
 type RenamedThing struct {
 	Service string `json:"service,omitempty"`
 	Entity  string `json:"entity,omitempty"`
 	Field   string `json:"field,omitempty"`
 	Kind    string `json:"kind,omitempty"`
 	Name    string `json:"name,omitempty"`
+	Of      string `json:"of,omitempty"`
 	ID      string `json:"id"`
 }
 
@@ -86,7 +87,11 @@ func (r RenamedThing) String() string {
 		return fmt.Sprintf("the service %s has the id %s, and keeps the permissions, the events and the addresses of it", r.Service, r.ID)
 	}
 	if r.Name != "" {
-		return fmt.Sprintf("the %s %s has the id %s, and goes on in its place: %s", r.Kind, r.Name, r.ID, actionHolds(r.Kind))
+		name := r.Name
+		if r.Of != "" {
+			name += " of " + r.Of
+		}
+		return fmt.Sprintf("the %s %s has the id %s, and goes on in its place: %s", r.Kind, name, r.ID, partHolds(r.Kind))
 	}
 	name := r.Entity
 	if r.Field != "" {
@@ -172,7 +177,11 @@ func (c BaseCheck) HasFaults() bool { return len(c.Faults) > 0 }
 func CheckBase(base BaseSource, head *types.ServiceDeclaration) (BaseCheck, error) {
 	check := BaseCheck{BaseRef: base.Ref, BaseCommit: base.Commit, Faults: []BaseFault{}}
 	for _, r := range head.Renamed() {
-		check.Renamed = append(check.Renamed, RenamedThing{Service: r.Service, Entity: r.Entity, Field: r.Field, Kind: r.Kind, Name: r.Action, ID: r.ID})
+		thing := RenamedThing{Service: r.Service, Entity: r.Entity, Field: r.Field, ID: r.ID}
+		if r.Part != nil {
+			thing.Kind, thing.Name, thing.Of = r.Part.Kind, r.Part.Name, r.Part.Where
+		}
+		check.Renamed = append(check.Renamed, thing)
 	}
 	if base.Record == nil {
 		return check, nil
@@ -424,7 +433,7 @@ func searchDefinitionFaults(applied *AppliedState, head *types.ServiceDeclaratio
 	// searchable: true, which ST-DECL-INV109 accepts on a dropped entity.
 	for _, entity := range head.DroppedEntities {
 		if !slices.ContainsFunc(head.DroppedCollections, func(c types.Collection) bool {
-			return c.Entity == entity.Name && slices.Contains(c.Operations, types.OpList)
+			return c.Entity == entity.Name && c.Lists()
 		}) {
 			continue
 		}
@@ -758,6 +767,7 @@ func validateBaseSchema(applied *AppliedState, base, head *types.ServiceDeclarat
 	faults = append(faults, droppedEntityFaults(base, head)...)
 	faults = append(faults, eventFieldFaults(base, head)...)
 	faults = append(faults, resourceTypeFaults(base, head)...)
+	faults = append(faults, shareFaults(base, head)...)
 	generated, ok := generatedBaselines(applied, base, head)
 	if !ok {
 		// Generation does not carry out each kind of the declarations yet, so the indexes are compared as the
@@ -1126,7 +1136,7 @@ func collectionIndexes(service *types.ServiceDeclaration, entity string) string 
 		if collection.Entity != entity {
 			continue
 		}
-		if slices.Contains(collection.Operations, types.OpList) {
+		if collection.Lists() {
 			listed = true
 			for field := range collection.Scope {
 				filtered[field] = true
@@ -1357,12 +1367,14 @@ func shapeOf(field types.Field) fieldShape {
 }
 
 // storedEntity is the stored shape of one entity: its fields in the order of the declaration, the declared
-// invariants of kind unique on it, and the settings of the entity that change its table: its tenant and its kind. A loose entity is one that a drop removed: only its name is known.
+// invariants of kind unique on it, and the settings of the entity that change its table: its tenant, its kind and the
+// parent of its tree, or empty. A loose entity is one that a drop removed: only its name is known.
 type storedEntity struct {
 	Name     string
 	Fields   []storedField
 	Uniques  []storedUnique
 	Settings string
+	Tree     string
 	Loose    bool
 	// Listed tells that a collection lists the entity, so that its searched fields have search indexes: only then
 	// does a field out of the search differ in its stored shape (fieldShape.Unsearched). A change of the lists has
@@ -1388,6 +1400,34 @@ func entitySettings(entity types.Entity) string {
 	return fmt.Sprintf("tenant %s, kind %s", tenant, kind)
 }
 
+// treeFault refuses a tree of the entity that differs from the one of the base (ST-DECL-INV118, ST-SUP-RC01-OC59): the
+// table of a tree has the column types.TreeRemovedColumn and the tree index, which a tree step adds to a table with
+// rows, and which no step drops or moves yet.
+func treeFault(old, entity *storedEntity) (BaseFault, bool) {
+	fault := BaseFault{Rule: BaseCompatRule, Entity: entity.Name, Field: entity.Tree}
+	switch {
+	case old.Tree == entity.Tree:
+		return fault, false
+	case old.Tree == "":
+		fault.Message = fmt.Sprintf("the head makes %s a tree by %s, which no schema step declares; the tables of the release that runs now have rows, so declare a tree step, which adds the column and the index of the tree and checks the rows", entity.Name, entity.Tree)
+		fault.Declare = []SuggestedChange{{ID: kebab(entity.Name) + "-tree", Kind: "tree", Entity: entity.Name, Field: entity.Tree, Phase: "expand"}}
+	case entity.Tree == "":
+		fault.Field = old.Tree
+		fault.Message = fmt.Sprintf("the head takes the tree by %s from %s, and no schema step drops the column and the index of a tree yet; keep the tree, and take its operations (%s) from the collections over %s so that no caller uses it", old.Tree, entity.Name, strings.Join(treeOperations(), ", "), entity.Name)
+	default:
+		fault.Message = fmt.Sprintf("the head moves the tree of %s from the parent %s to %s, and no schema step moves the index of a tree yet; keep the parent %s", entity.Name, old.Tree, entity.Tree, old.Tree)
+	}
+	return fault, true
+}
+
+func treeOperations() []string {
+	names := make([]string, len(types.TreeOperations))
+	for i, op := range types.TreeOperations {
+		names[i] = string(op)
+	}
+	return names
+}
+
 func (e *storedEntity) field(name string) int {
 	return slices.IndexFunc(e.Fields, func(f storedField) bool { return f.Name == name })
 }
@@ -1396,13 +1436,16 @@ func (e *storedEntity) field(name string) int {
 // position from of the schema history or after it, last step first: from 0 gives the baseline, with every step
 // undone. An add removes its field or entity, a retype gives its field its From
 // type, a require removes its field, a drop brings back its field or entity, a unique removes its invariant or takes
-// the unique off its field (types.WithoutUnique), and a
+// the unique off its field (types.WithoutUnique), a tree takes the tree off its entity, and a
 // relax gives its field what it was before the change (types.SchemaChange.RelaxedFrom). A relax that does not relax
 // its field is not undone, so the shape before it differs from the base, and relaxFaults names the reason.
 func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 	var entities []*storedEntity
 	stored := func(entity types.Entity) *storedEntity {
 		stored := &storedEntity{Name: entity.Name, Settings: entitySettings(entity)}
+		if entity.Tree != nil {
+			stored.Tree = entity.Tree.Parent
+		}
 		for _, field := range entity.Fields {
 			stored.Fields = append(stored.Fields, storedField{Name: field.Name, Shape: shapeOf(field)})
 		}
@@ -1480,6 +1523,8 @@ func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 			if field >= 0 {
 				entity.Fields[field].Shape.Secret, entity.Fields[field].Shape.CompareOnly = false, false
 			}
+		case "tree":
+			entity.Tree = ""
 		case "unique":
 			if change.UniqueOfField(service.Entities) {
 				// A unique of a field is undone by taking its unique off the field and its group (ST-GEN-INV33,
@@ -1518,7 +1563,7 @@ func shapeAt(service *types.ServiceDeclaration, from int) []*storedEntity {
 // listed tells whether a collection of the declaration lists the entity.
 func listed(service *types.ServiceDeclaration, entity string) bool {
 	return slices.ContainsFunc(service.Collections, func(c types.Collection) bool {
-		return c.Entity == entity && slices.Contains(c.Operations, types.OpList)
+		return c.Entity == entity && c.Lists()
 	})
 }
 
@@ -1618,6 +1663,9 @@ func baselineFaults(ids identities, base, head []*storedEntity) []BaseFault {
 		}
 		if old.Settings != entity.Settings {
 			faults = append(faults, BaseFault{Rule: BaseCompatRule, Entity: entity.Name, Message: fmt.Sprintf("the head changes the table settings of %s from %s to %s; the release that runs now reads and writes the table as it is, and no schema change moves these settings, so keep them, or add a new entity", entity.Name, old.Settings, entity.Settings)})
+		}
+		if fault, differs := treeFault(old, entity); differs {
+			faults = append(faults, fault)
 		}
 		faults = append(faults, fieldFaults(ids, old, entity)...)
 		for _, unique := range entity.Uniques {
@@ -1951,7 +1999,8 @@ func relaxFaults(base, head *types.ServiceDeclaration) []BaseFault {
 // does, with no new schema change of kind within on the reference (ST-SUP-RC01-OC46, ST-DECL-Q42): the tables of the
 // base have rows, so a composite key that the head adds is a within step, which builds the unique key, adds the key
 // NOT VALID and validates it over the rows. A key that the head drops or moves has no step yet, so it is refused
-// with no suggestion. A reference that the head adds with its field is a new column, which an add step adds.
+// with no suggestion. A reference that the head adds with its field is a new column, which an add step adds. The step
+// that makes an entity a tree adds the key of its parent too, so treeFault reports a new tree alone.
 func withinFaults(base, head *types.ServiceDeclaration) []BaseFault {
 	var faults []BaseFault
 	for _, now := range head.Entities {
@@ -1962,7 +2011,8 @@ func withinFaults(base, head *types.ServiceDeclaration) []BaseFault {
 		was := base.Entities[at]
 		for _, name := range slices.Sorted(maps.Keys(now.References)) {
 			before, after := was.References[name].WithinField(), now.References[name].WithinField()
-			if before == after || !slices.ContainsFunc(was.Fields, func(f types.Field) bool { return f.Name == name }) {
+			newTree := now.Tree != nil && was.Tree == nil && now.Tree.Parent == name
+			if before == after || newTree || !slices.ContainsFunc(was.Fields, func(f types.Field) bool { return f.Name == name }) {
 				continue
 			}
 			stepped := slices.ContainsFunc(head.SchemaChanges, func(c types.SchemaChange) bool {

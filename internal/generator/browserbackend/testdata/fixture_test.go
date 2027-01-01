@@ -175,6 +175,8 @@ type fakeOIDC struct {
 	codes                         map[string]authorization
 	mode                          string
 	exchanges, refreshes, revokes int
+	// documents counts the reads of the discovery document.
+	documents int
 	// asked is the query of the last authorization request.
 	asked            url.Values
 	entered, release chan struct{}
@@ -187,6 +189,9 @@ type fakeOIDC struct {
 	failRevokes bool
 	// limited has refresh tokens that get 429, each after its time, as with a rate limit for one person.
 	limited map[string]time.Duration
+	// callback is the return address that the provider knows, and scope what it is asked for. access is the access token
+	// that it gives for a code.
+	callback, scope, access string
 }
 
 func provider(t *testing.T) *fakeOIDC {
@@ -195,7 +200,7 @@ func provider(t *testing.T) *fakeOIDC {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fakeOIDC{t: t, key: key, codes: map[string]authorization{}}
+	f := &fakeOIDC{t: t, key: key, codes: map[string]authorization{}, callback: "/auth/callback", scope: "openid", access: "initial-access-value"}
 	f.server = httptest.NewUnstartedServer(http.HandlerFunc(f.handle))
 	f.server.TLS = &tls.Config{MinVersion: tls.VersionTLS13}
 	f.server.StartTLS()
@@ -219,6 +224,7 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/.well-known/openid-configuration":
 		f.mu.Lock()
+		f.documents++
 		mode := f.mode
 		f.mu.Unlock()
 		authorizationEndpoint := f.server.URL + "/authorize"
@@ -230,7 +236,7 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"keys": []any{map[string]string{"kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": "key-1", "x": base64.RawURLEncoding.EncodeToString(f.key.X.FillBytes(make([]byte, 32))), "y": base64.RawURLEncoding.EncodeToString(f.key.Y.FillBytes(make([]byte, 32)))}}})
 	case "/authorize":
 		q := r.URL.Query()
-		if q.Get("scope") != "openid" || q.Get("client_id") != clientID || q.Get("response_type") != "code" || q.Get("redirect_uri") != origin+"/auth/callback" || q.Get("code_challenge_method") != "S256" || q.Get("state") == "" || q.Get("nonce") == "" || len(q.Get("code_challenge")) != 43 {
+		if q.Get("scope") != f.scope || q.Get("client_id") != clientID || q.Get("response_type") != "code" || q.Get("redirect_uri") != origin+f.callback || q.Get("code_challenge_method") != "S256" || q.Get("state") == "" || q.Get("nonce") == "" || len(q.Get("code_challenge")) != 43 {
 			http.Error(w, "invalid authorization request", 400)
 			return
 		}
@@ -364,7 +370,7 @@ func (f *fakeOIDC) handle(w http.ResponseWriter, r *http.Request) {
 		case "at-hash":
 			claims["at_hash"] = "invalid"
 		}
-		json.NewEncoder(w).Encode(oauthTokens{Access: "initial-access-value", Refresh: "initial-refresh-value", ID: f.sign(claims), Type: "Bearer", Expires: 300})
+		json.NewEncoder(w).Encode(oauthTokens{Access: f.access, Refresh: "initial-refresh-value", ID: f.sign(claims), Type: "Bearer", Expires: 300})
 	default:
 		w.WriteHeader(404)
 	}
@@ -420,6 +426,8 @@ type fixture struct {
 	// requireTenant, when it is not empty, is the one tenant whose requests the status route of the API takes, as the tenant
 	// check of a service does on each route.
 	requireTenant string
+	// accounts, when set, answers the requests of the accounts under the API prefix.
+	accounts http.HandlerFunc
 	// challenge, when set, holds the WWW-Authenticate headers of the API.
 	challenge []string
 	// done is closed when the test ends, so that a test that fails while the API keeps requests ends with its FAIL
@@ -440,8 +448,12 @@ func setup(t *testing.T) *fixture {
 		slow, slowGot := f.slow, f.slowGot
 		hold, held, revocationLocation, revocationState, revocationID := f.hold, f.held, f.revocationLocation, f.revocationState, f.revocationID
 		requireTenant := f.requireTenant
-		challenge := f.challenge
+		challenge, accounts := f.challenge, f.accounts
 		f.mu.Unlock()
+		if accounts != nil && strings.Contains(r.URL.Path, accountPath) {
+			accounts(w, r)
+			return
+		}
 		if limitCode != "" {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.Header().Set("Retry-After", "7")

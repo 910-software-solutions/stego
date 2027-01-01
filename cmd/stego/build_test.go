@@ -350,7 +350,7 @@ func realRuntime(t *testing.T) (map[string]string, string, string) {
 
 func TestBuildDownloadTakesTheRuntimePinFromTheRuntimeFolder(t *testing.T) {
 	t.Parallel()
-	const version = "v0.269.0"
+	const version = "v0.270.0"
 	t.Run("ST-BLD-UC02-R05-T01 The runtime folder that is STEGO's registry pin supplies it with no module proxy", func(t *testing.T) {
 		t.Parallel()
 		servers := runtimeStandIns(t)
@@ -609,7 +609,7 @@ func TestBuildDownloadTakesTheRuntimePinFromACheckout(t *testing.T) {
 	})
 	t.Run("ST-BLD-UC02-R05-T12 A --runtime-folder is refused for a source with its own runtime folder, a module with no runtime pin, and a folder with no go.mod", func(t *testing.T) {
 		servers := runtimeStandIns(t)
-		const version = "v0.269.0"
+		const version = "v0.270.0"
 		folder, sum, modSum := runtimeCheckout(t, fixtureRuntime(), version)
 		own, ownRevision, _ := commitRuntimeSource(t, fixtureRuntime(), version, "", "", "probe")
 		plain, plainRevision := commitUserSource(t, version, sum, modSum, "", "probe")
@@ -886,7 +886,7 @@ func generatedSourceIn(t testing.TB, root, version, sum, imported, require, goSu
 	project := filepath.Join(root, "source")
 	registry := filepath.Join(root, "registry")
 	files := map[string]string{
-		filepath.Join(project, "service.yaml"):                                "kind: service\nname: tiny\narchetype: tiny-arch\nlanguage: go\nentities:\n  - name: Widget\n    fields:\n      - { name: label, type: string }\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, read]\n",
+		filepath.Join(project, "service.yaml"):                                "kind: service\nname: tiny\narchetype: tiny-arch\nlanguage: go\nbase_path: /api/v1\nentities:\n  - name: Widget\n    fields:\n      - { name: label, type: string }\ncollections:\n  widgets:\n    entity: Widget\n    operations: [create, read]\n",
 		filepath.Join(registry, "archetypes", "tiny-arch", "archetype.yaml"):  "kind: archetype\nruntime: {module: github.com/910-software-solutions/stego/registry/runtime, version: " + version + ", sum: '" + sum + "'}\ngo_sdk: {version: go1.26.12, sha256: 7ceeef3cea1adfd681f61c56ceaa64b854900fa941fc65c9f644c724258a73e2, files: 15066, bytes: 233167778}\nname: tiny-arch\nlanguage: go\nversion: 1.0.0\ncomponents:\n  - tiny-api\n  - tiny-store\nconventions:\n  layout: flat\n  error_handling: problem-details-rfc\n  logging: structured-json\n  test_pattern: table-driven\nbindings:\n  storage-adapter: tiny-store\n",
 		filepath.Join(registry, "components", "tiny-api", "component.yaml"):   "kind: component\nenvironment: []\narchitecture:\n  layer: handler\n  flow: Serves the test.\n  serves: [collection operations]\n  ports:\n    storage-adapter: outbound\n    http-server: inbound\nname: tiny-api\nversion: 1.0.0\nstage: ga\noutput_namespace: internal/api\nrequires:\n  - storage-adapter\nprovides:\n  - http-server\nslots: []\n",
 		filepath.Join(registry, "components", "tiny-store", "component.yaml"): "kind: component\nenvironment: []\narchitecture:\n  layer: repository\n  flow: Serves the test.\n  store: TestStore\n  ports:\n    storage-adapter: inbound\nname: tiny-store\nversion: 1.0.0\nstage: ga\noutput_namespace: internal/storage\nrequires: []\nprovides:\n  - storage-adapter\nslots: []\n",

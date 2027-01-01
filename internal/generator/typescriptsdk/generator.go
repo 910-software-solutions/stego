@@ -70,11 +70,17 @@ type parameter struct {
 	Schema   schema `json:"schema"`
 	// Header is the HTTP name of a header parameter, whose input name is Name (ST-SUP-RC24-OC15).
 	Header string `json:"header,omitempty"`
+	// Row tells that the parameter takes the row that the change was made on, whose version goes into Header
+	// (ST-SUP-RC24-OC21).
+	Row bool `json:"row,omitempty"`
 }
 
 // forwardedHeaders are the header parameters that the client takes: the request headers that the API proxy of the
 // browser backend forwards (ST-SUP-RC02-OC07), by their canonical HTTP name, with the input name of each
 // (ST-SUP-RC24-OC15).
+// rowParameter is the input of an operation that takes the row that the change was made on.
+const rowParameter = "read"
+
 var forwardedHeaders = map[string]string{
 	"Idempotency-Key":        "idempotencyKey",
 	"If-Match":               "ifMatch",
@@ -105,7 +111,7 @@ type operation struct {
 var fileInputs = map[string]bool{"file": true, "mediaType": true, "files": true}
 
 // fileCodes are the problem codes of a refused file, which a client with a file operation lists by itself.
-var fileCodes = []string{"file.busy", "file.digest", "file.exists", "file.incomplete", "file.length_required", "file.parts", "file.space", "file.too_large", "file.type"}
+var fileCodes = []string{"file.busy", "file.digest", "file.exists", "file.incomplete", "file.length_required", "file.parts", "file.space", "file.too_large", "file.type", "file.version_changed", "file.version_required"}
 
 // resumeCodes are those of an upload that can continue.
 var resumeCodes = []string{"file.not_scannable", "file.offset", "file.unavailable", "file.upload", "file.waiting"}
@@ -163,9 +169,9 @@ func errorCodes(config map[string]any) ([]string, error) {
 	}
 	// The answer 503 revocation_pending of a request that names a pending revocation over a waiter limit is one
 	// that each service gives (decision ST-SUP-Q238 (b)), so SDKError.apiCode names it, with retryAfter 1.
-	// So are the answer 409 reference.in_use of a delete of a row that other rows refer to (ST-SUP-RC24-OC19), and the two
-	// answers 429 of the rate limits, with the retryAfter of the limit (ST-SUP-RC24-OC17).
-	for _, code := range []string{revocationPendingCode, inUseCode, "rate.caller_limited", "rate.tenant_limited"} {
+	// So are the answer 409 reference.in_use of a delete of a row that other rows refer to (ST-SUP-RC24-OC19), and the
+	// answers 429 of the limits, with the retryAfter of the limit (ST-SUP-RC24-OC17).
+	for _, code := range []string{revocationPendingCode, inUseCode, "rate.caller_limited", "rate.tenant_limited", "rate.search_limited"} {
 		if !slices.Contains(codes, code) {
 			codes = append(codes, code)
 		}
@@ -187,6 +193,12 @@ var operationCodes = map[string][]string{
 	"acceptTenantInvitation": {"invitation.not_valid", "member.exists", "member.limit"},
 	"inviteTenantMember":     {"invitation.limit"},
 	"removeTenantMember":     {"member.last_admin"},
+	"addTenantDomain":        {"domain.exists", "domain.limit"},
+	"joinTenant":             {"join.not_open", "member.limit", "tenant.company_sign_in"},
+	"setCompanySignIn":       {"company_sign_in.not_yours"},
+	"connectTenantDirectory": {"directory.exists", "directory.sign_in", "directory.not_found", "directory.limit", "directory.admin_role", "member.last_admin"},
+	"shareRow":               {"invitation.limit"},
+	"acceptShare":            {"invitation.not_valid", "share.exists", "share.limit", "share.list_too_large"},
 }
 
 // inUseCode is the problem code of the answer 409 of a delete of a row that other rows refer to.
@@ -235,7 +247,7 @@ func compile(ctx gen.Context) (compiled, error) {
 			return c, fmt.Errorf("SDK paths must be canonical relative paths")
 		}
 		for method, op := range item.Operations() {
-			if op.OperationID == "login" || op.OperationID == "then" || op.OperationID == "session" || op.OperationID == "logout" {
+			if op.OperationID == "login" || op.OperationID == "then" || op.OperationID == "session" || op.OperationID == "logout" || op.OperationID == "signInProviders" || op.OperationID == "addSignIn" {
 				return c, fmt.Errorf("reserved TypeScript operation ID")
 			}
 			if _, ok := c.Operations[op.OperationID]; ok {
@@ -285,7 +297,12 @@ func compile(ctx gen.Context) (compiled, error) {
 					if typ != "string" {
 						return c, fmt.Errorf("SDK header parameters must be strings")
 					}
-					params["header:"+header] = parameter{Name: forwardedHeaders[header], In: "header", Required: p.Required, Schema: s, Header: header}
+					row := p.Extensions[openapicontract.RowVersionMark] == true
+					name := forwardedHeaders[header]
+					if row {
+						name = rowParameter
+					}
+					params["header:"+header] = parameter{Name: name, In: "header", Required: p.Required, Schema: s, Header: header, Row: row}
 					continue
 				}
 				params[p.In+":"+p.Name] = parameter{Name: p.Name, In: p.In, Required: p.Required, Schema: s}
@@ -682,7 +699,7 @@ func declare(c compiled) (string, error) {
 	for _, name := range keys(c.Models) {
 		fmt.Fprintf(&out, "%s: %s;\n", quoted(name), ts(c.Models[name], "response", c.Models))
 	}
-	out.WriteString("}\nexport interface RequestOptions { signal?: AbortSignal; traceparent?: string }\nexport interface Result<T> { readonly status: number; readonly body: T; readonly etag: string | null; readonly authzRevocation: string | null; readonly authzRevocationLocation: string | null; readonly preferenceApplied: string | null; readonly idempotentReplayed: boolean }\nexport interface Session { authenticated: boolean; roles: string[]; user?: { [key: string]: string }; expires_at?: number }\nexport class SDKError extends Error { constructor(code: string, status?: number, apiCode?: string, retryAfter?: string, loginUrl?: string); readonly code: string; readonly status: number; readonly apiCode: string | undefined; readonly retryAfter: number | undefined; readonly loginUrl: string | undefined }\nexport interface Client {\nlogin(loginUrl?: string): void;\nsession(options?: RequestOptions): Promise<Session>;\nlogout(options?: RequestOptions): Promise<void>;\n")
+	out.WriteString("}\n/** The row that a change was made on, as a read, a list or a write gave it: the client sends its version. */\nexport interface RowVersion { readonly version: number }\nexport interface RequestOptions { signal?: AbortSignal; traceparent?: string }\nexport interface Result<T> { readonly status: number; readonly body: T; readonly etag: string | null; readonly authzRevocation: string | null; readonly authzRevocationLocation: string | null; readonly preferenceApplied: string | null; readonly idempotentReplayed: boolean }\nexport interface Session { authenticated: boolean; roles: string[]; user?: { [key: string]: string }; expires_at?: number }\nexport class SDKError extends Error { constructor(code: string, status?: number, apiCode?: string, retryAfter?: string, loginUrl?: string); readonly code: string; readonly status: number; readonly apiCode: string | undefined; readonly retryAfter: number | undefined; /** The row changed since the version that the change was made on: read it again, make the change on it, and send it again. */ readonly versionChanged: boolean; readonly loginUrl: string | undefined }\nexport interface Client {\nlogin(to?: string | { provider: string }): void;\nsignInProviders(options?: RequestOptions): Promise<string[]>;\naddSignIn(provider: string, options?: RequestOptions): Promise<void>;\nsession(options?: RequestOptions): Promise<Session>;\nlogout(options?: RequestOptions): Promise<void>;\n")
 	for _, name := range keys(c.Operations) {
 		o := c.Operations[name]
 		fields := []string{}
@@ -693,7 +710,11 @@ func declare(c compiled) (string, error) {
 				optional = ""
 				required = true
 			}
-			fields = append(fields, quoted(p.Name)+optional+": "+ts(p.Schema, "request", c.Models))
+			kind := ts(p.Schema, "request", c.Models)
+			if p.Row {
+				kind = "RowVersion"
+			}
+			fields = append(fields, quoted(p.Name)+optional+": "+kind)
 		}
 		if o.Body != nil {
 			optional := "?"

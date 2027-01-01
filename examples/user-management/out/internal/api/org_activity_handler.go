@@ -83,8 +83,8 @@ func orgActivityFromData(v data.ActivityEntry) ActivityEntry {
 
 // orgActivityPresented gives the response value of one ActivityEntry: its secret fields are cleared, so no response and no stored
 // response holds them.
-func orgActivityPresented(v ActivityEntry) any {
-	return presentEntity(v, "ActivityEntry", v.ID, "/api/user-mgmt/v1/org-activity"+"/"+v.ID)
+func orgActivityPresented(v ActivityEntry, version int64) any {
+	return presentVersion(presentEntity(v, "ActivityEntry", v.ID, "/api/user-mgmt/v1/org-activity"+"/"+v.ID), version)
 }
 
 // decodeOrgActivity gives the ActivityEntry of a create, an update or an upsert body. Each member that is not kind, id, href or a
@@ -102,7 +102,7 @@ func decodeOrgActivity(bodyBytes []byte) (ActivityEntry, error) {
 	unknown := ""
 	for member := range rawMap {
 		switch member {
-		case "kind", "id", "href", "source_type", "source_id", "action", "detail":
+		case "kind", "id", "version", "href", "source_type", "source_id", "action", "detail":
 		default:
 			if unknown == "" || member < unknown {
 				unknown = member
@@ -124,7 +124,7 @@ func decodeOrgActivity(bodyBytes []byte) (ActivityEntry, error) {
 			return ActivityEntry{}, &invalidRequest{problem: Validation([]ValidationError{{Field: "source_type", Message: "the collection org-activity sets this field itself; leave it out or give the value of the collection"}})}
 		}
 	}
-	for _, member := range []string{"id", "href"} {
+	for _, member := range []string{"id", "href", "version"} {
 		delete(rawMap, member)
 	}
 	if stripped, err := json.Marshal(rawMap); err == nil {
@@ -205,11 +205,11 @@ func (h *OrgActivityHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return idempotency.Response{}, err
 		}
 		persisted = orgActivityFromData(created.Value())
-		response, err := json.Marshal(orgActivityPresented(persisted))
+		response, err := json.Marshal(orgActivityPresented(persisted, created.Version()))
 		if err != nil {
 			return idempotency.Response{}, err
 		}
-		return jsonResponse(http.StatusCreated, response), nil
+		return jsonResponse(http.StatusCreated, response, created.Version()), nil
 	})
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "create", "activity_entry", "ActivityEntry", false, err)
@@ -224,7 +224,7 @@ func (h *OrgActivityHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 // orgActivityPage is one page of a list of org-activity.
 type orgActivityPage struct {
-	items []ActivityEntry
+	items []versioned[ActivityEntry]
 	next  query.Cursor
 	more  bool
 }
@@ -296,7 +296,8 @@ func (h *OrgActivityHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		page := orgActivityPage{next: result.Next, more: result.More}
 		for _, item := range result.Items {
-			page.items = append(page.items, orgActivityFromView(item.Value()))
+			view := item.Value()
+			page.items = append(page.items, versioned[ActivityEntry]{orgActivityFromView(view), view.Version})
 		}
 		return page, nil
 	})
@@ -322,7 +323,7 @@ func (h *OrgActivityHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]any, 0, len(page.items))
 	for _, item := range page.items {
-		items = append(items, selectFields(orgActivityPresented(item), fields))
+		items = append(items, selectFields(orgActivityPresented(item.value, item.version), fields))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	result := map[string]any{"kind": "ActivityEntryList", "size": len(items), "items": items}

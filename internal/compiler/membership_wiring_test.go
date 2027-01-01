@@ -159,12 +159,18 @@ func TestMembershipWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestMembers", membershipChecks)
 }
 
-// membershipProject generates and builds the service of the declaration and gives its project and binary.
-func membershipProject(t *testing.T, schema, service string) (*wiringProject, string) {
+// membershipProject generates and builds the service of the declaration, with the project files of the folders more, and
+// gives its project and binary.
+func membershipProject(t *testing.T, schema, service string, more ...string) (*wiringProject, string) {
 	t.Helper()
 	p := newRegistryProject(t, stegoBinary(t), runtimeArchetype)
 	if err := os.CopyFS(p.dir, os.DirFS(filepath.Join(revocationFixture, "project"))); err != nil {
 		t.Fatal(err)
+	}
+	for _, folder := range more {
+		if err := os.CopyFS(p.dir, os.DirFS(folder)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	p.write("authz/schema.zed", schema)
 	p.write("service.yaml", service)
@@ -185,7 +191,8 @@ func membershipProject(t *testing.T, schema, service string) (*wiringProject, st
 func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []string) {
 	t.Helper()
 	postgres := tlsPostgres(t)
-	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go"} {
+	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go",
+		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -208,6 +215,22 @@ func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []
 	}
 }
 
+// manyRowsChecks are the checks of the generated service that TestManyRowsWiring runs.
+var manyRowsChecks = []string{
+	"ST-SUP-RP11-LC32-T06 The reads of a person stay fast and none fails, while persons with many rows in another tenant run many lists at one time",
+}
+
+// The proof of the places of the long searches through the stego binary: as TestMembershipWiring, with a document of
+// small expected cardinality.
+func TestManyRowsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	service := strings.Replace(membershipService, "    resource_type: document\n    permissions", "    resource_type: document\n    expected_cardinality: small\n    permissions", 1)
+	p, binary := membershipProject(t, membershipSchema, service)
+	checkMembership(t, p, binary, "TestManyRows", manyRowsChecks)
+}
+
 // membersService and membersSchema are the service of the membership test with the roles manager and editor, which its
 // members give each other (ST-DECL-EN29).
 var (
@@ -219,6 +242,9 @@ var (
       manager: {given_by: manage_admins}
       editor: {label: Can write}
     open_invitations: 3
+    join:
+      domain: {roles: [editor], admin_claim_wait: 72h}
+      directory: {roles: [editor, manager]}
 authorization:
 `, 1)
 	membersSchema = strings.Replace(membershipSchema, "	permission create_document = admin\n", `	relation manager: user
@@ -235,6 +261,8 @@ authorization:
 var rolesChecks = []string{
 	"ST-SUP-RC27-OC23-T03 A person opens a tenant, invites another, who accepts, works in it and is removed, with the relay and a real SpiceDB",
 	"ST-SUP-RC27-OC24-T07 Nobody gives or takes more than they have, on any replica, and the grant of a removed person ends",
+	"ST-SUP-RC27-OC36-T05 The directory of a company brings a person in with the role of their group, and takes them out at once, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC31-T02 A person of a company joins by its proved domain, works, and does not come back after a removal, with the relay and a real SpiceDB",
 }
 
 // The proof of the invitations and the roles through the stego binary: as TestMembershipWiring, with tenancy.members.
@@ -244,20 +272,158 @@ func TestMemberRolesWiring(t *testing.T) {
 	}
 	t.Parallel()
 	p, binary := membershipProject(t, membersSchema, membersService)
+	checkRolesWiring(t, p)
+	checkMembership(t, p, binary, "TestRoles", rolesChecks)
+}
+
+// checkRolesWiring checks what the generated wiring, the server and the architecture of membersService state.
+func checkRolesWiring(t *testing.T, p *wiringProject) {
+	t.Helper()
 	t.Run("ST-SUP-RC27-OC22-T05 The generated wiring states the roles, who gives each and the limits, and the architecture shows the eight routes", func(t *testing.T) {
-		wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
-		for _, want := range []string{`"admin":   {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor":  {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
-			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `[]string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `SignInProof: "auth_time"`} {
+		// The spaces that align the fields are not of the text.
+		wiring := strings.Join(strings.Fields(p.read("out/"+RuntimeWiringNamespace+"/runtime.go")), " ")
+		for _, want := range []string{`"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, `"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Can write"},`,
+			`"manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},`, "OpenInvitations: 3, MaxMembers: 1000", `Former: []string{"opener", "operator", "support"},`, "SignInWithin: 900000000000", "Life: 604800000000000", `DomainRoles: []string{"editor"}`, `DirectoryRoles: []string{"editor", "manager"}`, "AdminClaimWait: 259200000000000", `SignInProof: "auth_time"`} {
 			if !strings.Contains(wiring, want) {
 				t.Errorf("the generated wiring holds no %s", want)
 			}
 		}
+		if main := p.read("out/main.go"); !strings.Contains(main, `topMux.Handle("/api/notes/v1/stego/scim/v2/", service.Directory())`) {
+			t.Error("the service does not serve the address of the directories outside the verifier")
+		}
 		architecture := p.read("architecture/architecture.json")
-		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant"} {
+		for _, want := range []string{"command:invite-member", "query:list-invitations", "command:withdraw-invitation", "command:accept-invitation", "query:list-members", "command:set-member-roles", "command:remove-member", "command:leave-tenant",
+			"query:list-domains", "command:add-domain", "command:check-domain", "command:set-domain", "command:end-domain", "query:joinable-tenants", "command:join-tenant",
+			"query:get-directory", "command:connect-directory", "command:set-directory", "command:end-directory", "command:make-directory-secret", "command:end-directory-secret", "query:list-directory-users",
+			"query:list-directory-groups", "command:map-directory-group", "query:get-backups", "command:name-backups", "query:get-company-sign-in", "command:set-company-sign-in", "command:ask-company-proof",
+			"command:use-company-proof", "command:refuse-admin-claim"} {
 			if !strings.Contains(architecture, `"id": "`+want+`"`) {
 				t.Errorf("the architecture holds no %s", want)
 			}
 		}
 	})
-	checkMembership(t, p, binary, "TestRoles", rolesChecks)
+}
+
+// guestsService and guestsSchema are the service of the membership test whose documents a person can share with a guest
+// (ST-DECL-EN32): a partner writes notes under the document, and a reader only reads. Each member of the tenant may be a
+// viewer at once, by the wildcard of the members, which a guest must never pass.
+var (
+	guestsService = strings.NewReplacer("authorization:\n", "  guests: {permission: see_guests, max_people: 3}\nauthorization:\n",
+		"collections:\n", `    shares:
+      partner: {given_by: edit}
+      reader: {given_by: edit}
+  - name: Note
+    fields:
+      - {name: document_id, type: ref, to: Document}
+      - {name: text, type: string, min_length: 1, max_length: 255}
+    resource_type: note
+    permissions: {create: public, read: view, update: edit, delete: edit, list: view}
+    public_reasons: {create: decided on contribute of its document}
+    references:
+      document_id: {relation: document, permission: contribute}
+    relationships:
+      - {relation: author, subject_source: caller, subject_type: user}
+collections:
+  notes:
+    entity: Note
+    scope: {document_id: Document}
+    operations: [create, read, update, delete, list]
+`).Replace(membershipService)
+	guestsSchema = strings.NewReplacer("definition user {}\n", "definition user {}\n\ndefinition guest {}\n", "	permission create_document = admin\n", "	permission create_document = admin\n	permission see_guests = admin\n",
+		"	relation viewer: user\n", "	relation viewer: user | user:*\n	relation partner: user | guest\n	relation reader: user | guest\n	permission contribute = owner + partner\n",
+		"	permission view = owner + viewer\n", "	permission view = owner + viewer + partner + reader\n",
+		"// The operators who", "definition note {\n	relation document: document\n	relation author: user | guest\n	permission view = document->view\n	permission edit = (author + document->edit) & document->contribute\n}\n\n// The operators who").Replace(membershipSchema)
+)
+
+// guestsChecks are the checks of the generated service that TestGuestsWiring runs.
+var guestsChecks = []string{
+	"ST-SUP-RC27-OC39-T04 A person of another tenant accepts one row, reads it and nothing else on any route, and the end takes it away, with the relay and a real SpiceDB",
+	"ST-SUP-RC27-OC40-T02 A delete of the row ends its shares and its open invitations, a caller guesses 10 secrets in a minute, and no row holds a secret",
+	"ST-SUP-RP04-LC23-T08 A guest gets nothing of another row by any operation of the document, also after one of two shares ended and with a wildcard of the members, and writes under their own row",
+}
+
+// The proof of the shares through the stego binary: as TestMembershipWiring, with tenancy.guests and no members.
+func TestGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, guestsSchema, guestsService)
+	wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
+	for _, want := range []string{`Permission: "see_guests",`, `GivenBy: map[string]string{"partner": "edit", "reader": "edit"}`, `FOR KEY SHARE`, "MaxGuests: 1000, MaxPeople: 3,"} {
+		if !strings.Contains(wiring, want) {
+			t.Errorf("the generated wiring holds no %s", want)
+		}
+	}
+	checkMembership(t, p, binary, "TestGuests", guestsChecks)
+}
+
+// wideGuestsService and wideGuestsSchema are the service of guestsService with the other parts that a request of a guest can
+// meet: members, a file on each of two entities, who changed and who viewed a row, an upsert, and a command that leaves a
+// message for a worker. A partner may use the command and read who changed the row.
+var (
+	wideGuestsService = strings.NewReplacer(
+		"  guests: {permission: see_guests, max_people: 3}\n", `  guests: {permission: see_guests, max_people: 3}
+  members:
+    permission: manage_members
+    view: see_members
+    admin_given_by: manage_admins
+    roles:
+      editor: {label: Can write}
+`,
+		"  - {component: idempotency, ", "  - {component: worker, accepted_until: 2027-04-30, reason: the generated service runs its declared workers}\n  - {component: idempotency, ",
+		"route: POST /documents/{documentId}/viewers", "route: POST /documents/{documentId}/share",
+		"import_path: docs/v1/docs.proto}\n", "import_path: docs/v1/docs.proto}\n      - {path: proto/guests.proto, import_path: guests/v1/guests.proto}\n",
+		"      - {name: title, type: string, min_length: 1, max_length: 255}\n", `      - {name: title, type: string, min_length: 1, max_length: 255}
+      - {name: scan, type: file, max_bytes: 1MiB, media_types: [any], sensitivity: public}
+`,
+		"permissions: {create: create_document, read: view, update: edit, delete: edit, list: view}", "permissions: {create: create_document, read: view, update: edit, delete: edit, list: view, upload: edit, activity: contribute, viewers: edit}",
+		"    operations: [create, read, update, delete, list]\ncommands:\n", `    operations: [create, read, update, delete, list, activity, viewers]
+commands:
+  - name: sign-document
+    writes: [Note, Document]
+    resource_type: document
+    permission: contribute
+    resource_member: documentId
+    route: POST /documents/{documentId}/sign
+    fill: sign-document
+    effects:
+      - {destination: signs, name: signed}
+`,
+		"      - {name: text, type: string, min_length: 1, max_length: 255}\n", `      - {name: text, type: string, min_length: 1, max_length: 255}
+      - {name: label, type: string, max_length: 40}
+      - {name: proof, type: file, max_bytes: 1MiB, media_types: [any], sensitivity: public}
+`,
+		"permissions: {create: public, read: view, update: edit, delete: edit, list: view}", "permissions: {create: public, read: view, update: edit, delete: edit, list: view, upsert: edit, upload: edit, viewers: edit}",
+		"    operations: [create, read, update, delete, list]\n  documents:", "    operations: [create, read, update, delete, list, upsert, viewers]\n    upsert_key: [document_id, label]\n  documents:",
+	).Replace(guestsService) + `workers:
+  - name: stamp-documents
+    trigger: consumes signs
+    writes: [Document]
+    resource_type: document
+    permission: stamp
+    fill: stamp-documents
+`
+	wideGuestsSchema = strings.NewReplacer("definition service {\n", "definition tenant {\n	relation worker_stamp_documents: service_account\n	permission stamp = worker_stamp_documents\n}\n\ndefinition service {\n",
+		"	permission create_document = admin\n", "	relation editor: user\n	permission manage_admins = admin\n	permission manage_members = admin\n	permission see_members = admin + editor\n	permission create_document = admin + editor\n",
+		"definition document {\n", "definition document {\n	relation tenant: tenant\n	permission stamp = tenant->worker_stamp_documents\n").Replace(guestsSchema)
+)
+
+// wideGuestsChecks are the checks of the generated service that TestWideGuestsWiring runs.
+var wideGuestsChecks = []string{
+	"ST-SUP-RP04-LC23-T11 A guest reads the file of the shared row, writes one of their own row, and gets no byte of another row or after the end",
+	"ST-SUP-RP04-LC23-T12 A guest reads who changed the shared row only when their share opens it, and who viewed it never, and is a viewer of the row",
+	"ST-SUP-RP04-LC23-T13 An upsert and a command of a guest write under the shared row only, and a message that they left does nothing after the share ended",
+	"ST-SUP-RP04-LC23-T14 A list of a guest is the same with 1,100 hidden rows and with 12,000 rows elsewhere, with a filter, an order and a page size",
+	"ST-SUP-RP04-LC23-T15 In a service with members, files, the history, an upsert and a command, no operation gives a guest anything of another row or tells that it is there",
+}
+
+// The proof of the guests in a service with each part that a request of theirs can meet.
+func TestWideGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, wideGuestsSchema, wideGuestsService, filepath.Join("testdata", "guests_wiring", "project"))
+	checkMembership(t, p, binary, "TestWideGuests", wideGuestsChecks)
 }

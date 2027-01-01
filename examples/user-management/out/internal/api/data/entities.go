@@ -242,7 +242,8 @@ func (r *UserRepo) Delete(ctx context.Context, from command.Loaded[User]) error 
 }
 
 // Move writes value over the loaded row from, where value changes a reference: parents are the loaded values of
-// the rows that the changed references name, each decided with the permission of its reference.
+// the rows that the changed references name. The permission of each changed reference is decided on the row that it
+// leaves and on the new one, and a deny on either is not found.
 func (r *UserRepo) Move(ctx context.Context, from command.Loaded[User], value User, parents ...command.Ref) (command.Loaded[User], error) {
 	return r.Repository.Update(ctx, from, value, parents...)
 }
@@ -355,7 +356,8 @@ func (r *OrgSettingRepo) Delete(ctx context.Context, from command.Loaded[OrgSett
 }
 
 // Move writes value over the loaded row from, where value changes a reference: parents are the loaded values of
-// the rows that the changed references name, each decided with the permission of its reference.
+// the rows that the changed references name. The permission of each changed reference is decided on the row that it
+// leaves and on the new one, and a deny on either is not found.
 func (r *OrgSettingRepo) Move(ctx context.Context, from command.Loaded[OrgSetting], value OrgSetting, parents ...command.Ref) (command.Loaded[OrgSetting], error) {
 	return r.Repository.Update(ctx, from, value, parents...)
 }

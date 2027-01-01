@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -228,7 +229,7 @@ func TestReferences(t *testing.T) {
 			t.Fatal("the tree row with no parent wrote a relation")
 		}
 
-		// The move of po1 to Customer c2: place_order on c2, and the relation moves.
+		// The move of po1 to Customer c2: place_order on c1, which it leaves, and on c2, and the relation moves.
 		e.decision.setRelations(append(allowAll, relation(t, "user:u-7", "place", "t1", "service", "orders"))...)
 		before = e.tuples()
 		e.decision.taken()
@@ -252,8 +253,10 @@ func TestReferences(t *testing.T) {
 		for _, d := range e.decision.taken() {
 			decided = append(decided, d.Action+" "+d.Resource)
 		}
-		if !slices.Contains(decided, "place_order customer:c2") {
-			t.Fatalf("the move was decided as %v, want place_order on customer:c2", decided)
+		for _, want := range []string{"place_order customer:c1", "place_order customer:c2"} {
+			if !slices.Contains(decided, want) {
+				t.Fatalf("the move was decided as %v, want %s among them", decided, want)
+			}
 		}
 		if moved := e.tuples()[len(before):]; !slices.Equal(moved, []string{"delete order:po1#customer@customer:c1", "touch order:po1#customer@customer:c2"}) {
 			t.Fatalf("the move enqueued %v, want the delete of the old relation and the touch of the new one", moved)
@@ -889,6 +892,169 @@ func TestFieldChecks(t *testing.T) {
 		}))
 		if o := invalid(err); o.Field != "customer_id" {
 			t.Fatalf("an update under min_length gave %+v, want the field customer_id", o)
+		}
+	})
+}
+
+// TestOneRowTwice proves that a row whose two references name one row takes the loaded value of that row once or once
+// for each reference, and decides each reference with the permission that the declaration names for it.
+func TestOneRowTwice(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC05-T35 A row whose two references name one row takes a loaded value for each reference and decides each with its own permission", func(t *testing.T) {
+		e := newEnv(t)
+		_, orders, _ := referenceEntities(e)
+		e.exec(`INSERT INTO customers (tenant_id, id, name, email) VALUES ('t1', 'c1', 'C1', 'c1@example.com'), ('t1', 'c2', 'C2', 'c2@example.com'), ('t1', 'c3', 'C3', 'c3@example.com')`)
+		// An order names the Customer who gets it, with the permission place_order, and the one who pays, with bill.
+		// The child has no resource type of its own, so each write of it decides both references too.
+		two := func(resourceType string) *Entity[placedOrder] {
+			s := orders.spec
+			s.ResourceType = resourceType
+			s.Parent = []Reference[placedOrder]{
+				{Entity: "Customer", ResourceType: "customer", ID: func(v placedOrder) string { return v.CustomerID }, Permission: "place_order", ReadPermission: "view", Field: "customer_id"},
+				{Entity: "Customer", ResourceType: "customer", ID: func(v placedOrder) string { return v.ProductID }, Permission: "bill", ReadPermission: "view", Field: "product_id"},
+			}
+			if resourceType != "" {
+				s.Parent[0].Relation, s.Parent[1].Relation = "customer", "payer"
+			}
+			out, err := NewEntity(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		all := []string{"place service:orders", "place order:p-own", "view order:p-own", "view customer:c1", "view customer:c2", "view customer:c3",
+			"place_order customer:c1", "bill customer:c1", "place_order customer:c2", "bill customer:c2", "place_order customer:c3", "bill customer:c3"}
+		allow := func(without string) {
+			var relations []string
+			for _, g := range all {
+				if g != without {
+					action, resource, _ := strings.Cut(g, " ")
+					kind, id, _ := strings.Cut(resource, ":")
+					relations = append(relations, relation(t, "user:u-7", action, "t1", kind, id))
+				}
+			}
+			e.decision.setRelations(relations...)
+			e.decision.taken()
+		}
+		names := func(id, customer string) int {
+			return e.count(`SELECT count(*) FROM placed_orders WHERE id = $1 AND customer_id = $2 AND product_id = $2`, id, customer)
+		}
+		for _, k := range []struct {
+			name, id string
+			entity   *Entity[placedOrder]
+		}{{"an entity with a resource type", "p-own", two("order")}, {"a child entity", "p-child", two("")}} {
+			cmd := e.command("place", func(s *CommandSpec[testProbe]) {
+				s.Permission, s.Resource = "place", &Resource{Type: "service", Service: "orders"}
+			}, k.entity, e.customerE)
+			run := 0
+			// do runs fill, which gets the loaded value of each Customer of ids, one load for each.
+			do := func(ids []string, fill func(ctx context.Context, r *Repository[placedOrder], rows []Ref) error) error {
+				run++
+				_, err := e.run(cmd, e.request("t1", u7(t), "k-lc05-t35-"+k.id+"-"+strconv.Itoa(run), `{}`), fillOf(func(ctx context.Context, h *Handle[testProbe]) error {
+					var rows []Ref
+					for _, id := range ids {
+						c, err := repo(t, h, e.customerE).Get(ctx, id)
+						if err != nil {
+							return err
+						}
+						rows = append(rows, c)
+					}
+					return fill(ctx, repo(t, h, k.entity), rows)
+				}))
+				return err
+			}
+			create := func(ctx context.Context, r *Repository[placedOrder], rows []Ref) error {
+				_, err := r.Create(ctx, placedOrder{ID: k.id, CustomerID: "c1", ProductID: "c1"}, rows...)
+				return err
+			}
+			// A child also takes the rows that it leaves, which its locked read decides on; the first two are c1.
+			move := func(ctx context.Context, r *Repository[placedOrder], rows []Ref) error {
+				var locked []Ref
+				if k.entity.isChild() {
+					locked = rows[:2]
+				}
+				from, err := r.GetForUpdate(ctx, k.id, locked...)
+				if err != nil {
+					return err
+				}
+				_, err = r.Update(ctx, from, placedOrder{ID: k.id, CustomerID: "c2", ProductID: "c2"}, rows...)
+				return err
+			}
+			moved := []string{"c2", "c2"}
+			if k.entity.isChild() {
+				moved = []string{"c1", "c1", "c2", "c2"}
+			}
+			remove := func(ctx context.Context, r *Repository[placedOrder], rows []Ref) error {
+				var locked []Ref
+				if k.entity.isChild() {
+					locked = rows
+				}
+				from, err := r.GetForDelete(ctx, k.id, locked...)
+				if err != nil {
+					return err
+				}
+				return r.Delete(ctx, from, locked...)
+			}
+
+			// Each reference is decided for itself, so a caller who misses either permission writes nothing.
+			for _, missing := range []string{"place_order customer:c1", "bill customer:c1"} {
+				allow(missing)
+				if err := do([]string{"c1", "c1"}, create); !errors.Is(err, ErrNotFound) || names(k.id, "c1") != 0 {
+					t.Fatalf("%s: a create without %s gave %v, want not found and no row", k.name, missing, err)
+				}
+			}
+			allow("")
+			// A loaded value of a row that the new row does not name is refused as before.
+			// So is a value more than the references that name its row.
+			for _, more := range []string{"c3", "c1"} {
+				if err := do([]string{"c1", "c1", more}, create); !errors.Is(err, ErrInternal) || names(k.id, "c1") != 0 {
+					t.Fatalf("%s: a create with a third loaded value, of %s, gave %v, want an internal error and no row", k.name, more, err)
+				}
+			}
+			before := e.tuples()
+			e.decision.taken()
+			if err := do([]string{"c1", "c1"}, create); err != nil || names(k.id, "c1") != 1 {
+				t.Fatalf("%s: a create with a loaded value for each reference gave %v", k.name, err)
+			}
+			var got []string
+			for _, d := range e.decision.taken() {
+				got = append(got, d.Action+" "+d.Resource)
+			}
+			if !slices.Contains(got, "place_order customer:c1") || !slices.Contains(got, "bill customer:c1") {
+				t.Fatalf("%s: the create was decided as %v, want place_order and bill on c1", k.name, got)
+			}
+			var want []string
+			if !k.entity.isChild() {
+				want = []string{"touch order:p-own#customer@customer:c1", "touch order:p-own#payer@customer:c1"}
+			}
+			if got := e.tuples()[len(before):]; !slices.Equal(got, want) {
+				t.Fatalf("%s: the create enqueued %v, want %v", k.name, got, want)
+			}
+			lacks := []string{"place_order customer:c2", "bill customer:c2"}
+			if k.entity.isChild() {
+				lacks = append(lacks, "place_order customer:c1", "bill customer:c1")
+			}
+			for _, missing := range lacks {
+				allow(missing)
+				if err := do(moved, move); !errors.Is(err, ErrNotFound) || names(k.id, "c1") != 1 {
+					t.Fatalf("%s: a move without %s gave %v, want not found and the row under c1", k.name, missing, err)
+				}
+			}
+			allow("")
+			if err := do(append([]string{"c3"}, moved...), func(ctx context.Context, r *Repository[placedOrder], rows []Ref) error {
+				return move(ctx, r, append(slices.Clone(rows[1:]), rows[0]))
+			}); !errors.Is(err, ErrInternal) || names(k.id, "c1") != 1 {
+				t.Fatalf("%s: a move with the value of a third Customer gave %v, want an internal error and the row under c1", k.name, err)
+			}
+			if err := do(moved, move); err != nil || names(k.id, "c2") != 1 {
+				t.Fatalf("%s: a move of both references with a loaded value for each gave %v", k.name, err)
+			}
+			if err := do([]string{"c2", "c2"}, remove); err != nil || names(k.id, "c2") != 0 {
+				t.Fatalf("%s: a delete gave %v", k.name, err)
+			}
+			// One loaded value serves both references.
+			if err := do([]string{"c1"}, create); err != nil || names(k.id, "c1") != 1 {
+				t.Fatalf("%s: a create with one loaded value for both references gave %v", k.name, err)
+			}
 		}
 	})
 }

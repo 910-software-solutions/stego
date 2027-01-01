@@ -1,0 +1,34 @@
+kind: service
+name: guests
+archetype: rest-crud
+language: go
+base_path: /api/guests/v1
+tenancy:
+  kind: pooled
+  key: tenant_id
+  provisioning: {resource_type: service, provision: provision, retire: retire, admin: admin}
+  guests:
+    permission: see_guests
+    max_guests: 900
+    max_people: 30
+    recent_sign_in: {within: 20m, proof: issued_at, reason: the provider gives no time of the sign-in}
+    invitation_life: 48h
+    open_invitations: 60
+authorization: {provider: spicedb, schema_path: authz/schema.zed, subject_from_identity: user}
+audit: {level: change}
+entities:
+  - name: Engagement
+    resource_type: engagement
+    permissions: {create: public, read: view, list: view}
+    public_reasons: {create: a new engagement has no resource to decide on before it exists}
+    relationships:
+      - {relation: owner, subject_source: caller, subject_type: user}
+    shares:
+      partner: {given_by: manage}
+      reader: {given_by: manage}
+    fields:
+      - {name: title, type: string, max_length: 200}
+collections:
+  engagements: {entity: Engagement, operations: [create, read, list]}
+overrides:
+  postgres-adapter: {schema_generation: tables-v1}

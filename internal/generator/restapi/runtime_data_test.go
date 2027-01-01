@@ -110,8 +110,7 @@ func crudContext() gen.Context {
 		// Event is of small expected cardinality: its list reads the rows of the resource search (ST-SUP-RC33-OC09).
 		types.Entity{Name: "Event", Fields: []types.Field{{Name: "source", Type: types.FieldTypeString}, {Name: "note", Type: types.FieldTypeString}},
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "event", Permissions: permissions(types.OpUpdate, types.OpPatch, types.OpDelete), PublicReasons: reasons, ExpectedCardinality: types.CardinalitySmall}},
-		// Quota gives an upsert with optimistic concurrency: the If-Match precondition names the generation
-		// (ST-SUP-RC20-OC14).
+		// Quota has the field generation, which the server raises beside the version of the row (ST-SUP-RC20-OC14).
 		types.Entity{Name: "Quota", Fields: []types.Field{{Name: "folder_id", Type: types.FieldTypeRef, To: "Folder"}, {Name: "name", Type: types.FieldTypeString}, {Name: "amount", Type: types.FieldTypeInt64},
 			{Name: "generation", Type: types.FieldTypeInt64, Default: 1}},
 			EntityAuthorization: types.EntityAuthorization{ResourceType: "quota", Permissions: map[types.Operation]string{types.OpRead: "view", types.OpList: "view", types.OpUpsert: "edit"},
@@ -210,7 +209,7 @@ func crudContext() gen.Context {
 			{Name: "blue-events", Entity: "Event", PathPrefix: "/blue-events", Implicit: map[string]string{"source": "blue"}, Operations: []types.Operation{types.OpCreate, types.OpList}},
 			{Name: "books", Entity: "Book", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpUpdate}},
 			{Name: "folder-flags", Entity: "Setting", Scope: map[string]string{"folder_id": "Folder"}, Implicit: map[string]string{"source": "flag"}, PathPrefix: "/folders/{folder_id}/flags", Operations: []types.Operation{types.OpUpsert}, UpsertKey: []string{"name"}},
-			{Name: "folder-quotas", Entity: "Quota", Scope: map[string]string{"folder_id": "Folder"}, Operations: []types.Operation{types.OpList, types.OpUpsert}, UpsertKey: []string{"name"}, Concurrency: types.ConcurrencyOptimistic},
+			{Name: "folder-quotas", Entity: "Quota", Scope: map[string]string{"folder_id": "Folder"}, Operations: []types.Operation{types.OpList, types.OpUpsert}, UpsertKey: []string{"name"}},
 			{Name: "meetings", Entity: "Meeting", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpUpdate, types.OpPatch}, Patchable: []string{"starts_at", "ends_at"}},
 			{Name: "green-labels", Entity: "Label", PathPrefix: "/green-labels", Implicit: map[string]string{"source": "green"}, Operations: []types.Operation{types.OpCreate, types.OpRead}},
 			{Name: "tickets", Entity: "Ticket", Operations: []types.Operation{types.OpCreate, types.OpRead, types.OpUpdate, types.OpPatch, types.OpUpsert}, Patchable: []string{"title"}, UpsertKey: []string{"code"}},
@@ -454,6 +453,9 @@ func (p *crudProject) goCommand(env []string, args ...string) (string, error) {
 	return string(output), err
 }
 
+// tidy gives the project the sums of its modules.
+func (p *crudProject) tidy() { p.t.Helper(); p.mustGo("mod", "tidy") }
+
 func (p *crudProject) mustGo(args ...string) string {
 	p.t.Helper()
 	output, err := p.goCommand(nil, args...)
@@ -604,15 +606,10 @@ func TestCrudService(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC20-OC37-T04 Generation refuses what the runtime data path does not serve", func(t *testing.T) {
 		cases := map[string]func(*gen.Context){
-			"a create that is not public":           func(c *gen.Context) { c.Entities[0].Permissions[types.OpCreate] = "edit" },
-			"a public patch":                        func(c *gen.Context) { c.Entities[0].Permissions[types.OpPatch] = "public" },
-			"a delete with no permission":           func(c *gen.Context) { delete(c.Entities[0].Permissions, types.OpDelete) },
-			"an upsert with optimistic concurrency": func(c *gen.Context) { c.Collections[5].Concurrency = types.ConcurrencyOptimistic },
-			"an upsert with no key":                 func(c *gen.Context) { c.Collections[5].UpsertKey = nil },
-			"an optimistic upsert with no decided insert": func(c *gen.Context) {
-				c.Entities[7].References = nil
-				c.Entities[7].Permissions[types.OpCreate] = "public"
-			},
+			"a create that is not public":                  func(c *gen.Context) { c.Entities[0].Permissions[types.OpCreate] = "edit" },
+			"a public patch":                               func(c *gen.Context) { c.Entities[0].Permissions[types.OpPatch] = "public" },
+			"a delete with no permission":                  func(c *gen.Context) { delete(c.Entities[0].Permissions, types.OpDelete) },
+			"an upsert with no key":                        func(c *gen.Context) { c.Collections[5].UpsertKey = nil },
 			"an upsert of a row with no permission":        func(c *gen.Context) { delete(c.Entities[5].Permissions, types.OpUpsert) },
 			"an implicit field of a number type":           func(c *gen.Context) { c.Collections[0].Implicit = map[string]string{"qty": "1"} },
 			"a path parameter that is not the scope field": func(c *gen.Context) { c.Collections[0].PathPrefix = "/stock/{sku}" },
@@ -947,7 +944,9 @@ var crudCheckIDs = []string{
 	"ST-SUP-RC20-OC23-T04 Implicit fields are forced and filtered on the runtime data path, under their path prefixes",
 	"ST-SUP-RC20-OC37-T09 A list search on the runtime data path filters on declared fields with bound values",
 	"ST-SUP-RC20-OC13-T03 An upsert on the runtime data path creates the row of its key with 201 and updates it with 200",
-	"ST-SUP-RC20-OC14-T01 An upsert with optimistic concurrency updates only under the If-Match of the stored generation",
+	"ST-SUP-RC20-OC14-T01 An upsert updates a stored row only under the If-Match of its version",
+	"ST-SUP-RC20-OC76-T01 A change of a stored row needs the version of its last read, and an old or a missing one changes nothing",
+	"ST-SUP-RC20-OC76-T02 Of the changes of one row that were made on one version at one time, one is made and each other is refused",
 	"ST-SUP-RC20-OC13-T04 An upsert finds its row only under its own parent and implicit value",
 	"ST-SUP-RC20-OC13-T05 An upsert calls its validate gate before both branches and on_entity_changed after both",
 	"ST-SUP-RC20-OC23-T05 A write of a row of another implicit value is not found and changes nothing, and a write that gives the implicit field another value is refused",
@@ -1698,7 +1697,7 @@ func TestCORSUnset(t *testing.T) {
 
 func TestCORSExposed(t *testing.T) {
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example")
-	for origin, want := range map[string]string{"https://app.example": "Retry-After", "https://evil.example": "", "": ""} {
+	for origin, want := range map[string]string{"https://app.example": "Retry-After,ETag", "https://evil.example": "", "": ""} {
 		w, _ := serve(t, http.MethodGet, origin)
 		if got := w.Header().Get("Access-Control-Expose-Headers"); got != want {
 			t.Errorf("the origin %q may read the headers %q, want %q", origin, got, want)
@@ -1753,7 +1752,7 @@ func TestCORSOrigins(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC27-T02 The emitted CORS middleware sends no header by default and echoes only a listed origin", func(t *testing.T) {
 		corsRun(t, "TestCORSUnset|TestCORSSet")
 	})
-	t.Run("ST-SUP-RC20-OC27-T03 A script of a listed origin may read Retry-After, and one of another origin nothing", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC27-T03 A script of a listed origin may read Retry-After and ETag, and one of another origin nothing", func(t *testing.T) {
 		corsRun(t, "TestCORSExposed")
 	})
 }
@@ -1846,7 +1845,8 @@ func TestChangeEvents(t *testing.T) {
 				`ChangeEvents: []command.ChangeEvents{{Entity: "Setting", Created: "crud.setting.created", Updated: "crud.setting.updated", Deleted: "crud.setting.deleted"}, {Entity: "Folder", Created: "crud.folder.created", Updated: "crud.folder.updated", Deleted: "crud.folder.deleted"}}`: 1,
 			},
 		} {
-			source := string(files[name])
+			// gofmt aligns the values of the declaration of a command by its longest name.
+			source := regexp.MustCompile(`: +`).ReplaceAllString(string(files[name]), ": ")
 			for w, n := range want {
 				if strings.Count(source, w) != n {
 					t.Errorf("%s holds %d times %s, want %d", name, strings.Count(source, w), w, n)
@@ -2075,5 +2075,35 @@ func TestUnavailableAnswer(t *testing.T) {
 			t.Fatalf("the rest-api component emits %d files with answerUndecided, want 1", helpers)
 		}
 		checkAnswer(t, files, "TestUnavailable")
+	})
+}
+
+// TestGuestDeclarations proves what the generated handlers tell the runtime for a guest.
+func TestGuestDeclarations(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC78-T06 The generated upsert names the permission that its fill decides on the stored row, and the links of a path are marked as links", func(t *testing.T) {
+		files := crudFiles(t, crudContext())
+		spaces := regexp.MustCompile(`: +`)
+		stored, upserts := 0, 0
+		for name, source := range files {
+			text := spaces.ReplaceAllString(string(source), ": ")
+			if name == "api/folder_settings_handler.go" {
+				if n := strings.Count(text, `StoredPermission: "edit",`); n != 1 {
+					t.Errorf("the upsert of the settings names its stored permission %d times, want once", n)
+				}
+				if !strings.Contains(text, `ch.Authz().Evaluate(ctx, "edit", from, nil)`) {
+					t.Error("the fill of the upsert does not decide the permission that the declaration names")
+				}
+			}
+			stored += strings.Count(text, "StoredPermission:")
+			upserts += strings.Count(text, "UpsertKey},")
+		}
+		if stored == 0 || stored != upserts {
+			t.Errorf("%d commands name a stored permission, want the %d upserts alone", stored, upserts)
+		}
+		links := spaces.ReplaceAllString(string(files["api/data/links.go"]), ": ")
+		views, entities := strings.Count(links, "query.Spec{"), strings.Count(links, "command.EntitySpec[")
+		if views == 0 || strings.Count(links, "Link: true,") != views+entities {
+			t.Errorf("links.go marks %d of %d declarations as links", strings.Count(links, "Link: true,"), views+entities)
+		}
 	})
 }
