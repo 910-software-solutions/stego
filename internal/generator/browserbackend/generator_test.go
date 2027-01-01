@@ -216,7 +216,79 @@ func TestGeneratedBrowserLogout(t *testing.T) {
 func TestGeneratedRuntime(t *testing.T) {
 	ctx := fixture()
 	ctx.ComponentConfig["apis"] = []any{map[string]any{"name": "second", "prefix": "/api/second/v1"}}
-	testGeneratedRuntime(t, new(Generator), ctx, false)
+	testRuntimeInParts(t, new(Generator), ctx)
+}
+
+// runtimeParts is the number of parts of testRuntimeInParts.
+const runtimeParts = 4
+
+// testRuntimeInParts runs every test of the generated module, in parts that run beside each other, each with the time
+// limit of one run. One run of all of them took 62 s on a fast machine and more than its 90 s in CI. The test binary
+// lists its tests, so a new test always falls in a part, and each listed test must come out as passed or skipped. Each
+// test has its own database and roles, so the parts share nothing.
+func testRuntimeInParts(t *testing.T, g *Generator, ctx gen.Context) {
+	t.Helper()
+	postgres := localtest.PostgresEnv(t)
+	project := t.TempDir()
+	writeRuntime(t, project, g, ctx, false)
+	binary := buildBrowserTests(t, project, postgres)
+	run := func(args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Dir = filepath.Join(project, "out", "browser")
+		cmd.Env = localtest.GoEnv(postgres...)
+		return cmd.CombinedOutput()
+	}
+	list, err := run("-test.list=.")
+	if err != nil {
+		t.Fatalf("list the generated browser tests: %v\n%s", err, list)
+	}
+	parts := make([][]string, runtimeParts)
+	for i, name := range strings.Fields(string(list)) {
+		parts[i%runtimeParts] = append(parts[i%runtimeParts], name)
+	}
+	var running sync.WaitGroup
+	for i, names := range parts {
+		if len(names) == 0 {
+			t.Fatalf("part %d of the generated browser tests is empty: %s", i, list)
+		}
+		running.Go(func() {
+			out, err := run("-test.count=1", "-test.timeout=90s", "-test.v", "-test.run=^("+strings.Join(names, "|")+")$")
+			if err != nil {
+				t.Errorf("part %d of the generated browser tests: %v\n%s", i, err, out)
+				return
+			}
+			t.Logf("%s", out)
+			for _, name := range names {
+				if !bytes.Contains(out, []byte("\n--- PASS: "+name+" (")) && !bytes.Contains(out, []byte("\n--- SKIP: "+name+" (")) {
+					t.Errorf("the generated browser test %s did not run", name)
+				}
+			}
+		})
+	}
+	running.Wait()
+}
+
+// buildBrowserTests builds the test binary of the generated module and gives its path.
+func buildBrowserTests(t *testing.T, project string, postgres []string) string {
+	t.Helper()
+	binaries := filepath.Join(project, ".tests")
+	if err := os.Mkdir(binaries, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Build all packages. If another package gains tests, update the runner before it can pass.
+	cmd := exec.Command("go", "test", "-race", "-mod=readonly", "-c", "-ldflags=-w", "-o", binaries, "./...")
+	cmd.Dir = project
+	cmd.Env = localtest.GoEnv(postgres...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compile the generated browser tests: %v\n%s", err, out)
+	}
+	entries, err := os.ReadDir(binaries)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "browser.test" {
+		t.Fatalf("expected only browser.test, got %v (%v)", entries, err)
+	}
+	return filepath.Join(binaries, "browser.test")
 }
 
 // fileDocument is an OpenAPI document with file routes, as the rest-api component writes them.
@@ -467,22 +539,7 @@ func testDefaultBrowser(t *testing.T, pattern string, required ...string) {
 			t.Fatal(err)
 		}
 		writeRuntime(t, defaultProject, new(Generator), fixture(), false)
-		binaries := filepath.Join(defaultProject, ".tests")
-		if err := os.Mkdir(binaries, 0700); err != nil {
-			t.Fatal(err)
-		}
-		// Build all packages. If another package gains tests, update the runner before it can pass.
-		cmd := exec.Command("go", "test", "-race", "-mod=readonly", "-c", "-ldflags=-w", "-o", binaries, "./...")
-		cmd.Dir = defaultProject
-		cmd.Env = localtest.GoEnv(postgres...)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("compile the generated browser tests: %v\n%s", err, out)
-		}
-		entries, err := os.ReadDir(binaries)
-		if err != nil || len(entries) != 1 || entries[0].Name() != "browser.test" {
-			t.Fatalf("expected only browser.test, got %v (%v)", entries, err)
-		}
-		defaultBinary = filepath.Join(binaries, "browser.test")
+		defaultBinary = buildBrowserTests(t, defaultProject, postgres)
 	})
 	if defaultBinary == "" {
 		t.Fatal("the generated browser tests did not compile")
