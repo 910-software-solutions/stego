@@ -215,22 +215,27 @@ func TestMarkWarnings(t *testing.T) {
 		schema, node := compileTD03(t, treeSchema), both.Entities[1]
 		ref := []types.Field{{Name: "node_id", Type: types.FieldTypeRef, To: "Node"}}
 		line := types.Entity{Name: "Line", Fields: ref}
+		own, part := line, types.Entity{Name: "Part", Fields: []types.Field{{Name: "line_id", Type: types.FieldTypeRef, To: "Line"}}}
+		own.Fields = append(slices.Clone(ref), types.Field{Name: "after_id", Type: types.FieldTypeRef, To: "Line", Optional: true})
 		typed := line
 		typed.ResourceType = "line"
 		writes := []types.Command{{Name: "write", Writes: []string{"Line"}}}
 		for _, c := range []struct {
 			name             string
-			entity           types.Entity
+			entities         []types.Entity
 			commands         []types.Command
 			deletes, leaving bool
 		}{
-			{"no other entity", types.Entity{Name: "Other"}, nil, true, true},
-			{"a written child entity", line, writes, false, true},
-			{"a child entity that only a command reads", line, []types.Command{{Name: "read", Reads: []string{"Line"}}}, false, false},
-			{"an entity with a resource type", typed, writes, false, false},
+			{"no other entity", nil, nil, true, true},
+			{"a written child entity", []types.Entity{line}, writes, false, true},
+			{"a child entity that only a command reads", []types.Entity{line}, []types.Command{{Name: "read", Reads: []string{"Line"}}}, false, false},
+			{"an entity with a resource type", []types.Entity{typed}, writes, false, false},
+			// A row that is not below the folder can name one of these lines.
+			{"a child entity with a reference to itself", []types.Entity{own}, writes, false, false},
+			{"a child entity to which another entity refers", []types.Entity{line, part}, writes, false, false},
 		} {
 			service := *both
-			service.Entities, service.Commands = append(slices.Clone(both.Entities), c.entity), c.commands
+			service.Entities, service.Commands = append(slices.Clone(both.Entities), c.entities...), c.commands
 			if deletes, _ := TreeRemovable(&service, schema, node); deletes != c.deletes {
 				t.Errorf("%s: a live folder is removable: %t, want %t", c.name, deletes, c.deletes)
 			}

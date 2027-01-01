@@ -264,7 +264,7 @@ func MarkWarnings(service *types.ServiceDeclaration) []ValidationError {
 func referredBy(service *types.ServiceDeclaration, entity types.Entity) []string {
 	var held []string
 	for _, e := range service.AllEntities() {
-		if service.LeavesWithTrash(e) {
+		if service.LeavesWithTrash(e, entity) {
 			continue
 		}
 		for _, f := range e.Fields {

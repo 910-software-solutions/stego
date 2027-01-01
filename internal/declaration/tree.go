@@ -326,7 +326,7 @@ func treeRemovable(service *types.ServiceDeclaration, schema *AuthzSchema, entit
 	}
 	// The table of an entity with dropped_by still holds its references until its contract step.
 	for _, e := range service.AllEntities() {
-		if inTrash && service.LeavesWithTrash(e) {
+		if inTrash && service.LeavesWithTrash(e, entity) {
 			continue
 		}
 		for _, f := range e.Fields {

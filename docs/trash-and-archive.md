@@ -42,6 +42,11 @@ good. A row in the trash writes nothing in them, so a unique rule of a child ent
 an entity with a trash must hold the reference to the row, as in `unique_composite:
 [order_id, position]`. Checking refuses a rule that is wider.
 
+In a tree this holds for a child entity to which no other row refers. When another
+reference names the rows of the child entity, a folder that holds such rows, or that
+has rows below it, stays in the trash until they are gone. Checking warns about it when
+you set `keep_for`.
+
 **An entity that has rows** gets a setting through a schema change, and loses it
 through one. See [Trash and archive steps](schema-changes.md#trash-and-archive-steps).
 
