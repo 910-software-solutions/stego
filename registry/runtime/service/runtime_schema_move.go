@@ -13,6 +13,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/pgadapter"
 )
 
 // This file moves an older database: a release before the schema stego made the tables and the functions of the runtime
@@ -39,9 +40,8 @@ const RuntimeSchemaOwnSQLEvent = "migrate.runtime_schema.own_sql"
 var runtimeSchemaRemedies = map[string]string{
 	RuntimeSchemaNotMoved: "the tables of stego of a release before are in the schema public: make a backup, stop each process of the service, and run the migration job once with " +
 		MoveTablesSetting + "=1; it moves them to the schema stego and keeps each row",
-	RuntimeSchemaTwoPlaces: "a table of stego is in the schema public and in the schema stego, such as after the migration job of an older release ran again: " +
-		"when the line migrate.step.refused says that no table in public holds anything, run the statements that it gives as the database administrator; " +
-		"else look at the rows of both, keep the one that the service uses, and remove the other one",
+	RuntimeSchemaTwoPlaces: "a table of stego is in the schema public and in the schema stego: look at the rows of both, " +
+		"keep the one that the service uses, and remove the other one as the database administrator",
 	RuntimeSchemaUnknownTable: "the schema public has a relation with the name of a table of stego that neither stego nor an entity of the service made: " +
 		"rename it or move it to another schema as its owner, then run the migration job again",
 	RuntimeSchemaForeignOwner: "the schema stego is there and the owner role of the service does not own it: give it to the owner role with ALTER SCHEMA stego OWNER TO, or remove it when it is empty",
@@ -67,54 +67,103 @@ func (r *runtimeSchemaRefusal) CauseClass() string  { return "refused" }
 var entityColumns = []string{"id", "created_time", "updated_time"}
 
 // runtimeSchema is the step StepRuntimeSchema, in one transaction as the owner role: it refuses a schema stego of
-// another owner, looks for the tables of the runtime in the schema public, moves them when move says so, and makes the
-// schema with its rights (ownSchemaText). A step that fails changes nothing.
-func runtimeSchema(ctx context.Context, conn *sql.Conn, m Migration, move bool) error {
-	if move {
-		// Without a table to move this look is not needed, but it waits, so it must hold no lock.
-		old, err := oldTables(ctx, conn, m)
-		if err != nil {
-			return err
-		}
-		if len(old) > 0 {
-			if err := refuseRunning(ctx, conn, m); err != nil {
-				return err
-			}
-		}
-	}
-	return lockedStep(ctx, conn, m.OwnerRole, StepRuntimeSchema, func(tx *sql.Tx) error {
+// another owner and looks for the tables of the runtime in the schema public. With none there it makes the schema with
+// its rights (ownSchemaText), and gives false. With such tables it changes nothing: it refuses them, or, when move says
+// so, gives true, and the job runs moveRuntimeSchema after each check that can still refuse it.
+func runtimeSchema(ctx context.Context, conn *sql.Conn, m Migration, move bool) (bool, error) {
+	due := false
+	err := lockedStep(ctx, conn, m.OwnerRole, StepRuntimeSchema, func(tx *sql.Tx) error {
 		old, err := oldTables(ctx, tx, m)
 		if err != nil {
 			return err
 		}
-		if len(old) > 0 && !move {
+		if due = len(old) > 0; !due {
+			return makeOwnSchema(ctx, tx, m)
+		}
+		if !move {
 			names := tableNames(old)
 			return &runtimeSchemaRefusal{class: RuntimeSchemaNotMoved, object: "public." + names[0], text: fmt.Sprintf(
 				"the schema public holds %d tables of stego of a release before this one: %s. This release has them in the schema %s. The job changed nothing",
 				len(names), strings.Join(names, ", "), runtimeschema.Schema)}
 		}
-		if _, err := tx.ExecContext(ctx, ownSchemaText(m)); err != nil {
+		return nil
+	})
+	if err != nil || !due {
+		return false, err
+	}
+	// Early, so that a service that runs is told before the job writes to SpiceDB. The move looks again.
+	return true, refuseRunning(ctx, conn, m)
+}
+
+// moveRuntimeSchema is the step StepRuntimeSchemaMove: it makes the schema stego and moves the tables and the functions
+// of the runtime to it in one transaction, with the row of the ledger that keeps each older release away. A move that
+// fails changes nothing.
+func moveRuntimeSchema(ctx context.Context, conn *sql.Conn, m Migration) error {
+	// This look waits, so it holds no lock.
+	if err := refuseRunning(ctx, conn, m); err != nil {
+		return err
+	}
+	return lockedStep(ctx, conn, m.OwnerRole, StepRuntimeSchemaMove, func(tx *sql.Tx) error {
+		old, err := oldTables(ctx, tx, m)
+		if err != nil {
 			return err
 		}
-		if len(old) == 0 {
-			return nil
+		if err := makeOwnSchema(ctx, tx, m); err != nil {
+			return err
 		}
 		functions, err := moveObjects(ctx, tx, m, old)
 		if err != nil {
 			return fmt.Errorf("service: move the tables of stego to the schema %s: %w", runtimeschema.Schema, err)
 		}
-		slog.InfoContext(ctx, "migrate: the job moved the tables of stego from the schema public to the schema "+runtimeschema.Schema, otel.SlogEventKey, RuntimeSchemaMovedEvent,
-			"tables", len(old), "functions", functions)
+		if err := recordRuntimeSchema(ctx, tx); err != nil {
+			return err
+		}
 		own, err := ownSQL(ctx, tx, tableNames(old))
 		if err != nil {
 			return err
 		}
+		slog.InfoContext(ctx, "migrate: the job moved the tables of stego from the schema public to the schema "+runtimeschema.Schema, otel.SlogEventKey, RuntimeSchemaMovedEvent,
+			"tables", len(old), "functions", functions)
 		if len(own) > 0 {
 			slog.WarnContext(ctx, "migrate: these functions are not of stego, and their text names a table or a function of stego in the schema public, where it is no more: "+strings.Join(own, ", "),
 				otel.SlogEventKey, RuntimeSchemaOwnSQLEvent)
 		}
 		return nil
 	})
+}
+
+// makeOwnSchema makes the schema stego with its rights, and refuses one of another owner that came between the look of
+// oldTables and the statement.
+func makeOwnSchema(ctx context.Context, tx *sql.Tx, m Migration) error {
+	if _, err := tx.ExecContext(ctx, ownSchemaText(m)); err != nil {
+		return err
+	}
+	var owner string
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_userbyid(n.nspowner)::text FROM pg_catalog.pg_namespace n WHERE n.nspname = $1", runtimeschema.Schema).Scan(&owner); err != nil {
+		return err
+	}
+	if owner != m.OwnerRole {
+		return foreignOwner()
+	}
+	return nil
+}
+
+func foreignOwner() error {
+	return &runtimeSchemaRefusal{class: RuntimeSchemaForeignOwner, object: runtimeschema.Schema,
+		text: "the schema " + runtimeschema.Schema + " is there, and the owner role of the service does not own it. The job changed nothing"}
+}
+
+// recordRuntimeSchema writes the row pgadapter.RuntimeSchemaRow into the migration ledger, when the database has one,
+// with no compatible_with set. A release that had the tables in the schema public does not know the row, so its job and
+// its service refuse the database before they make or read anything, and never start on empty tables of their own. The
+// ledger of this release, and the start of its service, leave the row out.
+func recordRuntimeSchema(ctx context.Context, tx *sql.Tx) error {
+	var ledger bool
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass('"+LedgerTable+"') IS NOT NULL").Scan(&ledger); err != nil || !ledger {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO "+LedgerTable+" (version, digest) VALUES ($1, $2) ON CONFLICT (version) DO NOTHING", pgadapter.RuntimeSchemaRow, pgadapter.RuntimeSchemaRow)
+	return err
 }
 
 // catalog reads the catalog: the connection of the job or a transaction on it.
@@ -146,7 +195,7 @@ func tableNames(tables []oldTable) []string {
 //   - a table with the columns of each entity (entityColumns) is the table of an entity and stays;
 //   - a table with the columns of publicTables that the owner role owns is one of the runtime, and is refused when the
 //     schema stego has one of its name too;
-//   - any other relation with such a name is refused.
+//   - any other relation with such a name is refused, but one with a common name (publicTable.common) stays.
 func oldTables(ctx context.Context, db catalog, m Migration) ([]oldTable, error) {
 	var foreign, granted bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace n WHERE n.nspname = $1 AND n.nspowner OPERATOR(pg_catalog.<>) (SELECT r.oid FROM pg_catalog.pg_roles r WHERE r.rolname = $2)),
@@ -155,8 +204,7 @@ func oldTables(ctx context.Context, db catalog, m Migration) ([]oldTable, error)
 		return nil, err
 	}
 	if foreign {
-		return nil, &runtimeSchemaRefusal{class: RuntimeSchemaForeignOwner, object: runtimeschema.Schema,
-			text: "the schema " + runtimeschema.Schema + " is there, and the owner role of the service does not own it. The job changed nothing"}
+		return nil, foreignOwner()
 	}
 	if !granted {
 		return nil, &runtimeSchemaRefusal{class: RuntimeSchemaNotGranted, object: runtimeschema.Schema,
@@ -190,6 +238,7 @@ WHERE n.nspname = 'public' AND c.relkind NOT IN ('i', 'I', 't') AND c.relname = 
 		i := slices.IndexFunc(publicTables, func(t publicTable) bool { return t.name == name })
 		switch {
 		case table && containsAll(has, entityColumns):
+		case publicTables[i].common && (!table || !containsAll(has, publicTables[i].columns)):
 		case !table || !owned || !containsAll(has, publicTables[i].columns):
 			unknown = append(unknown, name)
 		case both:
@@ -208,8 +257,8 @@ WHERE n.nspname = 'public' AND c.relkind NOT IN ('i', 'I', 't') AND c.relname = 
 	}
 	if len(twice) > 0 {
 		slices.Sort(twice)
-		_ = rows.Close()
-		return nil, twoPlaces(ctx, db, m, twice, len(found) == 0)
+		return nil, &runtimeSchemaRefusal{class: RuntimeSchemaTwoPlaces, object: "public." + twice[0], text: "the tables " + strings.Join(twice, ", ") +
+			" of stego are in the schema public and in the schema " + runtimeschema.Schema + ". The job takes neither of the two and changed nothing"}
 	}
 	var tables []oldTable
 	for _, name := range names {
@@ -218,64 +267,6 @@ WHERE n.nspname = 'public' AND c.relkind NOT IN ('i', 'I', 't') AND c.relname = 
 		}
 	}
 	return tables, nil
-}
-
-// twoPlaces gives the refusal of the tables of twice, which are in the schema public and in the schema stego. It tells
-// which of the two holds nothing. When that is each one in public, and only is true since public has no other table of
-// the runtime, it gives the statements that remove them, which the job never runs itself.
-func twoPlaces(ctx context.Context, db catalog, m Migration, twice []string, only bool) error {
-	text := "the tables " + strings.Join(twice, ", ") + " of stego are in the schema public and in the schema " + runtimeschema.Schema + ". The job takes neither of the two and changed nothing"
-	for _, schema := range []string{"public", runtimeschema.Schema} {
-		unused, err := unusedTables(ctx, db, schema, twice)
-		if err != nil {
-			return err
-		}
-		if len(unused) > 0 {
-			text += ". In the schema " + schema + " these hold nothing: " + strings.Join(unused, ", ")
-		}
-		if schema == "public" && only && len(unused) == len(twice) {
-			functions, err := oldFunctions(ctx, db, m, twice)
-			if err != nil {
-				return err
-			}
-			text += ". So these statements remove what the older release left there: DROP TABLE public." + strings.Join(unused, ", public.") + ";"
-			var left []string
-			for _, f := range functions {
-				left = append(left, "public."+f.signature)
-			}
-			if len(left) > 0 {
-				text += " DROP FUNCTION " + strings.Join(left, ", ") + ";"
-			}
-		}
-	}
-	return &runtimeSchemaRefusal{class: RuntimeSchemaTwoPlaces, object: "public." + twice[0], text: text}
-}
-
-// unusedTables gives the tables of names that hold nothing in schema. Row-level security hides the rows of most of them
-// from the owner role too, so a count would lie: a table with no byte of storage has never held a row, or lost all of
-// them. The migration job itself writes the first row of a lease and of the revocation floor, so these two hold nothing
-// while no lease was taken and no revocation was seen; neither table has row-level security.
-func unusedTables(ctx context.Context, db catalog, schema string, names []string) ([]string, error) {
-	empty, err := texts(ctx, db, `SELECT c.relname::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-WHERE n.nspname = $1 AND c.relname = ANY(pg_catalog.string_to_array($2, ',')) AND pg_catalog.pg_relation_size(c.oid) = 0
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_partition_tree(c.oid) t WHERE pg_catalog.pg_relation_size(t.relid) > 0) ORDER BY 1`, schema, strings.Join(names, ","))
-	if err != nil {
-		return nil, err
-	}
-	for name, used := range map[string]string{"leases": "token > 0 OR holder <> ''", "authz_floor": "sequence > 0 OR token <> ''"} {
-		if !slices.Contains(names, name) || slices.Contains(empty, name) {
-			continue
-		}
-		var unused bool
-		if err := db.QueryRowContext(ctx, "SELECT NOT EXISTS (SELECT 1 FROM "+quote(schema)+"."+name+" WHERE "+used+")").Scan(&unused); err != nil {
-			return nil, err
-		}
-		if unused {
-			empty = append(empty, name)
-		}
-	}
-	slices.Sort(empty)
-	return empty, nil
 }
 
 func containsAll(has, want []string) bool {
@@ -385,7 +376,7 @@ WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') ORDER BY 1`, strings.Join
 			return 0, err
 		}
 	}
-	functions, err := oldFunctions(ctx, tx, m, nil)
+	functions, err := oldFunctions(ctx, tx, m)
 	if err != nil {
 		return 0, err
 	}
@@ -407,14 +398,13 @@ func functionOwners(m Migration) []string {
 }
 
 // oldFunctions gives the functions of publicFunctions in the schema public that a role of the service owns. The trigger
-// function of a table that stays is one of an entity with such a name, so it stays too; the tables of gone do not stay.
-func oldFunctions(ctx context.Context, db catalog, m Migration, gone []string) ([]publicFunction, error) {
+// function of a table that stays is one of an entity with such a name, so it stays too.
+func oldFunctions(ctx context.Context, db catalog, m Migration) ([]publicFunction, error) {
 	rows, err := db.QueryContext(ctx, `SELECT p.proname::text, pg_catalog.quote_ident(p.proname) || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')', r.rolname::text
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
 WHERE n.nspname = 'public' AND p.prokind = 'f' AND p.proname = ANY(pg_catalog.string_to_array($1, ',')) AND r.rolname = ANY(pg_catalog.string_to_array($2, ','))
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid WHERE t.tgfoid = p.oid AND c.relnamespace = n.oid
-    AND NOT c.relname = ANY(pg_catalog.string_to_array($3, ',')) AND NOT c.relispartition)
-ORDER BY 1, 2`, strings.Join(publicFunctions, ","), strings.Join(functionOwners(m), ","), strings.Join(gone, ","))
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid WHERE t.tgfoid = p.oid AND c.relnamespace = n.oid)
+ORDER BY 1, 2`, strings.Join(publicFunctions, ","), strings.Join(functionOwners(m), ","))
 	if err != nil {
 		return nil, err
 	}

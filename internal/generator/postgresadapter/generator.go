@@ -1293,17 +1293,19 @@ func arrayLiteral(names []string) string {
 // version, as orderedMigrations sorts the names, whatever the collation of
 // the database. It fails closed when the ledger is missing or unreadable.
 // A ledger that has no column compatible_with yet, which a release before
-// it wrote, holds rows with no set (ST-SUP-RC01-OC29).
+// it wrote, holds rows with no set (ST-SUP-RC01-OC29). The row of the
+// runtime library that keeps each release before the schema stego away is
+// no migration, so it is left out (ST-SUP-RP14-LC29).
 func appliedMigrations(ctx context.Context, tx *sql.Tx) ([]Migration, error) {
 	var column bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'stego_schema.migrations'::pg_catalog.regclass AND attname = 'compatible_with' AND attnum > 0 AND NOT attisdropped)").Scan(&column); err != nil {
 		return nil, ErrMigrationLedger
 	}
-	query := "SELECT version, digest, NULL::pg_catalog.text[] FROM stego_schema.migrations ORDER BY version COLLATE \"C\""
+	query := "SELECT version, digest, NULL::pg_catalog.text[] FROM stego_schema.migrations WHERE version <> $1 ORDER BY version COLLATE \"C\""
 	if column {
-		query = "SELECT version, digest, compatible_with FROM stego_schema.migrations ORDER BY version COLLATE \"C\""
+		query = "SELECT version, digest, compatible_with FROM stego_schema.migrations WHERE version <> $1 ORDER BY version COLLATE \"C\""
 	}
-	rows, err := tx.QueryContext(ctx, query)
+	rows, err := tx.QueryContext(ctx, query, stegopgadapter.RuntimeSchemaRow)
 	if err != nil {
 		return nil, ErrMigrationLedger
 	}
@@ -2485,6 +2487,7 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 	fmt.Fprintf(&buf, "\t\"sync\"\n")
 	fmt.Fprintf(&buf, "\t\"time\"\n")
 	fmt.Fprintf(&buf, "\n\truntimetenant %q\n", runtimeTenantImport)
+	fmt.Fprintf(&buf, "\tstegopgadapter %q\n", runtimeAdapterImport)
 	if rowSecurity != "" {
 		fmt.Fprintf(&buf, "\tstegotenancy %q\n", rowSecurity)
 	}

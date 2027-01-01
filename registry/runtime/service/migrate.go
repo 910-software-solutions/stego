@@ -483,13 +483,18 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return err
 	}
 	// The schema of the runtime, before the first text that names a table of it. holdsRelease reads the table of the
-	// release identity in it, which this step does not make, so the rows of the job itself never count.
+	// release identity in it, which this step does not make, so the rows of the job itself never count. A database whose
+	// tables still have to move has them in public until the move, which comes after the last check that can refuse the job.
+	move, stored := false, tenants
 	if err := step(StepRuntimeSchema, func() error {
-		if err := runtimeSchema(ctx, conn, m, s.MoveTables); err != nil {
+		var err error
+		if move, err = runtimeSchema(ctx, conn, m, s.MoveTables); err != nil {
 			return err
 		}
-		var err error
-		guard.released, err = holdsRelease(ctx, conn, tenants)
+		if move {
+			stored = "public"
+		}
+		guard.released, err = holdsRelease(ctx, conn, stored)
 		return err
 	}); err != nil {
 		return err
@@ -499,7 +504,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	if m.Parts.Senders != nil {
 		if err := step(StepJobsDrained, func() error {
 			return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
-				retired, err := tenant.Retired(ctx, tx, tenants)
+				retired, err := tenant.Retired(ctx, tx, stored)
 				if err != nil {
 					return err
 				}
@@ -529,11 +534,19 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}); err != nil {
 		return err
 	}
+	if move {
+		if err := step(StepRuntimeSchemaMove, func() error { return moveRuntimeSchema(ctx, conn, m) }); err != nil {
+			return err
+		}
+	}
 	if err := step(StepTables, func() error {
 		if _, err := conn.ExecContext(ctx, asOwner); err != nil {
 			return err
 		}
 		if err := m.Ledger(ctx, conn); err != nil {
+			return err
+		}
+		if err := ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error { return recordRuntimeSchema(ctx, tx) }); err != nil {
 			return err
 		}
 		// The tenant list is the same for every service, and its text runs again on a database that it made

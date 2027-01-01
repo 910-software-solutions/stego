@@ -11,6 +11,10 @@ import (
 // the first text that names one of them (runtimeSchema). It comes right after the ledger check, which writes nothing.
 const StepRuntimeSchema = "runtime_schema"
 
+// StepRuntimeSchemaMove is the step that moves the tables of a release before the schema stego (moveRuntimeSchema), of a
+// job that has such tables to move and the setting for it. It comes after the checks that can still refuse the job.
+const StepRuntimeSchemaMove = "runtime_schema_move"
+
 // ownSchemaText gives the text that makes the schema stego, which the owner role then owns, with no right for PUBLIC
 // and USAGE for the roles of ownSchemaRoles. USAGE only lets a role name an object of the schema: the text of each
 // table and each function grants the role what it may do with it. No role gets CREATE here, so no role but the owner can

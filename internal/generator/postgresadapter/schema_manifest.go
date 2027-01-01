@@ -27,6 +27,7 @@ const (
 	manifestImport         = "github.com/910-software-solutions/stego/registry/runtime/manifest"
 	leaseImport            = "github.com/910-software-solutions/stego/registry/runtime/lease"
 	runtimeTenantImport    = "github.com/910-software-solutions/stego/registry/runtime/tenant"
+	runtimeAdapterImport   = "github.com/910-software-solutions/stego/registry/runtime/pgconn/pgadapter"
 )
 
 // StepSchema is the held schema of the sync functions of the schema steps (ST-SUP-RP15-LC02): the manifest names it,

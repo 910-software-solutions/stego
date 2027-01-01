@@ -877,16 +877,23 @@ a large database. Do the steps in this order:
 2. Make a backup of the database, and make sure that you can restore it. See
    [Restore from a backup](operations.md#restore-from-a-backup).
 3. Scale each Deployment of the service to zero, and wait until its pods are
-   gone.
+   gone. A pooler between, such as PgBouncer, keeps its connections open: stop
+   it too, or close the connections of the service in it.
 4. Set `STEGO_MIGRATION_MOVE_TABLES` to `1` in the ConfigMap `<service>-config`,
    and run the migration Job of the new release. It writes the line
    `migrate.runtime_schema.moved` with the count of the tables. The Job moves all
-   tables in one transaction: when it fails, the database is as it was before.
+   tables in one transaction, after it has checked the ledger, SpiceDB and the
+   background jobs. When it fails before that line, no table has moved, and you
+   can start the release before again. After that line, go forward only.
+   The warning `migrate.runtime_schema.own_sql` names each function of your own
+   whose text still has the old place.
 5. Deploy the new release. You can take the setting away or keep it: on a
    database that is moved, it changes nothing.
 
-To go back to the release before, restore the backup. The pods and the migration
-Job of that release cannot use the moved database.
+To go back to the release before, restore the backup. The move leaves a row in
+the migration ledger, `tables_in_stego`, by which the pods and the migration Job
+of each release before refuse the moved database and change nothing in it. Do not
+remove the row: such a release would make empty tables in `public` and use them.
 
 The Job can refuse the move, with no change of the database:
 
@@ -894,7 +901,8 @@ The Job can refuse the move, with no change of the database:
 |---|---|---|
 | `runtime_schema.release_running` | A process of the service runs. | Do step 3 again. A pod that ended without a clean stop counts for three more report periods, which is less than a minute. |
 | `runtime_schema.unknown_table` | A table or a view in `public` has the name of a table of stego. It is not one, and it is not the table of an entity. | Look who made it. Rename it or move it to another schema. |
-| `runtime_schema.two_places` | A table is in `public` and in `stego`, such as after the Job of an older release ran on a moved database. | Compare the rows, keep the table that the service uses, and remove the other one. |
+| `runtime_schema.two_places` | A table is in `public` and in `stego`, such as after somebody restored a part of a backup. | Compare the rows, keep the table that the service uses, and remove the other one. |
+| `runtime_schema.not_granted` | The owner role may not make a schema. | As the database administrator, run `GRANT CREATE ON DATABASE <database> TO <owner role>`. |
 | `runtime_schema.foreign_owner` | A schema `stego` of another owner is there. | Give it to the owner role of the service, or remove it when it is empty. |
 
 ## Give the base path a version

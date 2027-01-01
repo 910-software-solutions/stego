@@ -16,7 +16,6 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
-	"github.com/910-software-solutions/stego/registry/runtime/authn/authntest"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
@@ -203,7 +202,7 @@ func TestRuntimeSchemaMove(t *testing.T) {
 				var moved map[string]string
 				var opened, unset, left []string
 				stepped = func(step string, conn *sql.Conn) {
-					if step == StepRuntimeSchema || moved != nil || step == StepOwnerRole || step == StepJobLock || step == StepLedgerCheck {
+					if step != StepTables {
 						return
 					}
 					moved = f.rows(f.admin)
@@ -262,8 +261,8 @@ CREATE EVENT TRIGGER stop_move ON ddl_command_end EXECUTE FUNCTION pg_temp_stop(
 		err := f.job(true)
 		f.exec("DROP EVENT TRIGGER stop_move")
 		var step *StepError
-		if !errors.As(err, &step) || step.Step != StepRuntimeSchema {
-			t.Fatalf("the job that is cut gives %v, want a fault of the step %s", err, StepRuntimeSchema)
+		if !errors.As(err, &step) || step.Step != StepRuntimeSchemaMove {
+			t.Fatalf("the job that is cut gives %v, want a fault of the step %s", err, StepRuntimeSchemaMove)
 		}
 		if after := f.shape(); !slices.Equal(before, after) || !maps.Equal(rows, f.rows(f.admin)) {
 			t.Fatalf("the move that failed changed the database:\n%s", difference(before, after))
@@ -348,56 +347,6 @@ CREATE EVENT TRIGGER stop_move ON ddl_command_end EXECUTE FUNCTION pg_temp_stop(
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC29-T07 After the job of an older release ran on a moved database, the refusal gives the statements that remove what it left, and only when that holds nothing", func(t *testing.T) {
-		f := newMovedFixture(t)
-		if err := f.job(true); err != nil {
-			t.Fatal(err)
-		}
-		// What the older job makes: each table again, with the first rows of the leases and of the revocation floor, and
-		// the functions.
-		var again strings.Builder
-		for _, table := range publicTables {
-			if table.name == "audit_event" {
-				continue
-			}
-			fmt.Fprintf(&again, "CREATE TABLE public.%[1]s (LIKE stego.%[1]s INCLUDING ALL); ALTER TABLE public.%[1]s OWNER TO %[2]s; ALTER TABLE public.%[1]s ENABLE ROW LEVEL SECURITY; ALTER TABLE public.%[1]s FORCE ROW LEVEL SECURITY;", table.name, f.owner)
-		}
-		again.WriteString(`ALTER TABLE public.leases DISABLE ROW LEVEL SECURITY; ALTER TABLE public.authz_floor DISABLE ROW LEVEL SECURITY;
-CREATE TABLE public.audit_event (LIKE stego.audit_event INCLUDING ALL) PARTITION BY RANGE (recorded_at); CREATE TABLE public.audit_event_p202701 PARTITION OF public.audit_event FOR VALUES FROM ('2027-01-01') TO ('2027-02-01');
-CREATE FUNCTION public.audit_reject_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
-CREATE TRIGGER audit_event_reject BEFORE DELETE ON public.audit_event FOR EACH ROW EXECUTE FUNCTION public.audit_reject_change();
-CREATE FUNCTION public.stego_tenants_of(text) RETURNS SETOF text LANGUAGE sql AS 'SELECT tenant_id FROM public.stego_tenants';
-INSERT INTO public.leases (name) VALUES ('stego.controller'); INSERT INTO public.authz_floor DEFAULT VALUES;
-ALTER TABLE public.audit_event OWNER TO ` + f.owner + `; ALTER FUNCTION public.audit_reject_change() OWNER TO ` + f.owner + `; ALTER FUNCTION public.stego_tenants_of(text) OWNER TO ` + f.owner)
-		f.exec(again.String())
-		const start = "So these statements remove what the older release left there: "
-		f.exec("INSERT INTO public.stego_tenants (tenant_id) VALUES ('t9')")
-		if refusal := f.refused(t, true, RuntimeSchemaTwoPlaces, "public.attempt_counts"); strings.Contains(refusal.text, start) || strings.Contains(refusal.text, "these hold nothing: stego_tenants") {
-			t.Errorf("the refusal gives statements that remove a row: %s", refusal.text)
-		}
-		f.exec("TRUNCATE public.stego_tenants; UPDATE public.leases SET token = 3")
-		if refusal := f.refused(t, false, RuntimeSchemaTwoPlaces, "public.attempt_counts"); strings.Contains(refusal.text, start) {
-			t.Errorf("the refusal gives statements that remove a lease that was taken: %s", refusal.text)
-		}
-		f.exec("UPDATE public.leases SET token = 0")
-		refusal := f.refused(t, false, RuntimeSchemaTwoPlaces, "public.attempt_counts")
-		_, statements, given := strings.Cut(refusal.text, start)
-		statements, _, _ = strings.Cut(statements, ". In the schema stego")
-		if !given || strings.Contains(statements, "orders") {
-			t.Fatalf("the refusal gives the statements %q: %s", statements, refusal.text)
-		}
-		rows := f.list("SELECT count(*)::text FROM stego.stego_members")
-		f.exec(statements)
-		if err := f.job(false); err != nil {
-			t.Fatalf("the job after the statements: %v", err)
-		}
-		if got := f.list(`SELECT relname::text FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') UNION ALL SELECT proname::text FROM pg_proc WHERE pronamespace = 'public'::regnamespace`); !slices.Equal(got, []string{"orders"}) ||
-			!slices.Equal(rows, f.list("SELECT count(*)::text FROM stego.stego_members")) {
-			t.Errorf("after the statements public holds %v", got)
-		}
-		f.serves(t)
-	})
-
 	t.Run("ST-SUP-RP14-LC29-T08 A policy, a view and a default that use a function of stego go on after the move, and the log names each function of an operator that has the old place", func(t *testing.T) {
 		f := newMovedFixture(t)
 		f.exec(`CREATE POLICY own ON public.orders AS RESTRICTIVE USING (tenant_id IN (SELECT * FROM public.stego_tenants_of('user:ann')));
@@ -431,7 +380,7 @@ CREATE FUNCTION mine.other() RETURNS bigint LANGUAGE sql AS 'SELECT count(*) FRO
 			t.Fatal(err)
 		}
 		defer conn.Close()
-		logs, _ := startCaptured(t, func() { err = runtimeSchema(ctx, conn, f.migration(nil), true) })
+		logs, _ := startCaptured(t, func() { err = moveRuntimeSchema(ctx, conn, f.migration(nil)) })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -502,18 +451,9 @@ func (f *movedFixture) useRoles(m *Migration) {
 func (f *movedFixture) serves(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	calls := 0
-	declared := parts(nil, &calls)
-	allParts(&declared)
-	declared.Workers.RetentionMonths = 1200
-	signing := authntest.NewKey(t, "k1")
-	svc, err := New(ctx, Settings{DatabaseURL: f.runtimeURL(), Issuer: memberIssuer, Audience: "todo",
-		KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: f.spice,
-		CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}, declared)
-	if err != nil {
+	if err := f.start(t); err != nil {
 		t.Fatalf("the service of this release on the moved database: %v", err)
 	}
-	t.Cleanup(func() { _ = svc.Close() })
 	db, err := sql.Open("pgx", f.runtimeURL())
 	if err != nil {
 		t.Fatal(err)
