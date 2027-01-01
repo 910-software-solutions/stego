@@ -85,6 +85,9 @@ Deployments:
   process, also while the start waits (see [A start that waits and a start that
   stops](#a-start-that-waits-and-a-start-that-stops)). A script that must know that the service serves reads
   `/readyz` or `/readyz/modes`, and not `/livez`.
+- A `browser-service` serves HTTPS and no plain HTTP, so its two probes have the scheme `HTTPS`. Kubernetes does not
+  check the certificate of a probe. If an overlay gives another service the certificate `STEGO_HTTP_TLS_CERT`, that
+  overlay must also patch `scheme: HTTPS` into each `httpGet` of the Deployments of the service.
 - `/readyz/modes` of the api pod tells whether the pod can take requests of the API: it reads the api mode only,
   which the pod runs, and not the worker and controller modes. Thus an outage of Kafka or of the audit sink does
   not remove the API from the endpoints of its Service. It answers 503 while the HTTP server does not accept, at

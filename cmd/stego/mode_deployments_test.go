@@ -80,6 +80,11 @@ func TestModeDeploymentsOfScaffolds(t *testing.T) {
 		}
 		if deployment := read(browser, "deploy/base/deployment.yaml"); strings.Contains(deployment, "--mode=") || !strings.Contains(deployment, "path: /readyz\n") {
 			t.Errorf("the browser-service Deployment selects modes or has another readiness:\n%s", deployment)
+		} else if strings.Count(deployment, "              scheme: HTTPS\n") != 2 {
+			t.Errorf("the probes of the browser-service, which serves HTTPS alone, do not use HTTPS:\n%s", deployment)
+		}
+		if deployment := read(project, "deploy/base/deployment.yaml"); strings.Contains(deployment, "scheme:") {
+			t.Errorf("the probes of a service with no Secret of its certificate have a scheme:\n%s", deployment)
 		}
 	})
 }
