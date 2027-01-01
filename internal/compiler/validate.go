@@ -101,6 +101,10 @@ func scopedAccessWarnings(service *types.ServiceDeclaration, projectDir string) 
 	return append(warnings, declaration.WorkerRelationWarnings(service, schema)...)
 }
 
+// serveGuests lets a service have guests (ST-DECL-EN32). It is false until the security reading of their runtime is done,
+// so validate refuses tenancy.guests in each service.
+var serveGuests = false
+
 // guestReachSettings gives what each share of the service opens to a guest (ST-DECL-INV134).
 func guestReachSettings(service *types.ServiceDeclaration, projectDir string) []declaration.Setting {
 	if service == nil || service.Tenancy == nil || service.Tenancy.Guests == nil {
@@ -785,8 +789,7 @@ func compositionFacts(input ReconcilerInput, svcDecl *types.ServiceDeclaration, 
 	}
 	facts.CollectionsUnserved = components != nil && !servesCollections(components)
 	facts.ComponentsUnresolved = components == nil
-	// The part of the runtime that admits a guest is not built yet (ST-DECL-EN32).
-	facts.GuestsUnserved = true
+	facts.GuestsUnserved = !serveGuests
 	facts.RateLimitsUnserved = components != nil && !countsRequests(names)
 	facts.RuntimeData = runtimeDataPath(len(svcDecl.Entities) == 0 && len(svcDecl.Commands) == 0 && len(svcDecl.Queries) == 0, names)
 	// The subject claim of the active auth provider, which verifies the person who opens a tenant (ST-DECL-INV113): the
