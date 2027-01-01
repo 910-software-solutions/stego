@@ -15,6 +15,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 
 	data "github.com/example/service/out/internal/api/data"
 	slots "github.com/example/service/out/slots"
@@ -38,7 +39,7 @@ var organizationsDeleteCommand = mustCommand(command.NewCommand(command.CommandS
 	Probe:        noProbe,
 	ChangeEvents: []command.ChangeEvents{{Entity: "Organization", Created: "user-management.organization.created", Updated: "user-management.organization.updated", Deleted: "user-management.organization.deleted"}},
 	Permission:   "edit",
-	Resource:     &command.Resource{Type: "organization", Token: "SELECT authz_token FROM public.organizations WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", ValidID: command.ValidUUID},
+	Resource:     &command.Resource{Type: "organization", Token: "SELECT authz_token FROM public.organizations WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE", ValidID: command.ValidUUID},
 }))
 
 // organizationsListQuery is the query of a list of organizations, on the list permission of Organization (ST-SUP-RP11-LC07).
@@ -76,8 +77,8 @@ func organizationsFromView(v data.OrganizationView) Organization {
 
 // organizationsPresented gives the response value of one Organization: its secret fields are cleared, so no response and no stored
 // response holds them.
-func organizationsPresented(v Organization) any {
-	return presentEntity(v, "Organization", v.ID, "/api/user-mgmt/v1/organizations"+"/"+v.ID)
+func organizationsPresented(v Organization, version int64) any {
+	return presentVersion(presentEntity(v, "Organization", v.ID, "/api/user-mgmt/v1/organizations"+"/"+v.ID), version)
 }
 
 // decodeOrganizations gives the Organization of a create, an update or an upsert body. Each member that is not kind, id, href or a
@@ -95,7 +96,7 @@ func decodeOrganizations(bodyBytes []byte) (Organization, error) {
 	unknown := ""
 	for member := range rawMap {
 		switch member {
-		case "kind", "id", "href", "name", "description":
+		case "kind", "id", "version", "href", "name", "description":
 		default:
 			if unknown == "" || member < unknown {
 				unknown = member
@@ -111,7 +112,7 @@ func decodeOrganizations(bodyBytes []byte) (Organization, error) {
 			return Organization{}, &invalidRequest{problem: BadRequest("kind must be Organization")}
 		}
 	}
-	for _, member := range []string{"id", "href"} {
+	for _, member := range []string{"id", "href", "version"} {
 		delete(rawMap, member)
 	}
 	if stripped, err := json.Marshal(rawMap); err == nil {
@@ -214,11 +215,11 @@ func (h *OrganizationsHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return idempotency.Response{}, err
 		}
 		persisted = Organization(created.Value())
-		response, err := json.Marshal(organizationsPresented(persisted))
+		response, err := json.Marshal(organizationsPresented(persisted, created.Version()))
 		if err != nil {
 			return idempotency.Response{}, err
 		}
-		return jsonResponse(http.StatusCreated, response), nil
+		return jsonResponse(http.StatusCreated, response, created.Version()), nil
 	})
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "create", "organization", "Organization", false, err)
@@ -255,23 +256,25 @@ func (h *OrganizationsHandler) Read(w http.ResponseWriter, r *http.Request) {
 		answerWaitFailure(w, r, err)
 		return
 	}
-	value, err := query.Run(r.Context(), h.rt.Queries, organizationsReadQuery, h.rt.boundQuery(r.Context(), b, organizationsReadQuery), id, func(ctx context.Context, id string, qh *query.Handle[struct{}]) (Organization, error) {
+	value, err := query.Run(r.Context(), h.rt.Queries, organizationsReadQuery, h.rt.boundQuery(r.Context(), b, organizationsReadQuery), id, func(ctx context.Context, id string, qh *query.Handle[struct{}]) (versioned[Organization], error) {
 		repo, err := query.Repo(qh, data.EntityOrganizationView())
 		if err != nil {
-			return Organization{}, err
+			return versioned[Organization]{}, err
 		}
 		loaded, err := repo.Get(ctx, id)
 		if err != nil {
-			return Organization{}, err
+			return versioned[Organization]{}, err
 		}
-		return organizationsFromView(loaded.Value()), nil
+		view := loaded.Value()
+		return versioned[Organization]{organizationsFromView(view), view.Version}, nil
 	})
 	if err != nil {
 		answerRead(w, r, "Organization", id, err)
 		return
 	}
+	rowversion.SetTag(w.Header(), value.version)
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(organizationsPresented(value))
+	_ = json.NewEncoder(w).Encode(organizationsPresented(value.value, value.version))
 }
 
 // Delete runs the generated command delete of organizations through Run, and answers 204 with no body (ST-SUP-RC20-OC32).
@@ -289,6 +292,11 @@ func (h *OrganizationsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, nil, id)
+	match := rowversion.Read(r.Header)
+	if err := match.Required(); err != nil {
+		h.rt.answerWrite(w, r, req, "delete", "organization", "Organization", true, err)
+		return
+	}
 	if err := h.rt.Commands.AwaitRevocationOn(w, r, b.Tenant, b.Principal); err != nil {
 		if errors.Is(err, command.ErrBadRequest) {
 			handleError(w, r, BadRequest("the Authz-Revocation-After header is not the identity of a revocation"))
@@ -311,6 +319,9 @@ func (h *OrganizationsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		}
 		stored := Organization(from.Value())
 		_ = stored
+		if err := match.Check(from.Version()); err != nil {
+			return idempotency.Response{}, err
+		}
 		if h.beforeDeleteGate != nil {
 			slotReq := &slots.BeforeDeleteRequest{
 				Entity:   "Organization",
@@ -346,7 +357,7 @@ func (h *OrganizationsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 // organizationsPage is one page of a list of organizations.
 type organizationsPage struct {
-	items []Organization
+	items []versioned[Organization]
 	next  query.Cursor
 	more  bool
 }
@@ -425,7 +436,8 @@ func (h *OrganizationsHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		page := organizationsPage{next: result.Next, more: result.More}
 		for _, item := range result.Items {
-			page.items = append(page.items, organizationsFromView(item.Value()))
+			view := item.Value()
+			page.items = append(page.items, versioned[Organization]{organizationsFromView(view), view.Version})
 		}
 		return page, nil
 	})
@@ -451,7 +463,7 @@ func (h *OrganizationsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]any, 0, len(page.items))
 	for _, item := range page.items {
-		items = append(items, selectFields(organizationsPresented(item), fields))
+		items = append(items, selectFields(organizationsPresented(item.value, item.version), fields))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	result := map[string]any{"kind": "OrganizationList", "size": len(items), "items": items}

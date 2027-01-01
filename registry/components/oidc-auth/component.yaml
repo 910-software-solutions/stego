@@ -8,7 +8,9 @@ name: oidc-auth
 # Version 0.4.0 takes the issuer and the audience from the deployment when the declaration states none (ST-SUP-Q311
 # (b)), can trust 1 to 10 sign-in providers with provider_list (ST-SUP-RC37-OC05), and takes the setting
 # STEGO_PUBLIC_URL (ST-SUP-Q312). It needs runtime v0.269.0.
-version: 0.4.0
+# Version 0.5.0 reads STEGO_AUTHN_COMPANY_DOMAIN and STEGO_AUTHN_COMPANY, the claims that tell the company of a sign-
+# in, for a join by a domain or a directory. It needs runtime v0.270.0.
+version: 0.5.0
 stage: ga
 output_namespace: internal/auth
 # The components that share the namespace internal/auth; each names this one too (ST-SUP-UC01-R02).

@@ -15,6 +15,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 
 	data "github.com/example/service/out/internal/api/data"
 )
@@ -24,11 +25,12 @@ var orgSettingsListQuery = mustQuery(query.NewListQuery("list", data.EntityOrgSe
 
 // orgSettingsUpsertCommand is the generated command of a upsert of org-settings (ST-SUP-RC20-OC37).
 var orgSettingsUpsertCommand = mustCommand(command.NewCommand(command.CommandSpec[struct{}]{
-	Name:         "upsert",
-	Writes:       []command.Declared{data.OrgSettingEntity, data.OrganizationEntity},
-	Probe:        noProbe,
-	ChangeEvents: []command.ChangeEvents{{Entity: "OrgSetting", Created: "user-management.org-setting.created", Updated: "user-management.org-setting.updated", Deleted: "user-management.org-setting.deleted"}, {Entity: "Organization", Created: "user-management.organization.created", Updated: "user-management.organization.updated", Deleted: "user-management.organization.deleted"}},
-	Lists:        []command.AnyList{orgSettingsUpsertKey},
+	Name:             "upsert",
+	Writes:           []command.Declared{data.OrgSettingEntity, data.OrganizationEntity},
+	Probe:            noProbe,
+	ChangeEvents:     []command.ChangeEvents{{Entity: "OrgSetting", Created: "user-management.org-setting.created", Updated: "user-management.org-setting.updated", Deleted: "user-management.org-setting.deleted"}, {Entity: "Organization", Created: "user-management.organization.created", Updated: "user-management.organization.updated", Deleted: "user-management.organization.deleted"}},
+	Lists:            []command.AnyList{orgSettingsUpsertKey},
+	StoredPermission: "edit",
 }))
 
 // orgSettingsUpsertKey finds the row of an upsert by org_id, key: its natural key, with its scope and implicit fields
@@ -70,8 +72,8 @@ func orgSettingsFromData(v data.OrgSetting) OrgSetting {
 
 // orgSettingsPresented gives the response value of one OrgSetting: its secret fields are cleared, so no response and no stored
 // response holds them.
-func orgSettingsPresented(v OrgSetting) any {
-	return presentEntity(v, "OrgSetting", v.ID, "/api/user-mgmt/v1/organizations/"+v.OrgID+"/orgsettings"+"/"+v.ID)
+func orgSettingsPresented(v OrgSetting, version int64) any {
+	return presentVersion(presentEntity(v, "OrgSetting", v.ID, "/api/user-mgmt/v1/organizations/"+v.OrgID+"/orgsettings"+"/"+v.ID), version)
 }
 
 // decodeOrgSettings gives the OrgSetting of a create, an update or an upsert body. Each member that is not kind, id, href or a
@@ -89,7 +91,7 @@ func decodeOrgSettings(bodyBytes []byte) (OrgSetting, error) {
 	unknown := ""
 	for member := range rawMap {
 		switch member {
-		case "kind", "id", "href", "org_id", "key", "value", "generation":
+		case "kind", "id", "version", "href", "org_id", "key", "value", "generation":
 		default:
 			if unknown == "" || member < unknown {
 				unknown = member
@@ -105,7 +107,7 @@ func decodeOrgSettings(bodyBytes []byte) (OrgSetting, error) {
 			return OrgSetting{}, &invalidRequest{problem: BadRequest("kind must be OrgSetting")}
 		}
 	}
-	for _, member := range []string{"id", "href", "generation"} {
+	for _, member := range []string{"id", "href", "version", "generation"} {
 		delete(rawMap, member)
 	}
 	if stripped, err := json.Marshal(rawMap); err == nil {
@@ -123,7 +125,7 @@ func decodeOrgSettings(bodyBytes []byte) (OrgSetting, error) {
 
 // orgSettingsPage is one page of a list of org-settings.
 type orgSettingsPage struct {
-	items []OrgSetting
+	items []versioned[OrgSetting]
 	next  query.Cursor
 	more  bool
 }
@@ -214,7 +216,8 @@ func (h *OrgSettingsHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		page := orgSettingsPage{next: result.Next, more: result.More}
 		for _, item := range result.Items {
-			page.items = append(page.items, orgSettingsFromView(item.Value()))
+			view := item.Value()
+			page.items = append(page.items, versioned[OrgSetting]{orgSettingsFromView(view), view.Version})
 		}
 		return page, nil
 	})
@@ -244,7 +247,7 @@ func (h *OrgSettingsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]any, 0, len(page.items))
 	for _, item := range page.items {
-		items = append(items, selectFields(orgSettingsPresented(item), fields))
+		items = append(items, selectFields(orgSettingsPresented(item.value, item.version), fields))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	result := map[string]any{"kind": "OrgSettingList", "size": len(items), "items": items}
@@ -294,6 +297,8 @@ func (h *OrgSettingsHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, "")
+	match := rowversion.Read(r.Header)
+	absentOnly := rowversion.AbsentOnly(r.Header)
 	var persisted OrgSetting
 	if err := h.rt.Commands.AwaitRevocationOn(w, r, b.Tenant, b.Principal); err != nil {
 		if errors.Is(err, command.ErrBadRequest) {
@@ -335,6 +340,26 @@ func (h *OrgSettingsHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 		}
 		inserts = len(found) == 0
 		if len(found) == 0 {
+			if match.Stated() {
+				{
+					refs, err := data.OrganizationRepository(ch)
+					if err != nil {
+						return idempotency.Response{}, err
+					}
+					parent, err := refs.Get(ctx, canonicalID(orgsetting.OrgID))
+					if err != nil {
+						return idempotency.Response{}, err
+					}
+					allowed, err := ch.Authz().Evaluate(ctx, "edit", parent, nil)
+					if err != nil {
+						return idempotency.Response{}, err
+					}
+					if !allowed {
+						return idempotency.Response{}, command.ErrNotFound
+					}
+				}
+				return idempotency.Response{}, rowversion.ErrChanged
+			}
 			id, err := uuid.NewV7()
 			if err != nil {
 				return idempotency.Response{}, err
@@ -357,11 +382,11 @@ func (h *OrgSettingsHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 				return idempotency.Response{}, err
 			}
 			persisted = orgSettingsFromData(created.Value())
-			response, err := json.Marshal(orgSettingsPresented(persisted))
+			response, err := json.Marshal(orgSettingsPresented(persisted, created.Version()))
 			if err != nil {
 				return idempotency.Response{}, err
 			}
-			return jsonResponse(http.StatusCreated, response), nil
+			return jsonResponse(http.StatusCreated, response, created.Version()), nil
 		}
 		from, err := repo.GetForUpdate(ctx, found[0].ID())
 		if err != nil {
@@ -379,6 +404,12 @@ func (h *OrgSettingsHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 		orgsetting.ID = stored.ID
 		if stored.OrgID != scope {
 			return idempotency.Response{}, command.ErrNotFound
+		}
+		if absentOnly {
+			return idempotency.Response{}, rowversion.ErrExists
+		}
+		if err := match.Check(from.Version()); err != nil {
+			return idempotency.Response{}, err
 		}
 		orgsetting.Generation = stored.Generation + 1
 		orgsetting.OrgID = scope
@@ -399,11 +430,11 @@ func (h *OrgSettingsHandler) Upsert(w http.ResponseWriter, r *http.Request) {
 			return idempotency.Response{}, err
 		}
 		persisted = orgSettingsFromData(updated.Value())
-		response, err := json.Marshal(orgSettingsPresented(persisted))
+		response, err := json.Marshal(orgSettingsPresented(persisted, updated.Version()))
 		if err != nil {
 			return idempotency.Response{}, err
 		}
-		return jsonResponse(http.StatusOK, response), nil
+		return jsonResponse(http.StatusOK, response, updated.Version()), nil
 	}
 	result, err := command.Run(r.Context(), h.rt.Commands, orgSettingsUpsertCommand, req, decodeOrgSettings, fill)
 	if inserts {

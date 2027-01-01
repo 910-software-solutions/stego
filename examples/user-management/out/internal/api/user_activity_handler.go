@@ -83,8 +83,8 @@ func userActivityFromData(v data.ActivityEntry) ActivityEntry {
 
 // userActivityPresented gives the response value of one ActivityEntry: its secret fields are cleared, so no response and no stored
 // response holds them.
-func userActivityPresented(v ActivityEntry) any {
-	return presentEntity(v, "ActivityEntry", v.ID, "/api/user-mgmt/v1/user-activity"+"/"+v.ID)
+func userActivityPresented(v ActivityEntry, version int64) any {
+	return presentVersion(presentEntity(v, "ActivityEntry", v.ID, "/api/user-mgmt/v1/user-activity"+"/"+v.ID), version)
 }
 
 // decodeUserActivity gives the ActivityEntry of a create, an update or an upsert body. Each member that is not kind, id, href or a
@@ -102,7 +102,7 @@ func decodeUserActivity(bodyBytes []byte) (ActivityEntry, error) {
 	unknown := ""
 	for member := range rawMap {
 		switch member {
-		case "kind", "id", "href", "source_type", "source_id", "action", "detail":
+		case "kind", "id", "version", "href", "source_type", "source_id", "action", "detail":
 		default:
 			if unknown == "" || member < unknown {
 				unknown = member
@@ -124,7 +124,7 @@ func decodeUserActivity(bodyBytes []byte) (ActivityEntry, error) {
 			return ActivityEntry{}, &invalidRequest{problem: Validation([]ValidationError{{Field: "source_type", Message: "the collection user-activity sets this field itself; leave it out or give the value of the collection"}})}
 		}
 	}
-	for _, member := range []string{"id", "href"} {
+	for _, member := range []string{"id", "href", "version"} {
 		delete(rawMap, member)
 	}
 	if stripped, err := json.Marshal(rawMap); err == nil {
@@ -205,11 +205,11 @@ func (h *UserActivityHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return idempotency.Response{}, err
 		}
 		persisted = userActivityFromData(created.Value())
-		response, err := json.Marshal(userActivityPresented(persisted))
+		response, err := json.Marshal(userActivityPresented(persisted, created.Version()))
 		if err != nil {
 			return idempotency.Response{}, err
 		}
-		return jsonResponse(http.StatusCreated, response), nil
+		return jsonResponse(http.StatusCreated, response, created.Version()), nil
 	})
 	if err != nil {
 		h.rt.answerWrite(w, r, req, "create", "activity_entry", "ActivityEntry", false, err)
@@ -224,7 +224,7 @@ func (h *UserActivityHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 // userActivityPage is one page of a list of user-activity.
 type userActivityPage struct {
-	items []ActivityEntry
+	items []versioned[ActivityEntry]
 	next  query.Cursor
 	more  bool
 }
@@ -296,7 +296,8 @@ func (h *UserActivityHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		page := userActivityPage{next: result.Next, more: result.More}
 		for _, item := range result.Items {
-			page.items = append(page.items, userActivityFromView(item.Value()))
+			view := item.Value()
+			page.items = append(page.items, versioned[ActivityEntry]{userActivityFromView(view), view.Version})
 		}
 		return page, nil
 	})
@@ -322,7 +323,7 @@ func (h *UserActivityHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]any, 0, len(page.items))
 	for _, item := range page.items {
-		items = append(items, selectFields(userActivityPresented(item), fields))
+		items = append(items, selectFields(userActivityPresented(item.value, item.version), fields))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	result := map[string]any{"kind": "ActivityEntryList", "size": len(items), "items": items}

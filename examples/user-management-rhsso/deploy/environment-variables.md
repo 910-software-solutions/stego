@@ -177,7 +177,7 @@ shows its name only: give its value through a secret of the platform.
 
 | Variable | Type | Required | Default | Secret | Allowed values | Example | Description |
 |---|---|---|---|---|---|---|---|
-| `CORS_ALLOWED_HEADERS` | list | no | `Content-Type,Authorization` | no | - | `Content-Type,Authorization,X-Request-Id` | The request headers that cross-origin requests may send. When it has no value, the API allows Content-Type and Authorization. |
+| `CORS_ALLOWED_HEADERS` | list | no | `Content-Type,Authorization,If-Match,If-None-Match` | no | - | `Content-Type,Authorization,If-Match,If-None-Match,X-Request-Id` | The request headers that cross-origin requests may send. When it has no value, the API allows Content-Type, Authorization and If-Match. |
 | `CORS_ALLOWED_METHODS` | list | no | `GET,POST,PATCH,PUT,DELETE,OPTIONS` | no | - | `GET,POST` | The HTTP methods that cross-origin requests may use. When it has no value, the API allows GET, POST, PATCH, PUT, DELETE and OPTIONS. |
 | `CORS_ALLOWED_ORIGINS` | list | no | none | no | - | `https://app.example.com,https://admin.example.com` | The origins that may send cross-origin requests. When it has no value, the API sets no CORS header. |
 
@@ -191,6 +191,8 @@ shows its name only: give its value through a secret of the platform.
 | `JWK_CERT_URL` | url | no | `https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/certs` | no | - | `https://sso.redhat.com/auth/realms/redhat-external/protocol/openid-connect/certs` | The HTTPS URL of the key set of Red Hat SSO. When it has no value, the verifier uses the jwk_cert_url setting. |
 | `STEGO_AUTHN_AUDIENCE` | string | no | `user-management` | no | - | `my-service` | The audience that each bearer token must name, which must be equal to the audience setting. When it has no value, the verifier uses the audience setting. |
 | `STEGO_AUTHN_CA_FILE` | path | no | none | no | - | `/etc/stego/authn/ca.crt` | A PEM file of certificate authorities that the verifier adds to the system roots, unless the component states a CA file. When it has no value, the verifier uses the system roots. |
+| `STEGO_AUTHN_COMPANY` | string | no | none | no | - | `tid` | The claim that tells the companies of the sign-in provider apart, when it signs in the people of more than one. The directory of a company then holds for that company only. |
+| `STEGO_AUTHN_COMPANY_DOMAIN` | string | no | none | no | - | `claim=hd` | What proves the company domain of a sign-in, for a join by domain: claim=\<claim\>, email=\<claim\>,verified=\<claim\>, or only=\<domain\>. Never name a claim that a user can write. |
 | `STEGO_AUTHN_ISSUER` | url | no | `https://sso.example.com/auth/realms/example` | no | - | `https://sso.example.com/realms/main` | The issuer that each bearer token must name, which must be equal to the issuer setting. When it has no value, the verifier uses the issuer setting. |
 | `STEGO_AUTHN_KEYS_FILE` | path | no | none | no | - | `/etc/stego/authn/keys.json` | The file of the key set of the issuer. Give it or STEGO_AUTHN_KEYS_URL when the component states no key file and no discovery. |
 | `STEGO_AUTHN_KEYS_URL` | url | no | none | no | - | `https://sso.example.com/realms/main/certs` | The HTTPS URL of the key set of the issuer. Give it or STEGO_AUTHN_KEYS_FILE when the component states no key file and no discovery. |
@@ -214,6 +216,10 @@ shows its name only: give its value through a secret of the platform.
 
 | Variable | Type | Required | Default | Secret | Allowed values | Example | Description |
 |---|---|---|---|---|---|---|---|
+| `STEGO_GUEST_SHARES_PER_TENANT` | integer | no | none | no | 1 to 1000 | `200` | For a service with guests: the most shares of one person in one tenant. The default is 100. |
+| `STEGO_GUEST_TENANTS` | integer | no | none | no | 1 to 5000 | `2000` | For a service with guests: the most tenants in which one person holds a share. The default is 1,000. |
+| `STEGO_JOIN_DOMAIN_LAPSE` | string | no | none | no | - | `168h` | The time with no sight of the TXT record that ends a domain, at most 720h. The default is 168h, 7 days. |
+| `STEGO_JOIN_DOMAIN_SIGHT` | string | no | none | no | - | `24h` | The most time since the TXT record of a domain was last seen for a person to join by it, 4h or more. The default is 24h. |
 | `STEGO_PROVISIONING_OPENERS` | string | no | none | no | - | `everyone` | The people who may open a tenant, for tenancy.provisioning.opener: none, everyone, or a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are. |
 | `STEGO_PROVISIONING_OPENERS_FILE` | path | no | none | no | - | `/etc/stego/provisioning/openers` | The file that holds the value of STEGO_PROVISIONING_OPENERS. Give it or STEGO_PROVISIONING_OPENERS, not the two. |
 | `STEGO_PROVISIONING_OPERATORS` | string | no | none | no | - | `[{"subject": "ann"}]` | The operators of the service, for tenancy.provisioning.operator: a JSON list of 1 to 1000 persons. When it has no value, the migration job leaves them as they are. |

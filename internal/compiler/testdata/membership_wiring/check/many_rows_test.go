@@ -17,8 +17,8 @@ import (
 // TestManyRows runs many lists of persons who hold many documents in another tenant, while ann reads one document.
 func TestManyRows(t *testing.T) {
 	f := start(t)
-	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
-	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
+	f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
+	f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
 	heavy := []string{"hal", "ida", "jon", "kim", "lea"}
 	t.Run("ST-SUP-RP11-LC32-T06 The reads of a person stay fast and none fails, while persons with many rows in another tenant run many lists at one time", func(t *testing.T) {
 		shop := ""
@@ -57,12 +57,9 @@ func TestManyRows(t *testing.T) {
 						Resource: &v1.ObjectReference{ObjectType: "document", ObjectId: part([]byte("another")) + "/" + part([]byte(person+strconv.Itoa(1000*first+i)))}, Relation: "owner",
 						Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: f.subject(person)}}}})
 				}
-				_, err := f.spice.WriteRelationships(f.ctx, &v1.WriteRelationshipsRequest{Updates: updates})
-				must(t, err)
+				f.relate(updates...)
 			}
 		}
-		// SpiceDB may answer from a state some seconds before the last write.
-		time.Sleep(7 * time.Second)
 		list := func(person string) answer { return in(person, http.MethodGet, "/documents", "") }
 		f.eventually("the list of hal", func() bool { return list("hal").status == http.StatusOK })
 

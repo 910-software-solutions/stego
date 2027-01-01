@@ -20,8 +20,10 @@ import (
 
 func TestGuests(t *testing.T) {
 	f := start(t)
-	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
-	f.eventually("the grant to open a tenant", func() bool { return f.open(f.b, "zoe").status == http.StatusCreated })
+	f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
+	if a := f.open(f.b, "zoe"); a.status != http.StatusCreated {
+		t.Fatalf("the opening of zoe answered %d %s", a.status, a.text)
+	}
 	openTenant := func(sub string) string {
 		a := f.open(f.a, sub, "Prefer: wait=20")
 		if a.status != http.StatusCreated {
@@ -178,10 +180,9 @@ func TestGuests(t *testing.T) {
 		give("gil", first, "partner")
 		give("gil", second, "reader")
 		// Each member of the tenant may now view the closed row, by the wildcard of their type.
-		_, err := f.spice.WriteRelationships(f.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
+		f.relate(&v1.RelationshipUpdate{Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "document", ObjectId: f.resource("document", closed)}, Relation: "viewer",
-				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: "*"}}}}}})
-		must(t, err)
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: "*"}}}})
 
 		// A partner writes under the row, changes their own note and not that of another person.
 		own := note(f.b, "gus", first, "by gus")
