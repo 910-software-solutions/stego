@@ -424,6 +424,29 @@ func TestTreeGuestsWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestTreeGuests", treeGuestsChecks)
 }
 
+// trashGuestsService is the service of treeGuestsService whose documents have a trash with an end.
+var trashGuestsService = strings.NewReplacer(
+	"    tree: {parent: parent_id, max_depth: 8}\n", "    tree: {parent: parent_id, max_depth: 8}\n    trash: {keep_for: 30d}\n",
+	"permissions: {create: create_document, read: view, update: edit, delete: remove, list: view}", "permissions: {create: create_document, read: view, update: edit, delete: remove, list: view, trash: remove, restore: remove}",
+	"    entity: Document\n    operations: [create, read, update, delete, list]", "    entity: Document\n    operations: [create, read, update, delete, list, trash, restore]",
+).Replace(treeGuestsService)
+
+// trashGuestsChecks are the checks of the generated service that TestTrashGuestsWiring runs.
+var trashGuestsChecks = []string{
+	"ST-SUP-RP04-LC23-T19 The end of the time in the trash ends the shares, the invitations and the stored answers of the guests of the document, of the document below it and of the note that follows, and a document with time left keeps its share",
+}
+
+// The proof of the end of the shares of the rows whose time in the trash has ended: the controller deletes the row in the
+// trash as the role of the service, and the outbox worker the rows below it as the worker role.
+func TestTrashGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, treeGuestsSchema, trashGuestsService)
+	checkMembership(t, p, binary, "TestTrashGuests", trashGuestsChecks)
+}
+
 // wideGuestsService and wideGuestsSchema are the service of guestsService with the other parts that a request of a guest can
 // meet: members, a file on each of two entities, who changed and who viewed a row, an upsert, and a command that leaves a
 // message for a worker. A partner may use the command and read who changed the row.
