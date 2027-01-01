@@ -678,6 +678,7 @@ func TestRounds(t *testing.T) {
 				if n := env.scalar(t, "SELECT count(*) FROM stego_outbox.messages WHERE state = 'done' AND kind = 'authz.touch'"); n != "0" {
 					t.Fatalf("%s: the grant is done before the relay stopped", stage)
 				}
+				env.endLeases(t)
 			}
 			env.startWorker(t, env.relay(t, db.provider))
 			env.waitAll(t, outbox.Done)
