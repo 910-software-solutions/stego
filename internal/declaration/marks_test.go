@@ -261,6 +261,23 @@ func TestMarkWarnings(t *testing.T) {
 			t.Errorf("the upsert key of another entity is a rule of the tree: %s", rule)
 		}
 	})
+	t.Run("ST-DECL-INV128-T R: a child entity of an entity with trash is refused for a rule that is wider than the rows of one parent, and accepted with its rules inside the parent, with an archive alone and with a resource type of its own", func(t *testing.T) {
+		const text = "{name: text, type: string, max_length: 255}"
+		child := change(t, marksOf(t, treeService), "collections:\n", "  - name: Line\n    references:\n      node_id: {permission: edit}\n    fields:\n      - {name: node_id, type: ref, to: Node}\n      - "+text+"\ncollections:\n")
+		expectAccepted(t, checkTD03(t, child, treeSchema))
+		expectAccepted(t, checkTD03(t, change(t, child, text, "{name: text, type: string, max_length: 255, unique_composite: [node_id, text]}"), treeSchema))
+		expectAccepted(t, checkTD03(t, child+"invariants:\n  - {name: one_text, kind: unique, on: Line, by: [node_id, text]}\n", treeSchema))
+		for rule, service := range map[string]string{
+			"the unique field text":  change(t, child, text, "{name: text, type: string, max_length: 255, unique: true}"),
+			"the invariant one_text": child + "invariants:\n  - {name: one_text, kind: unique, on: Line, by: [text]}\n",
+		} {
+			wantMarkFault(t, markFaults(t, service, treeSchema), "entities[2].fields[0]", `entity "Line" is a child entity of Node`, rule+" is wider than the rows of one Node", `put "node_id" in the key of the rule`)
+			archive := change(t, change(t, change(t, service, "    trash: {keep_for: 30d}\n", ""), ", trash: edit, restore: edit", ""), ", trash, restore, list_trash", "")
+			if faults := markFaults(t, archive, treeSchema); len(faults) != 0 {
+				t.Errorf("%s: an archive alone is refused: %+v", rule, faults)
+			}
+		}
+	})
 	t.Run("ST-DECL-INV128-T H: a trash and an archive that cannot take the rows below a row with it are warned about, with the reason and the fix", func(t *testing.T) {
 		both := marksOf(t, treeService)
 		const edit, remove = "permission edit = editor + remove + parent->edit", "permission remove = owner + space->add + parent->remove"
