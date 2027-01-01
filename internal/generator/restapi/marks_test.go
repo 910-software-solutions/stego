@@ -53,4 +53,7 @@ func TestMarkService(t *testing.T) {
 	if err != nil {
 		t.Errorf("the checks of the generated service failed: %v\n%s", err, output)
 	}
+	if n := strings.Count(output, "--- PASS: TestMarks/"); n < 7 {
+		t.Errorf("%d checks of the generated service passed, want each of them:\n%s", n, output)
+	}
 }

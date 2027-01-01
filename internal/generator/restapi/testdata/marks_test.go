@@ -51,14 +51,14 @@ const (
 
 var tables = []string{"spaces", "nodes", "notes"}
 
-// people is the decision provider: the tokens of a subject are its name.
-type people struct{}
+// people is the decision provider: the name of each subject by its ID.
+type people map[string]string
 
-func (people) allowed(r authz.EvaluationRequest) bool {
-	switch {
-	case strings.Contains(r.Subject.ID, "editor"):
+func (p people) allowed(r authz.EvaluationRequest) bool {
+	switch p[r.Subject.ID] {
+	case "editor":
 		return true
-	case strings.Contains(r.Subject.ID, "reader"):
+	case "reader":
 		return r.Action.Name == "view"
 	}
 	return false
@@ -174,7 +174,8 @@ func start(t *testing.T) *env {
 	must(t, err)
 	writer, err := audit.NewWriter(auditOutbox{q: queue}, nil)
 	must(t, err)
-	az, err := authz.New(authz.Config{Provider: people{}, DB: pool, Schema: "authz", Outbox: queue})
+	decide := people{}
+	az, err := authz.New(authz.Config{Provider: decide, DB: pool, Schema: "authz", Outbox: queue})
 	must(t, err)
 	settings := audit.Settings{Level: audit.LevelChange, PII: audit.PIIKeep}
 	probes := probe.NewRecorder(nil)
@@ -192,6 +193,14 @@ func start(t *testing.T) *env {
 	must(t, err)
 	verifier, err := authn.New(authn.Settings{Issuer: issuer, Audience: audience, TenantClaim: "tenant", ProblemCode: "CRUD", Keys: keys})
 	must(t, err)
+
+	for _, name := range []string{"editor", "reader", "nobody"} {
+		id, err := verifier.Verify(e.ctx, e.token(name))
+		must(t, err)
+		person, err := authz.Person("user", id)
+		must(t, err)
+		decide[person.Subject().ID] = name
+	}
 
 	spaces, nodes, all := api.NewSpacesHandler(rt, nil), api.NewSpaceNodesHandler(rt, slots.NewValidateGate(numberGate{})), api.NewAllNodesHandler(rt)
 	mux := http.NewServeMux()
@@ -235,15 +244,19 @@ type reply struct {
 	body   map[string]any
 }
 
+func (e *env) token(subject string) string {
+	claims := authntest.Claims(issuer, audience, subject, time.Now())
+	claims["tenant"], claims["exp"] = tenantID, time.Now().Add(time.Hour).Unix()
+	return authntest.Mint(e.t, authntest.Header("k1"), claims, e.key)
+}
+
 // send sends a request of subject. tag is the version for If-Match, or empty for none.
 func (e *env) send(subject, method, path, tag, body string, headers ...string) reply {
 	t := e.t
 	t.Helper()
-	claims := authntest.Claims(issuer, audience, subject, time.Now())
-	claims["tenant"], claims["exp"] = tenantID, time.Now().Add(time.Hour).Unix()
 	request, err := http.NewRequest(method, e.server.URL+"/api/v1"+path, strings.NewReader(body))
 	must(t, err)
-	request.Header.Set("Authorization", "Bearer "+authntest.Mint(t, authntest.Header("k1"), claims, e.key))
+	request.Header.Set("Authorization", "Bearer "+e.token(subject))
 	if method == http.MethodPost || method == http.MethodPatch {
 		request.Header.Set("Idempotency-Key", `"`+uuid.NewString()+`"`)
 	}
@@ -315,6 +328,7 @@ func TestMarks(t *testing.T) {
 	s := space("one")
 	base := "/spaces/" + s + "/nodes"
 	t.Run("ST-SUP-RC20-OC75-T40 A trash and a restore name the version, answer the row, and the row is not there in between", func(t *testing.T) {
+		e.t = t
 		path, id := e.node(s, "", "a", "A-1")
 		read := e.send("editor", "GET", path, "", "").is(200, "")
 		e.send("editor", "POST", path+"/trash", "", "").is(428, "row.version_required")
@@ -346,6 +360,7 @@ func TestMarks(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC20-OC75-T41 A retry of a trash with the same key gets the first answer, and a delete takes a row in the trash", func(t *testing.T) {
+		e.t = t
 		path, _ := e.node(s, "", "b", "B-1")
 		first := e.send("editor", "POST", path+"/trash", `"1"`, "", "Idempotency-Key", `"retry-b"`).is(200, "")
 		again := e.send("editor", "POST", path+"/trash", `"1"`, "", "Idempotency-Key", `"retry-b"`).is(200, "")
@@ -362,6 +377,7 @@ func TestMarks(t *testing.T) {
 		e.send("editor", "DELETE", "/all-nodes/"+id, tag, "").is(204, "")
 	})
 	t.Run("ST-SUP-RC20-OC75-T42 A restore of a taken value is refused with the field, and takes a new value that the slot allows", func(t *testing.T) {
+		e.t = t
 		path, _ := e.node(s, "", "c", "C-1")
 		tag := e.send("editor", "POST", path+"/trash", `"1"`, "").is(200, "").tag()
 		e.node(s, "", "c2", "C-1")
@@ -382,6 +398,7 @@ func TestMarks(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC20-OC75-T43 A folder goes with all in it, and its restore names each taken row and takes new values for them", func(t *testing.T) {
+		e.t = t
 		folder, folderID := e.node(s, "", "d", "")
 		child, childID := e.node(s, folderID, "d1", "D-1")
 		tag := e.send("editor", "POST", folder+"/trash", `"1"`, "").is(200, "").tag()
@@ -405,6 +422,7 @@ func TestMarks(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC20-OC75-T44 An archived row is read-only and out of the lists, and a row below it tells that it is inherited", func(t *testing.T) {
+		e.t = t
 		folder, folderID := e.node(s, "", "f", "F-1")
 		child, childID := e.node(s, folderID, "f1", "")
 		e.send("editor", "POST", folder+"/unarchive", `"1"`, "").is(409, "row.not_archived")
@@ -446,6 +464,7 @@ func TestMarks(t *testing.T) {
 		e.send("editor", "PATCH", child, below.tag(), `{"name":"x"}`).is(200, "")
 	})
 	t.Run("ST-SUP-RC20-OC75-T45 The list of the trash gives the last row first, by pages, to who may restore, and takes no order", func(t *testing.T) {
+		e.t = t
 		other := space("two")
 		nodes := "/spaces/" + other + "/nodes"
 		var want []string
@@ -471,6 +490,7 @@ func TestMarks(t *testing.T) {
 		e.send("editor", "GET", nodes+"/trash?cursor=x", "", "").is(400, "")
 	})
 	t.Run("ST-SUP-RC20-OC75-T46 A path through a parent in the trash is not there, and the parent comes back with its rows", func(t *testing.T) {
+		e.t = t
 		parent := space("three")
 		path, _ := e.node(parent, "", "q", "")
 		tag := e.send("editor", "POST", "/spaces/"+parent+"/trash", `"1"`, "").is(200, "")
