@@ -71,6 +71,14 @@ func TestStartable(t *testing.T) {
 				!strings.Contains(source.String(), fmt.Sprintf("{Schema: \"public\", Name: %q,", name)) {
 				t.Errorf("the generated code does not make the table public.%s of the entity %s and name it in the schema manifest", name, entity)
 			}
+			// The move of an older database knows the table of an entity by these columns (ST-SUP-RP14-LC29).
+			_, text, _ := strings.Cut(source.String(), "CREATE TABLE public.\""+name+"\" (")
+			text, _, _ = strings.Cut(text, ");")
+			for _, column := range []string{"id", "created_time", "updated_time"} {
+				if !strings.Contains(text, "\""+column+"\" ") {
+					t.Errorf("the table of the entity %s has no column %s:\n%s", entity, column, text)
+				}
+			}
 			if !slices.ContainsFunc(wiring.DatabaseAccess, func(o gen.DatabaseObject) bool { return o.Schema == "public" && o.Name == name }) {
 				t.Errorf("the runtime role gets no grant on public.%s", name)
 			}

@@ -457,6 +457,7 @@ archetype does not have the change.
 | 3.366.0 | 1.366.0 | 1.366.0 | A service with `tenancy.members` has a way back for a person who lost their sign-in. An administrator of their tenant makes a recovery, and the person adds a new sign-in to their account with its secret. Each older sign-in of the account ends then. It works only for a person who is in that one tenant. `tenancy.members.recovery_wait` sets how long a recovery waits before it is good; the default is no wait. See [Give a person their account back](tenant-members.md#give-a-person-their-account-back). | Run `stego apply`, and let the migration Job finish: it adds the table `stego_recoveries`. No change of the declaration is needed. STEGO sends no message about a recovery, so show `open_recovery` and `recovery` of `GET <base path>/stego/my-account` in your app. |
 | 3.366.0 | 1.366.0 | 1.366.0 | A reference can declare `follows: true`: a delete of a project then takes its tasks and their comments with it, with no limit on their number. The rows are gone for each caller at the answer of the delete, and a worker deletes them in steps. With no `follows`, a delete is refused with 409 `reference.in_use` as before. A service that declares none keeps its tables and its answers. | None to upgrade. To use it on tables with rows, declare a `follows` step (see [Follows steps](schema-changes.md#follows-steps) and [Rows that go with another row](follows.md)). |
 | 3.366.0 | 1.366.0 | 1.366.0 | The schema change `unfollows` takes `follows: true` off a reference in two releases. The first one refuses the delete of a row with such rows, with 409 `reference.in_use`, and ends each delete that began before. The migration job of the second one refuses while a deleted row is left. An entity or a reference that an add step brought can now get a `follows` or a `tree` step in a later release; `stego validate` refused this before. | None to upgrade. To switch `follows` off, see [Unfollows steps](schema-changes.md#unfollows-steps). |
+| the next stego release | the next stego release | the next stego release | **Breaking for each database.** The tables of stego move from the schema `public` to the schema `stego`, and `public` holds only your entities. So an entity can have any name, such as `Lease`. The migration Job of this version stops on a database of a release before, with the fault `runtime_schema.not_moved`, before it changes anything. | Stop the service for a short time and let the Job move the tables, once for each database. See [Move the tables of stego to their own schema](#move-the-tables-of-stego-to-their-own-schema). A new database needs nothing. |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -760,6 +761,54 @@ membership of the administrator is accepted.
 When the Job still stops, its failure record names the fault class. See the
 list of what the check needs in the README of the component
 [browser-backend](../registry/components/browser-backend/README.md).
+
+## Move the tables of stego to their own schema
+
+Do this once for each database that a release before the schema `stego` made.
+A new database needs no step.
+
+Why: stego had its own tables, such as the tenant list, the members and the
+audit log, in the schema `public` beside the tables of your entities. An entity
+could not have the name of one of them. They are now in the schema `stego`
+(ST-SUP-RP14-LC29), and `public` holds only your entities. See [The schemas of
+the database](delivery.md#the-schemas-of-the-database).
+
+Without this step the migration Job stops before it changes anything, also in
+SpiceDB. Its failure record has the fault `runtime_schema.not_moved`, and the
+line `migrate.step.refused` before it names each table. The new pods stay alive
+and not ready, and the pods of the release before go on.
+
+The service must stop for the move, because the release before reads the tables
+at their old place. The move itself copies no row, so it takes seconds, also for
+a large database. Do the steps in this order:
+
+1. Find the SQL of your own that names a table of stego in `public`, such as a
+   report, a dashboard or a fill. Write the new schema there:
+   `public.audit_event` becomes `stego.audit_event`. A login of your own also
+   needs `GRANT USAGE ON SCHEMA stego TO <login>` after the move. Its grants on
+   the tables stay.
+2. Make a backup of the database, and make sure that you can restore it. See
+   [Restore from a backup](operations.md#restore-from-a-backup).
+3. Scale each Deployment of the service to zero, and wait until its pods are
+   gone.
+4. Set `STEGO_MIGRATION_MOVE_TABLES` to `1` in the ConfigMap `<service>-config`,
+   and run the migration Job of the new release. It writes the line
+   `migrate.runtime_schema.moved` with the count of the tables. The Job moves all
+   tables in one transaction: when it fails, the database is as it was before.
+5. Deploy the new release. You can take the setting away or keep it: on a
+   database that is moved, it changes nothing.
+
+To go back to the release before, restore the backup. The pods and the migration
+Job of that release cannot use the moved database.
+
+The Job can refuse the move, with no change of the database:
+
+| Fault | What it means | What to do |
+|---|---|---|
+| `runtime_schema.release_running` | A process of the service runs. | Do step 3 again. A pod that ended without a clean stop counts for three more report periods, which is less than a minute. |
+| `runtime_schema.unknown_table` | A table or a view in `public` has the name of a table of stego. It is not one, and it is not the table of an entity. | Look who made it. Rename it or move it to another schema. |
+| `runtime_schema.two_places` | A table is in `public` and in `stego`, such as after the Job of an older release ran on a moved database. | Compare the rows, keep the table that the service uses, and remove the other one. |
+| `runtime_schema.foreign_owner` | A schema `stego` of another owner is there. | Give it to the owner role of the service, or remove it when it is empty. |
 
 ## Give the base path a version
 

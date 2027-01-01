@@ -125,8 +125,8 @@ func TestLiveRegistryLoadsAllArchetypeComponents(t *testing.T) {
 	if pg == nil {
 		t.Fatal("Component(postgres-adapter) returned nil")
 	}
-	if pg.Version != "7.4.0" {
-		t.Errorf("postgres-adapter Version = %q, want %q", pg.Version, "7.4.0")
+	if pg.Version != "7.5.0" {
+		t.Errorf("postgres-adapter Version = %q, want %q", pg.Version, "7.5.0")
 	}
 
 	otel := reg.Component("otel-tracing")
