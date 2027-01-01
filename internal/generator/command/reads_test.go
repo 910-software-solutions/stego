@@ -156,8 +156,8 @@ func TestCommandReads(t *testing.T) {
 			names = append(names, methods.At(i).Obj().Name())
 		}
 		sort.Strings(names)
-		if got := strings.Join(names, " "); got != "Get List" {
-			t.Errorf("the reader of Order has the methods %s, want Get List", got)
+		if got := strings.Join(names, " "); got != "Get List With" {
+			t.Errorf("the reader of Order has the methods %s, want Get List With", got)
 		}
 	})
 

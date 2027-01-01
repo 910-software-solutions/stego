@@ -375,6 +375,7 @@ modes, is one string with its names joined by commas. Before, the fields were at
   | `migrate.tables` | `schema_change.foreign_key_broken` | the foreign key | A row breaks the key of a `within` step or of a `tree` step (SQLSTATE 23503). |
   | `migrate.tables` | `schema_change.removals_pending` | `stego_schema.releases` | The contract step of an `unfollows` finds deleted rows that the worker did not delete yet (cause `refused`, ST-SUP-RC01-OC61). See [Unfollows steps](schema-changes.md#unfollows-steps). |
   | `migrate.tables` | `schema_change.tree_broken` | the table | Rows of the table of a `tree` step name their parents in a circle, or are deeper than the `max_depth` of the tree (cause `refused`, ST-SUP-RC01-OC59). |
+  | `migrate.tables` | `schema_change.rows_marked` | the table | An `untrash` or `unarchive` step finds rows of a tenant that are still in the trash or in the archive (cause `refused`, ST-SUP-RC01-OC60). The message gives how many. Bring these rows back or remove them with the release before, then run the job again. |
 
 ### A start that waits and a start that stops
 

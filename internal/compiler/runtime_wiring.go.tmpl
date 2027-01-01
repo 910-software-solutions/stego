@@ -22,7 +22,7 @@ import (
 {{if .Versions}}	"github.com/910-software-solutions/stego/registry/runtime/apiversion"
 {{end}}	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	stegoauthz "github.com/910-software-solutions/stego/registry/runtime/authz"
-{{- if or .API .Commands .Members .Trees .Guests}}
+{{- if or .API .Commands .Members .Trees .Trash .Children .Guests}}
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 {{- end}}
 {{- if .Files}}
@@ -272,7 +272,8 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- range .Guests.Entities}}
 				{{printf "%q" .ID}}: {ResourceType: {{printf "%q" .ResourceType}}, Relations: []string{ {{- range $i, $r := .Relations}}{{if $i}}, {{end}}{{printf "%q" $r}}{{end -}} },
 					GivenBy: map[string]string{ {{- range $i, $g := .Gives}}{{if $i}}, {{end}}{{printf "%q" $g.Name}}: {{printf "%q" $g.GivenBy}}{{end -}} },
-					LockRow: {{printf "%q" .LockRow}}},
+					LockRow: {{printf "%q" .LockRow}}{{if .Marks}},
+					Marks: {{printf "%q" .Marks}}{{end}}},
 {{- end}}
 			},
 			MaxGuests: {{.Guests.MaxGuests}}, MaxPeople: {{.Guests.MaxPeople}},
@@ -369,6 +370,9 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- end}}
 			},
 			TreeTables: []string{ {{- range $i, $t := .Trees}}{{if $i}}, {{end}}{{printf "%q" $t.Table}}{{end -}} },
+{{- if .ChildTables}}
+			ChildTables: []string{ {{- range $i, $t := .ChildTables}}{{if $i}}, {{end}}{{printf "%q" $t}}{{end -}} },
+{{- end}}
 {{- if .TreeAttempts}}
 			TreeAttempts: true,
 {{- end}}
@@ -408,6 +412,22 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 			Scans: []command.CheckedField{ {{- range $i, $s := .Files.Scans}}{{if $i}}, {{end}}{{$s}}{{end -}} },
 			{{.Files.ScanEvents}}{{else}}{{if .Files.ObjectStorage}},
 			{{end}}{{end}}},
+{{- end}}
+{{- if .Trash}}
+		// The entities whose rows the controller deletes when their time in the trash has ended (ST-SUP-RP10-LC76).
+		Trash: []command.TrashPurge{
+{{- range .Trash}}
+			{Entity: {{.Value}}{{if .Deleted}}, Deleted: {{printf "%q" .Deleted}}{{end}}},
+{{- end}}
+		},
+{{- end}}
+{{- if .Children}}
+		// The child entities whose rows go with a row that is deleted from the trash (ST-SUP-RP10-LC76).
+		Children: []command.Child{
+{{- range .Children}}
+			{Entity: {{.Value}}{{if .Deleted}}, Deleted: {{printf "%q" .Deleted}}{{end}}},
+{{- end}}
+		},
 {{- end}}
 {{- if .Seals}}
 		// The readable secret fields whose seal step is open, which the controller seals (ST-SUP-RP10-LC50).

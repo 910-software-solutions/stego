@@ -1051,7 +1051,7 @@ func treeGrants(p *Parts) []tableGrant {
 		return nil
 	}
 	var grants []tableGrant
-	for _, table := range p.Workers.TreeTables {
+	for _, table := range slices.Concat(p.Workers.TreeTables, p.Workers.ChildTables) {
 		grants = append(grants, tableGrant{schema: "public", table: table, privileges: []string{"SELECT", "DELETE"}})
 	}
 	if p.Workers.TreeAttempts {
@@ -1112,7 +1112,7 @@ func workerGrants(m Migration) (tables, floor string, err error) {
 			return "", "", fmt.Errorf("the consumer table %q is not a table that the runtime role gets a grant on", table)
 		}
 	}
-	for _, table := range m.Parts.Workers.TreeTables {
+	for _, table := range slices.Concat(m.Parts.Workers.TreeTables, m.Parts.Workers.ChildTables) {
 		if !sqlName.MatchString(table) || !runtimeTables[quote("public")+"."+quote(table)] {
 			return "", "", fmt.Errorf("the table %q of a tree is not a table that the runtime role gets a grant on", table)
 		}

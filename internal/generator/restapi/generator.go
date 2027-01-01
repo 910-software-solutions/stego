@@ -258,7 +258,7 @@ func (g *Generator) Generate(ctx gen.Context) ([]gen.File, *gen.Wiring, error) {
 	files = append(files, routerFile)
 
 	// Generate errors file with RFC 9457 Problem Details support.
-	errorsFile, err := generateErrors(ctx.OutputNamespace, ctx.ServiceName, ctx.ErrorTypeBase, len(ctx.EarlierVersions) > 0)
+	errorsFile, err := generateErrors(ctx.OutputNamespace, ctx.ServiceName, ctx.ErrorTypeBase, len(ctx.EarlierVersions) > 0, marked(ctx.Entities))
 	if err != nil {
 		return nil, nil, fmt.Errorf("generating errors: %w", err)
 	}
@@ -655,7 +655,7 @@ func deriveErrorPrefix(serviceName string) string {
 // generateErrors produces the errors.go file with RFC 9457 Problem Details
 // types, error constructors, and a handleError function for serialization.
 // runtime.go declares MaxRequestBody.
-func generateErrors(ns string, serviceName string, errorTypeBase string, versioned bool) (gen.File, error) {
+func generateErrors(ns string, serviceName string, errorTypeBase string, versioned, marks bool) (gen.File, error) {
 	var buf bytes.Buffer
 
 	prefix := deriveErrorPrefix(serviceName)
@@ -683,6 +683,9 @@ func generateErrors(ns string, serviceName string, errorTypeBase string, version
 	fmt.Fprintf(&buf, "\tTraceID          string            `json:\"trace_id,omitempty\"`\n")
 	fmt.Fprintf(&buf, "\tTimestamp        string            `json:\"timestamp,omitempty\"`\n")
 	fmt.Fprintf(&buf, "\tValidationErrors []ValidationError `json:\"validation_errors,omitempty\"`\n")
+	if marks {
+		fmt.Fprintf(&buf, "\t// Rows are the rows of a refused restore whose values are taken, each with its ID and its fields.\n\tRows any `json:\"rows,omitempty\"`\n")
+	}
 	fmt.Fprintf(&buf, "}\n\n")
 
 	// ValidationError struct.
@@ -1399,7 +1402,7 @@ func generateValidation(ns string, withFiles bool, earlier []int) (gen.File, err
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, relations command.Relations, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1485,6 +1488,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(required) > 0 {
 			schema.Required = required
 		}
+		marks := markProperties(e, entities)
+		for name, property := range marks {
+			schema.Properties[name] = property
+		}
 		nameMembers(&schema, e, apiVersion(basePath), false)
 		if e.WrittenName() == versionSchemaName {
 			return gen.File{}, fmt.Errorf("rest-api: the name %s of an entity is that of the version of a row in the API document; give the entity another name", versionSchemaName)
@@ -1567,6 +1574,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			}
 			request.Properties["id"] = outputOnlyProperty()
 			request.Properties["version"] = outputOnlyProperty()
+			for name := range marks {
+				request.Properties[name] = outputOnlyProperty()
+			}
 			if responseFormat == "envelope" {
 				if _, field := request.Properties["href"]; !field {
 					request.Properties["href"] = outputOnlyProperty()
@@ -1892,6 +1902,24 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 				} else {
 					beside[strings.TrimPrefix(path, collectionPath)] = served
 				}
+			}
+		}
+		if e := entityMap[eb.Entity]; meetsArchive(e, entities) {
+			for _, ops := range []map[string]openAPIOperation{collectionOps, itemOps} {
+				for method, op := range ops {
+					if method != "get" {
+						ops[method] = archivedConflict(method, op)
+					}
+				}
+			}
+		}
+		if e := entityMap[eb.Entity]; e.Marked() {
+			restore := restoreSchema(e, relations, presentKind(eb, collectionMap, entityMap, basePath), apiVersion(basePath))
+			if restore != nil && slices.Contains(eb.Operations, types.OpRestore) {
+				spec.Components.Schemas[restoreSchemaName(eb)] = *restore
+			}
+			for path, ops := range markOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed, apiVersion(basePath)), restore, keys, entities, errorTypeBase) {
+				spec.Paths[path] = openAPIPathItem{Operations: ops}
 			}
 		}
 		if len(collectionOps) > 0 {

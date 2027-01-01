@@ -467,14 +467,33 @@ func shareState(row tenant.SharedRow, more map[string]any) map[string]any {
 	return state
 }
 
-// lockRow locks row against its delete, and gives gone when it is not there.
+// lockRow locks row against its delete, and gives gone when it is not there or in the trash. A row in the archive gets no
+// new share, as it gets no new relationship: ErrArchived (ST-SUP-RP10-LC73).
 func (s *shareRoutes) lockRow(ctx context.Context, q tenant.Querier, t tenant.Tenant, row tenant.SharedRow, gone error) error {
 	var there int
-	err := q.QueryRowContext(ctx, s.Shares.Entities[row.Entity].LockRow, t.ID(), row.Row).Scan(&there)
+	entity := s.Shares.Entities[row.Entity]
+	err := q.QueryRowContext(ctx, entity.LockRow, t.ID(), row.Row).Scan(&there)
 	if errors.Is(err, sql.ErrNoRows) {
 		return gone
 	}
-	return err
+	if err != nil || entity.Marks == "" {
+		return err
+	}
+	rows, err := q.QueryContext(ctx, entity.Marks, t.ID(), []string{row.Row})
+	if err != nil {
+		return err
+	}
+	walk, err := scanMarks(rows)
+	if err != nil {
+		return err
+	}
+	switch marks, there := walk.of(row.Row); {
+	case !there, marks.InTrash():
+		return gone
+	case marks.InArchive():
+		return ErrArchived
+	}
+	return nil
 }
 
 // shareInvitationItem is one invitation to a row in an answer.

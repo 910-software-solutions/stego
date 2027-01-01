@@ -9,8 +9,8 @@ release.
 
 A schema change has an ID, a kind and the entity and the field it changes.
 The kinds are `add`, `retype`, `require`, `drop`, `unique`, `relax`, `within`,
-`seal`, `relate`, `index`, `tree`, `follows` and `unfollows`. The schema history puts the steps of the
-changes in order. A step moves one change
+`seal`, `relate`, `index`, `tree`, `follows`, `unfollows`, `trash`, `archive`, `untrash` and
+`unarchive`. The schema history puts the steps of the changes in order. A step moves one change
 to `expand` or to `contract`.
 
 ```yaml
@@ -500,6 +500,54 @@ a tree. No step removes a tree or moves it to another parent yet, so the check
 against the base refuses both. To stop its use, keep `tree` and take `children`,
 `path`, `size` and `shared` from the collections.
 
+## Trash and archive steps
+
+An entity whose table has rows gets or loses `trash` and `archive` by a schema
+change of its own (ST-SUP-RC01-OC60). The change has an `id`, a `kind` and an
+`entity`, and no other value:
+
+```yaml
+entities:
+  - name: Node
+    trash: {keep_for: 30d}
+schema_changes:
+  - {id: node-trash, kind: trash, entity: Node}
+schema_history:
+  - {change: node-trash, phase: expand}
+  - {change: node-trash, phase: contract}   # in a later release
+```
+
+| Kind | The expand step | The contract step |
+|---|---|---|
+| `trash` | Adds the columns `trashed_at` and `trashed_by`, and for a tree with a rule that is wider than one parent also `trashed_under`. Builds the index of the marked rows, and for each unique rule an index of the live rows beside the index of today | Drops the old unique indexes. It is always necessary |
+| `archive` | Adds the columns `archived_at` and `archived_by` and the index of the marked rows. This finishes the change | None |
+| `untrash` | Stops while a row is in the trash. Then it refuses a new mark and builds the unique indexes of all rows again | Stops again while a row has the mark, then drops the columns. It is always necessary |
+| `unarchive` | Stops while a row is in the archive. Then it refuses a new mark | Stops again while a row has the mark, then drops the index and the columns. It is always necessary |
+
+Put the setting in the entity in the release with the expand step of `trash` or
+`archive`, and take it out in the release with the expand step of `untrash` or
+`unarchive`. `keep_for` is no part of the table: change it in any release, with no
+schema change.
+
+**Between the two steps of `trash`** the old unique indexes still count a row in the
+trash. A value of such a row is then still taken. Nothing is ever there twice. Make
+the contract step when no pod of the release before runs.
+
+**Before `untrash` or `unarchive`**, empty the trash or the archive: first release a
+version with no operation and no command that sets the mark, then restore,
+unarchive or delete the rows. A step that finds a marked row stops the migration job,
+and its message tells how many rows have the mark. So no row comes back to
+life because a line went out of `service.yaml`. `stego compat` refuses the change while
+the release that runs has an operation that sets the mark, and warns when a command or
+a worker of it can do so.
+
+An entity of a first release, and one that an `add` step adds with the setting, has
+the columns in its first table and needs no change. Finish one change of a mark
+before the next one of the same mark. The two marks do not wait for each other.
+A change that gives a table with a trash its first rule that is wider than one parent,
+or that takes the last one away, is refused: take the trash off first.
+
+See [Trash and archive](trash-and-archive.md) for what the settings do.
 ## Follows steps
 
 A reference with `follows: true` lets a row go with the row that it names (see

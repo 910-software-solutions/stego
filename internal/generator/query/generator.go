@@ -114,8 +114,12 @@ type entity struct {
 	collated  []string
 	// tree is what the query runtime reads of the tree of the entity, or nil for an entity that is no tree.
 	tree *TreeRead
+	// marks is what it reads of the marks of the rows, or nil for an entity on whose rows no mark holds.
+	marks *MarkRead
 	// live is the condition that hides a removed row and the rows that follow it, or empty (query.Spec.Live).
 	live string
+	// liveInTrash is live for a view that reads the trash, or empty when both are one (query.Spec.LiveInTrash).
+	liveInTrash string
 	// local is true for the declaration that decides a get query's permission on its requested row in place of the
 	// entity's read permission (ST-SUP-RC33-OC05); it shares the value type of the entity it copies.
 	local bool
@@ -199,6 +203,10 @@ func plan(ctx gen.Context) (*model, error) {
 	if err != nil {
 		return nil, fmt.Errorf("query: %w", err)
 	}
+	marks, err := MarkReads(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("query: %w", err)
+	}
 	declared := map[string]types.Entity{}
 	for _, e := range ctx.Entities {
 		declared[e.Name] = e
@@ -207,7 +215,7 @@ func plan(ctx gen.Context) (*model, error) {
 	goNames := map[string]string{}
 	routes := map[string]string{}
 	for _, decl := range ctx.Queries {
-		q, err := checkQuery(ctx, decl, declared, trees, entities, m)
+		q, err := checkQuery(ctx, decl, declared, trees, marks, entities, m)
 		if err != nil {
 			return nil, err
 		}
@@ -260,7 +268,7 @@ func generatedImport(ctx gen.Context, ns string) string {
 }
 
 // checkQuery checks one declared query and binds it to its entities and its fill.
-func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Entity, trees map[string]*TreeRead, entities map[string]*entity, m *model) (*queryModel, error) {
+func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Entity, trees map[string]*TreeRead, marks map[string]*MarkRead, entities map[string]*entity, m *model) (*queryModel, error) {
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("query: the query %s %s", decl.Name, fmt.Sprintf(format, args...))
 	}
@@ -289,10 +297,11 @@ func checkQuery(ctx gen.Context, decl types.Query, declared map[string]types.Ent
 		if err != nil {
 			return nil, refuse("reads %s: %v", name, err)
 		}
-		e.live = liveRows(ctx.Entities, e)
+		e.live, e.liveInTrash = liveRows(ctx.Entities, e), liveInTrash(ctx.Entities, e)
 		if err := e.bindTree(trees); err != nil {
 			return nil, refuse("reads %s: %v", name, err)
 		}
+		e.marks = marks[name]
 		if slices.Contains(q.reads, e) {
 			return nil, refuse("reads %s twice", name)
 		}

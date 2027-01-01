@@ -245,6 +245,7 @@ var reservedTypeNames = map[string]bool{
 	"BackfillDuplicates": true, "DuplicateCount": true, "duplicateQuote": true, "duplicateTenantList": true, "checkUnique": true, "tenantCount": true, "duplicatesWait": true,
 	"RegisterUniqueIndexStep": true, "DuplicateBatchTime": true, "uniqueCount": true, "unlistedDuplicates": true,
 	"TreeCheck": true, "RegisterTreeStep": true, "checkTree": true, "treeWait": true,
+	"MarkStep": true, "RegisterMarkStep": true, "checkUnmarked": true, "markWait": true, "markedTables": true, "markedRefusal": true, "markedRows": true,
 	"CollationIndex": true, "BoundKey": true, "qualified": true, "validateBoundKeys": true, "boundKeysKnown": true, "boundKeysIn": true, "indexIs": true, "errSwapChanged": true,
 	// Generator-internal identifiers.
 	"stegotenancy":             true,
@@ -2464,8 +2465,9 @@ func dropInvalid(ctx context.Context, conn *sql.Conn, index string) error {
 //
 // initial is the body of 001_initial, and collation the indexes that the job holds in the C collation: a body with
 // such an index has the digest of its body with the default collation as an earlier digest (earlierCollation), and
-// each index is registered for the rebuild of the job (RegisterCollationIndex).
-func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoints, initial string, collation []collationIndex) (gen.File, error) {
+// each index is registered for the rebuild of the job (RegisterCollationIndex). marked tells that a table has the trash
+// or the archive (ST-SUP-RC01-OC60).
+func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoints, initial string, collation []collationIndex, marked bool) (gen.File, error) {
 	var buf bytes.Buffer
 
 	fmt.Fprintf(&buf, "package %s\n\n", path.Base(ns))
@@ -2486,7 +2488,16 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 		fmt.Fprintf(&buf, "\tstegotenancy %q\n", rowSecurity)
 	}
 	fmt.Fprintf(&buf, ")\n\n")
-	buf.WriteString(migrationLedger)
+	ledger := migrationLedger
+	if marked {
+		// A refusal says how many rows are in the trash and in the archive (markedRows of mark_steps.go).
+		const pending = "if err := applyPending(ctx, db, ordered); err != nil {\n\t\treturn err\n"
+		if strings.Count(ledger, pending) != 1 {
+			return gen.File{}, fmt.Errorf("the migration ledger does not apply its pending migrations at one place")
+		}
+		ledger = strings.Replace(ledger, pending, strings.Replace(pending, "return err", "return markedRows(ctx, db, err)", 1), 1)
+	}
+	buf.WriteString(ledger)
 
 	// Initial migration registration.
 	// Generation registers no ledgered migration but 001_initial, the tenancy row-level security and the steps
@@ -2585,6 +2596,10 @@ func generateMigrate(ns string, rowSecurity string, steps []schemaStep, checkpoi
 				drop = fmt.Sprintf(", Unique: true, Key: %q, Where: %q", c.key, c.where)
 			}
 			fmt.Fprintf(&buf, "\t}%s})\n", drop)
+		case step.Mark != nil:
+			m := step.Mark
+			fmt.Fprintf(&buf, "\tRegisterMarkStep(%q, %q, MarkStep{Change: %q, Schema: \"public\", Table: %q, Columns: %#v, Secured: %t, Expand: %q, Needs: %q})\n",
+				step.Name, step.Body, m.change, m.table, m.columns, m.secured, m.expand, m.needs)
 		case step.Seal:
 			fmt.Fprintf(&buf, "\tRegisterSealStep(%q, %q, %q)\n", step.Name, step.Body, step.Change.ID)
 		default:

@@ -27,6 +27,8 @@ type SharedEntity struct {
 	GivenBy map[string]string
 	// LockRow locks the row $2 of the tenant $1 against its delete, and gives no row when it is not there.
 	LockRow string
+	// Marks is the statement Marks.Of of the entity when its rows can go to the trash or the archive, and else empty.
+	Marks string
 }
 
 // SharesSpec is what the runtime needs to know of the shares of a service.

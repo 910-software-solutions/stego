@@ -223,7 +223,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 	}
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
 	roles := map[string]any{"runtime_role": "tables_" + suffix + "_runtime", "owner_role": "tables_" + suffix + "_owner"}
-	for _, service := range []struct {
+	services := []struct {
 		ctx    gen.Context
 		access string
 	}{{orderService("storage"), "access.json"}, {orderService("previous"), ""}, {widgetService(widgetEntities()), "widgets_access.json"}, {boundsService(), "bounds_access.json"},
@@ -252,7 +252,14 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		{unfollowsRelease("unfbase", "unfbasetenancy"), "unfbase_access.json"}, {unfollowsRelease("unfexp", "unfexptenancy", "expand"), "unfexp_access.json"},
 		{unfollowsRelease("unfcon", "unfcontenancy", "expand", "contract"), "unfcon_access.json"},
 		{relateService("relate", "relatetenancy", types.SchemaChange{ID: "payout-tenant-relate", Kind: "relate", Entity: "Payout", Relation: "tenant"},
-			types.SchemaChange{ID: "payout-approver-relate", Kind: "relate", Entity: "Payout", Relation: "approver"}), "relate_access.json"}} {
+			types.SchemaChange{ID: "payout-approver-relate", Kind: "relate", Entity: "Payout", Relation: "approver"}), "relate_access.json"}}
+	for _, ctx := range markReleases() {
+		services = append(services, struct {
+			ctx    gen.Context
+			access string
+		}{ctx, ctx.OutputNamespace + "_access.json"})
+	}
+	for _, service := range services {
 		// The adapter names the roles of the tenancy component in the migration of a step.
 		service.ctx.PeerConfigs = map[string]map[string]any{gen.TenancyComponent: roles}
 		files, wiring, err := new(postgresadapter.Generator).Generate(service.ctx)
@@ -286,7 +293,7 @@ func tableModule(t *testing.T) (map[string]bool, tableOutput) {
 		"seal_steps_test.go": sealStepsTests, "long_text_steps_test.go": longTextStepsTests, "relate_steps_test.go": relateStepsTests, "prefix_steps_test.go": prefixStepsTests,
 		"collation_steps_test.go": collationStepsTests, "boards_steps_before_code_point.sql": boardsBeforeCodePoint,
 		"unique_collation_test.go": uniqueCollationTests, "uniquecp_before_code_point.sql": uniqueBeforeCodePoint, "uniquecp_lists.json": uniqueCollationLists(t),
-		"boards_steps_3.353.0.sql": boards353, "tree_steps_test.go": treeStepsTests, "unfollows_steps_test.go": unfollowsStepsTests, "treefresh_statements.json": treeStatements(t)} {
+		"boards_steps_3.353.0.sql": boards353, "tree_steps_test.go": treeStepsTests, "unfollows_steps_test.go": unfollowsStepsTests, "mark_steps_test.go": markStepsTests, "treefresh_statements.json": treeStatements(t)} {
 		if err := os.WriteFile(filepath.Join(project, "check", name), body, 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -743,6 +750,18 @@ func TestTables(t *testing.T) {
 	} {
 		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestTreeSteps", c.id) })
 	}
+	// The cases of testdata/mark_steps_test.go run in the same generated module, under TestMarkSteps.
+	for _, c := range []struct{ id, title string }{
+		{"ST-SUP-RC01-OC60-T05", "A value of a row in the trash is free for its tenant alone, the row comes back only while the value is free, and an archived row keeps it"},
+		{"ST-SUP-RC01-OC60-T06", "A row in the trash is not in the sum of a sum_limit, and a row that comes back over the limit is refused, alone and below a row"},
+		{"ST-SUP-RC01-OC60-T07", "The steps of trash and archive on a table with rows give the schema of a new database, the release before goes on writing it, and no value is there twice"},
+		{"ST-SUP-RC01-OC60-T08", "Each step of an untrash and an unarchive refuses with the count of the marked rows of every tenant, no release marks a row after it, and the table ends as one that had no mark"},
+		{"ST-SUP-RC01-OC60-T09", "On 40,000 rows under row-level security each statement that reads or writes marked rows reads an index, and a list of them sorts nothing"},
+		{"ST-SUP-RC01-OC60-T10", "The refusal of a step for the content of rows says how many rows are in the trash and in the archive"},
+	} {
+		t.Run(c.id+" "+c.title, func(t *testing.T) { passedIn(t, passed, log, "TestMarkSteps", c.id) })
+	}
+
 	// The cases of testdata/unfollows_steps_test.go run in the same generated module, under TestUnfollowsSteps.
 	for _, c := range []struct{ id, title string }{
 		{"ST-SUP-RC01-OC61-T03", "The contract steps of an unfollows refuse while the release before reports itself, and while a removed row is left of a tenant that is not retired, each with its change and its count, and change nothing"},

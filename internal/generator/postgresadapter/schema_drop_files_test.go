@@ -29,7 +29,7 @@ func TestDropFilesBody(t *testing.T) {
 		one, two := []types.SchemaChange{drop("Note")}, []types.SchemaChange{drop("Note"), drop("Plan")}
 		steps := []types.SchemaStep{step("Note", "expand"), step("Note", "contract"), step("Plan", "expand"), step("Plan", "contract")}
 		body := func(c gen.Context, entity string, last bool) string {
-			sql, err := filesLeftSQL(c, drop(entity), last)
+			sql, err := filesLeftSQL(c, tableModel{}, drop(entity), last)
 			if err != nil || sql == "" {
 				t.Fatalf("the step of %s: %q, %v", entity, sql, err)
 			}

@@ -152,7 +152,9 @@ func resolve(ctx gen.Context) (settings, error) {
 		return settings{}, fmt.Errorf("idempotency: the fingerprint %q is unknown; the only fingerprint is body", s.Fingerprint)
 	}
 	for _, operation := range declared.RequiredOn {
-		if _, ok := keyMethods[operation]; !ok {
+		// A change of a mark takes the key too. The rest-api handler makes its fingerprint of the whole body, so the
+		// settings give it no fingerprint function (ST-SUP-RC20-OC75).
+		if _, ok := keyMethods[operation]; !ok && !operation.ChangesMark() {
 			return settings{}, fmt.Errorf("idempotency: Required on names %q, which is no operation served by POST or PATCH", operation)
 		}
 	}

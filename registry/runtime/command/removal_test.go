@@ -42,7 +42,7 @@ func follower(entity, table, column, more string) Follower {
 	return Follower{Entity: entity, Has: "SELECT EXISTS (SELECT 1" + rows + ")", IDs: "SELECT id" + rows + more + " ORDER BY id LIMIT $3"}
 }
 
-func marking(table string) (mark, marked string) {
+func removalMark(table string) (mark, marked string) {
 	return "UPDATE " + table + " SET removed_at = now(), version = version + 1 WHERE tenant_id = $1 AND id = $2 AND version = $3 AND removed_at IS NULL",
 		"SELECT version FROM " + table + " WHERE tenant_id = $1 AND id = $2 AND removed_at IS NOT NULL"
 }
@@ -63,7 +63,7 @@ func belowSpec(name, table, column string) EntitySpec[treeNote] {
 // spaceRemoval is the declaration of the space with its removal.
 func spaceRemoval() EntitySpec[treeSpace] {
 	s := treeSpaceSpec()
-	mark, marked := marking("tree_spaces")
+	mark, marked := removalMark("tree_spaces")
 	s.Removal = &Removal{SelectRemoved: s.Select, Event: "orders.space.deleted", Mark: mark, SelectMarked: marked,
 		Below: []Follower{follower("Node", "tree_nodes", "space_id", " AND parent_id IS NULL")},
 		InUse: []Use{{Has: "SELECT EXISTS (SELECT 1 FROM tree_gone WHERE tenant_id = $1 AND space_id = $2)", Table: "tree_gone"},
@@ -89,7 +89,7 @@ func newRemovalEnv(t *testing.T) *removalEnv {
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON "+table+" TO "+e.roles[0])
 	}
 	note, comment := belowSpec("Note", "tree_notes", "node_id"), belowSpec("Comment", "tree_comments", "note_id")
-	mark, marked := marking("tree_notes")
+	mark, marked := removalMark("tree_notes")
 	note.Removal = &Removal{SelectRemoved: note.Select, Event: "orders.note.deleted", Mark: mark, SelectMarked: marked, Below: []Follower{follower("Comment", "tree_comments", "note_id", "")}}
 	comment.Removal = &Removal{SelectRemoved: comment.Select, Event: "orders.comment.deleted"}
 	var err error

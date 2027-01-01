@@ -110,6 +110,8 @@ func (svc *Service) wireRuntimes(ctx context.Context, s Settings, limits *limits
 		// command.attempts.pool_saturated of a command or a collection are JSON lines with stego.* attributes, as each
 		// other log line of the runtime (ST-SUP-RP10-LC54; walkthrough 21, U-E).
 		Logger: svc.telemetry.LoggerProvider(),
+		// The rows of a child entity go with a row that is deleted from the trash (ST-SUP-RP10-LC76).
+		Children: p.Children,
 		// A delete of a row removes the entries of who viewed it (ST-SUP-RP11-LC28).
 		Viewers: p.ViewersKept > 0}
 	if p.Members != nil && len(p.Members.DirectoryRoles) > 0 {

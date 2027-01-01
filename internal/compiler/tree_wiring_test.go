@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/910-software-solutions/stego/internal/generator/command"
 	"github.com/910-software-solutions/stego/internal/types"
 )
 
@@ -187,6 +188,54 @@ func TestTreeWiring(t *testing.T) {
 		}
 		if got := render(t, svc, "example.com/spaces/out/rest-api"); got != string(before) || strings.Contains(strings.ToLower(got), "tree") {
 			t.Errorf("the wiring of a service with no tree is\n%s", got)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC76-T30 The controller gets each entity with a time in the trash that something writes, with its delete event where the service has change events", func(t *testing.T) {
+		keeps := func(name, keep string) types.Entity {
+			return types.Entity{Name: name, Trash: &types.Trash{KeepFor: keep}}
+		}
+		svc := &types.ServiceDeclaration{Name: "work", Entities: []types.Entity{keeps("Project", "30d"), keeps("Note", ""), keeps("Unused", "30d"), {Name: "Space"}},
+			Collections: []types.Collection{{Name: "notes", Entity: "Note"}}, Commands: []types.Command{{Name: "trash-project", Writes: []string{"Project"}}}}
+		text := render(t, svc, "example.com/spaces/out/rest-api")
+		if !strings.Contains(text, "Trash: []command.TrashPurge{\n\t\t\t{Entity: commandentities.ProjectEntity, Deleted: \"work.project.deleted\"},\n\t\t},") || strings.Contains(text, "collectionentities") || strings.Contains(text, "TreeTables") {
+			t.Errorf("the wiring is\n%s", text)
+		}
+		data := runtimeWiringData{}
+		data.trees(svc, func(component string, sub ...string) string {
+			if component == command.KafkaComponent {
+				return ""
+			}
+			return pkg(component, sub...)
+		})
+		if len(data.Trash) != 1 || data.Trash[0].Deleted != "" {
+			t.Errorf("a service with no change events purges %+v", data.Trash)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC76-T32 The runtime gets each child entity of an entity with a trash that something writes, one that refers to another one before it, and the worker role the tables of those of a tree", func(t *testing.T) {
+		ref := func(name, to string) types.Field { return types.Field{Name: name, Type: types.FieldTypeRef, To: to} }
+		svc := &types.ServiceDeclaration{Name: "work", Entities: []types.Entity{
+			{Name: "Project", Trash: &types.Trash{}, EntityAuthorization: types.EntityAuthorization{ResourceType: "project"}},
+			{Name: "Node", Trash: &types.Trash{}, Tree: &types.Tree{Parent: "parent_id"}, Fields: []types.Field{{Name: "parent_id", Type: types.FieldTypeRef, To: "Node", Optional: true}}, EntityAuthorization: types.EntityAuthorization{ResourceType: "node"}},
+			{Name: "Plain", EntityAuthorization: types.EntityAuthorization{ResourceType: "plain"}},
+			{Name: "Line", Fields: []types.Field{ref("project_id", "Project")}},
+			{Name: "Part", Fields: []types.Field{ref("project_id", "Project"), ref("line_id", "Line")}},
+			{Name: "Tag", Fields: []types.Field{ref("node_id", "Node")}},
+			{Name: "Bit", Fields: []types.Field{ref("plain_id", "Plain")}},
+			{Name: "Shared", Fields: []types.Field{ref("project_id", "Project"), ref("plain_id", "Plain")}},
+			{Name: "Unused", Fields: []types.Field{ref("node_id", "Node")}},
+			{Name: "Task", Fields: []types.Field{ref("node_id", "Node")}, EntityAuthorization: types.EntityAuthorization{ResourceType: "task"}}},
+			Commands: []types.Command{{Name: "write", Writes: []string{"Node", "Line", "Part", "Tag", "Bit", "Shared", "Task"}, Reads: []string{"Unused"}}}}
+		text := render(t, svc, "")
+		for _, want := range []string{`ChildTables: []string{"tags"},`,
+			"Children: []command.Child{\n\t\t\t{Entity: commandentities.PartEntity, Deleted: \"work.part.deleted\"},\n\t\t\t{Entity: commandentities.LineEntity, Deleted: \"work.line.deleted\"},\n\t\t\t{Entity: commandentities.TagEntity, Deleted: \"work.tag.deleted\"},\n\t\t},"} {
+			if strings.Count(text, want) != 1 {
+				t.Errorf("the wiring does not hold one %s:\n%s", want, text)
+			}
+		}
+		// With no trash, a child entity keeps the wiring of a release before.
+		svc.Entities[0].Trash, svc.Entities[1].Trash = nil, nil
+		if text := render(t, svc, ""); strings.Contains(text, "Child") {
+			t.Errorf("a service with no trash has child entities:\n%s", text)
 		}
 	})
 	t.Run("ST-SUP-RP14-LC04-T08 A generated service with a tree and no declared worker builds with the removal of the rows below a deleted row", func(t *testing.T) {

@@ -16,7 +16,8 @@ const (
 )
 
 // writeOperations are the collection operations that write the entity.
-var writeOperations = map[types.Operation]bool{types.OpCreate: true, types.OpUpdate: true, types.OpDelete: true, types.OpUpsert: true, types.OpPatch: true}
+var writeOperations = map[types.Operation]bool{types.OpCreate: true, types.OpUpdate: true, types.OpDelete: true, types.OpUpsert: true, types.OpPatch: true,
+	types.OpTrash: true, types.OpRestore: true, types.OpArchive: true, types.OpUnarchive: true}
 
 // TenantlessPath is satisfied by a declaration with a controller that declares tenants none, a collection that
 // reads a system entity, or a binding that runs as tenant and writes a shared entity (ST-DECL-SP03).

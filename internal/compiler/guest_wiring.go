@@ -23,9 +23,9 @@ type wiredGuests struct {
 // wiredShares are the shares of one entity: each relation, the permission of each one that a person can still give, and
 // the statement that locks a row against its delete.
 type wiredShares struct {
-	ID, ResourceType, LockRow string
-	Relations                 []string
-	Gives                     []wiredRole
+	ID, ResourceType, LockRow, Marks string
+	Relations                        []string
+	Gives                            []wiredRole
 }
 
 // wireGuests resolves the declared guests of service, which checking held to the schema first.
@@ -48,7 +48,8 @@ func wireGuests(service *types.ServiceDeclaration) (*wiredGuests, error) {
 			continue
 		}
 		shares := wiredShares{ID: e.Name, ResourceType: e.ResourceType, Relations: slices.Sorted(maps.Keys(e.Shares)),
-			LockRow: fmt.Sprintf(`SELECT 1 FROM "public".%s WHERE %s = $1 AND "id" = $2::uuid FOR KEY SHARE`, quoteName(command.TableName(e.Name)), quoteName(key))}
+			LockRow: fmt.Sprintf(`SELECT 1 FROM "public".%s WHERE %s = $1 AND "id" = $2::uuid FOR KEY SHARE`, quoteName(command.TableName(e.Name)), quoteName(key)),
+			Marks:   command.MarksOf(e, key)}
 		for _, relation := range shares.Relations {
 			if by := e.Shares[relation].GivenBy; by != types.ShareGivenByNobody {
 				shares.Gives = append(shares.Gives, wiredRole{Name: relation, GivenBy: by})
