@@ -397,6 +397,7 @@ While a process waits:
 | SpiceDB that does not answer or does not serve | `spicedb.connection` | `spicedb` |
 | The key document or the discovery document of the issuer: a network fault, a time limit, a status of 500 or more other than 501, or 429 | `authn.keys.load`, `authn.discovery` | `key_document_url`, `discovery_document` |
 | The migration Job of the release | `migration.pending` | `migration_ledger` |
+| The migration Job of a browser service, which makes the session table | `table` with the cause `table_missing` | `public.stego_browser_sessions` |
 
 Each other fault stops the start with the failure record. A fault that the process does not know stops it too. The
 classes of a database that stops the start are:
@@ -415,8 +416,19 @@ gives the fault `setting`, the variable in lower case as the object, and a remed
 must hold, also for `PORT`, `STEGO_MODE`, `STEGO_LOG_LEVEL`, the `OTEL_` variables and a variable of a library, such
 as `PGHOST` (exit code 2). A port that another process holds gives the fault `http.listen` and the object `port`.
 
-A browser service waits for its database in the same way. It stops when its session schema is not there or its
-issuer does not answer.
+A browser service waits in the same way: for its database, for its session table, and for the discovery document of
+its issuer. The line of the wait gives the stage `database.ping`, `database.schema`, `database.access`,
+`browser.session_schema` or `browser.discovery`. No session route answers before the service is built. The migration
+Job does not wait: it has its own retry. These faults stop a browser service at once:
+
+| Fault | Object | Cause | When |
+|---|---|---|---|
+| `table`, `column`, `constraint`, `index` | the table, the column, the constraint or the index | none | The session table is there and differs from that of the release. A view or a sequence with its name is such a table. |
+| `table` | `public.stego_browser_sessions` | `version_not_supported` | The server is not PostgreSQL 16, 17 or 18. |
+| `owner`, `login`, `grant` | `public.stego_browser_sessions` | none | A role of the database fails the check, also when the session table is not there yet. |
+| `authn.discovery` | `discovery_document` | `certificate_refused` | The certificate of the issuer does not verify. |
+| `authn.discovery` | `discovery_document` | `refused` | The issuer answers with another status than 200, 429 or 5xx, with 501, or with a redirect; or its document is not JSON, names another issuer, lacks an HTTPS endpoint or S256 PKCE, or has no logout endpoint that `logout_scope: identity_provider` can use. |
+| `browser.settings` | the variable in lower case | none | A setting of the browser backend is refused, such as the client ID, the file of the client secret or the CA file of the issuer. |
 
 From runtime v0.192.0 two more refusals of a start give a fault, an object, a remedy and a cause in the record
 (walkthrough 24). Before, they gave the stage alone, such as `component.stego-runtime.constructor[0]`, and the reason
@@ -445,7 +457,8 @@ object, a remedy and a cause, as the record of an api does:
 | `database.open`, `database.ping` (pod) | `database.connection`, or a class of [the table above](#a-start-that-waits-and-a-start-that-stops) | `database` | the class of the SQLSTATE or of the network, else `connection_failed` | The pool of the pod does not open, or the database refuses the ping. The pod waits while the database is away. |
 
 The remedy is a fixed text. No field holds a connection string, a password, a login name or the text of the error.
-A refused schema check keeps the stage `database.schema` and its fault class, such as `table` or `grant`.
+A refused schema check keeps the stage `database.schema` and its fault class, such as `table` or `grant`. A database
+that goes away during the check gives the stage `database.access` and a `database.` class, and the pod waits.
 
 For example, a Job whose SpiceDB refused the connection writes
 `{"timestamp":"2026-11-22T07:20:01.000000000Z","severity":"ERROR","service.name":"orders","event.name":"service.failed","message":"Service failed","attributes":{"stego.stage":"migrate.authorization_schema","stego.fault":"spicedb.connection","stego.object":"spicedb","stego.remedy":"the migration job cannot reach SpiceDB: ...","stego.cause":"unavailable"}}`.

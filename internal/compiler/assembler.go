@@ -268,13 +268,13 @@ func generateMainGo(input AssemblerInput) (gen.File, error) {
 		}
 		writeDBSetup(&buf, opener, databaseOpenerComponent(input), parent, waits)
 
-		check, err := schemaCheckCall(input, imports, consumedWirings, parent)
+		check, err := schemaCheckCall(input, imports, consumedWirings, parent, waits)
 		if err != nil {
 			return gen.File{}, err
 		}
 		buf.WriteString(check)
 		if needsDatabaseAccessCheck(input, consumedWirings) {
-			fmt.Fprintf(&buf, "\tstegoStage = \"database.access\"\n\tif err := %s.VerifyRuntime(%s, db); err != nil { return err }\n", imports.DatabaseAccessAlias, parent)
+			writeDatabaseAccessCheck(&buf, imports.DatabaseAccessAlias, parent, waits)
 		}
 
 		// Emit post-DB-setup calls (e.g. migrations) from consumed wirings.
@@ -607,14 +607,19 @@ func writeDatabasePing(buf *bytes.Buffer, handle, parent string, waits bool) {
 	buf.WriteString("\tstegoStage = \"database.ping\"\n")
 	if waits {
 		// A database that is away does not stop the process: the runtime library asks it again until it answers.
-		fmt.Fprintf(buf, "\tif _, err := stegohealth.Await(%s, func(error) string { return stegoStage }, func(struct{}) {}, func(ctx context.Context) (struct{}, error) {\n", parent)
-		fmt.Fprintf(buf, "\t\tctx, cancel := context.WithTimeout(ctx, 5*time.Second)\n\t\tdefer cancel()\n\t\tif err := %s.PingContext(ctx); err != nil { return struct{}{}, &stegoDatabaseFault{cause: err} }\n", handle)
-		buf.WriteString("\t\treturn struct{}{}, nil\n\t}); err != nil { return err }\n")
+		buf.WriteString(waitingStep(parent, fmt.Sprintf("\t\tctx, cancel := context.WithTimeout(ctx, 5*time.Second)\n\t\tdefer cancel()\n\t\tif err := %s.PingContext(ctx); err != nil { return struct{}{}, &stegoDatabaseFault{cause: err} }\n", handle)))
 		return
 	}
 	fmt.Fprintf(buf, "\t{\n\t\tctx, cancel := context.WithTimeout(%s, 5*time.Second)\n", parent)
 	fmt.Fprintf(buf, "\t\terr := %s.PingContext(ctx)\n", handle)
 	buf.WriteString("\t\tcancel()\n\t\tif err != nil { return &stegoDatabaseFault{cause: err} }\n\t}\n")
+}
+
+// waitingStep gives the statements of a step of the start that asks the database. try is the body of one try, which
+// returns on an error; the runtime library runs it again without end while the database is away, and gives each other
+// error at once.
+func waitingStep(parent, try string) string {
+	return fmt.Sprintf("\tif _, err := stegohealth.Await(%s, func(error) string { return stegoStage }, func(struct{}) {}, func(ctx context.Context) (struct{}, error) {\n%s\t\treturn struct{}{}, nil\n\t}); err != nil { return err }\n", parent, try)
 }
 
 // writePostDBCalls emits post-database-setup calls from consumed component

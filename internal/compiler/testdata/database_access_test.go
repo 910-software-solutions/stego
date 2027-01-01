@@ -13,6 +13,7 @@ import (
 	"time"
 
 	access "example.com/access-test/out/contracts/databaseaccess"
+	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -237,6 +238,42 @@ func TestDatabaseAccessMissingPermission(t *testing.T) {
 		defer conn.Close()
 		if !errors.Is(access.GrantRuntime(context.Background(), conn, f.role), access.ErrAccess) {
 			t.Fatal("runtime login could install grants")
+		}
+	})
+}
+
+// TestDatabaseAccessOutage proves that a start can tell a database that cannot answer the check now from a login that
+// differs, for which it must not wait.
+func TestDatabaseAccessOutage(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T18 The check of the runtime login keeps the cause of a database that does not answer, and a missing grant is no outage", func(t *testing.T) {
+		f := fixture(t)
+		if err := access.VerifyRuntime(context.Background(), f.runtime); !errors.Is(err, access.ErrAccess) || health.Transient(err) {
+			t.Fatal("a login with no grants is an outage that ends by itself", err)
+		}
+		grant(t, f)
+		// Another session changes the table, as the migration Job can.
+		tx, err := f.pool.BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.Exec("LOCK TABLE public.records IN ACCESS EXCLUSIVE MODE"); err != nil {
+			t.Fatal(err)
+		}
+		err = access.VerifyRuntime(context.Background(), f.runtime)
+		var coded interface{ SQLState() string }
+		if !errors.Is(err, access.ErrAccess) || !health.Transient(err) || !errors.As(err, &coded) || coded.SQLState() != "55P03" || err.Error() != access.ErrAccess.Error() {
+			t.Fatal("the check of a table that another session holds does not keep its cause, or shows it", err)
+		}
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := access.VerifyRuntime(context.Background(), f.runtime); err != nil {
+			t.Fatal("the check does not pass after the outage", err)
+		}
+		f.runtime.Close()
+		if err := access.VerifyRuntime(context.Background(), f.runtime); !errors.Is(err, access.ErrAccess) || health.Transient(err) {
+			t.Fatal("an error that is not known is an outage that ends by itself", err)
 		}
 	})
 }

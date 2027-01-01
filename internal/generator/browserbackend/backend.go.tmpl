@@ -20,7 +20,8 @@ import (
  "strings"
  "sync"
  "time"
- client {{printf "%q" .Client}}{{if .Files}}
+ client {{printf "%q" .Client}}
+ "{{.Runtime}}/health"{{if .Files}}
  "{{.Runtime}}/files"
  "{{.Runtime}}/httpclient"{{end}}
  "{{.Runtime}}/limit"
@@ -61,9 +62,23 @@ func startupStep(ctx context.Context,stage telemetry.StartupStage,action func(co
  ctx,finish:=telemetry.TraceStartup(ctx,stage)
  outcome:="aborted";defer func(){finish(outcome)}()
  err:=action(ctx)
+ // A start that is told to stop while it waits gives the error of its context too (awaitPart).
  switch{case err==nil:outcome="success";case errors.Is(err,context.DeadlineExceeded):outcome="deadline";case errors.Is(err,context.Canceled):outcome="canceled";default:outcome="failure"}
  return err
 }
+// awaitPart runs try, which asks one part that the start needs, until it passes: while the part is away, the process is
+// alive and not ready, and asks it again without end (health.Await). Each other error it gives at once. The end of ctx
+// gives health.ErrStopped, with which main ends with the exit code 0, and the error of ctx, which gives the outcome of
+// the step. Only the first try has the telemetry of ctx, so a wait makes no span for each try: the span of the step
+// takes the whole wait.
+func awaitPart[T any](ctx context.Context,stage string,release func(T),try func(context.Context)(T,error))(T,error){
+ first:=true
+ value,err:=health.Await(ctx,func(error)string{return stage},release,func(ctx context.Context)(T,error){if !first{ctx=withoutValues{ctx}};first=false;return try(ctx)})
+ if errors.Is(err,health.ErrStopped){err=errors.Join(err,ctx.Err())};return value,err
+}
+// withoutValues is a context with the end of another and none of its values, so no telemetry runtime.
+type withoutValues struct{context.Context}
+func(withoutValues)Value(any)any{return nil}
 func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  var origin *url.URL
  var providers []*signInProvider
@@ -86,10 +101,9 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
  defer func(){for _,key:=range keys{clear(key)}}()
  var store *sessionStore
  err=startupStep(ctx,telemetry.StartupBrowserSessionSchema,func(step context.Context)error{
-  var err error;store,err=newStore(step,db,keys...);return err
+  // openStore clears the keys before it waits for the database.
+  var err error;store,err=openStore(step,db,keys);return err
  });if err!=nil{return nil,err}
- // The store has copied these keys. Clear them before network discovery.
- for _,key:=range keys{clear(key)}
  var upstream *client.Client
  var apis []apiRoute{{if .Files}}
  var mainFiles *httpclient.Client{{end}}
@@ -103,7 +117,7 @@ func newBackend(ctx context.Context,db *sql.DB,o options)(*Backend,error){
   var err error;provider,err=discover(step,o);return err
  });if err!=nil{upstream.Close();{{if .Files}}mainFiles.Close();{{end}}closeAPIs(apis);return nil,err}
  err=startupStep(ctx,telemetry.StartupBrowserAuthorization,func(context.Context)error{
-  authorization,_:=httpsURL(provider.metadata.Authorization);if cookieHost(authorization)==cookieHost(origin){return errors.New("browser authorization requires a separate HTTPS cookie host")};return nil
+  authorization,_:=httpsURL(provider.metadata.Authorization);if cookieHost(authorization)==cookieHost(origin){return refusedDocument("browser authorization requires a separate HTTPS cookie host")};return nil
  });if err!=nil{provider.close();upstream.Close();{{if .Files}}mainFiles.Close();{{end}}closeAPIs(apis);return nil,err}
  b:=&Backend{providers:providers,store:store,provider:provider,upstream:upstream,apis:apis,origin:origin,permits:make(chan struct{},MaxRequests),reserve:make(chan struct{},ReservedRequests),exchanges:make(chan struct{},MaxLoginExchanges),ended:make(chan struct{},MaxEndedRevocations),people:personSlots(MaxRequests),reservePeople:personSlots(ReservedRequests),renewals:personSlots(MaxRenewals)}
  b.main=apiRoute{upstream:upstream{{if .Files}},files:mainFiles{{end}}};{{if .Files}}b.transfers=limit.NewShare(files.DefaultTransfers,files.DefaultTransfersEach);{{if .Uploads}}b.longTransfers=limit.NewShare(files.DefaultLargeTransfers,files.DefaultLargeTransfersEach);{{end}}{{end}}poolAPIs(MaxRequests,&b.main,b.apis)
@@ -228,7 +242,10 @@ const(
  tlsRemedy="set STEGO_HTTP_TLS_CERT and STEGO_HTTP_TLS_KEY to the files of the certificate and the key of the service: the browser backend serves HTTPS only; then start the service again"
  originRemedy="set STEGO_BROWSER_ORIGIN to the HTTPS origin of the console, with no path, no query and no fragment; then start the service again"
  apiURLRemedy="set STEGO_BROWSER_API_URL to the HTTPS origin of the API of api_prefix, with no path and on a cookie host other than that of STEGO_BROWSER_ORIGIN; then start the service again"
- issuerRemedy="set STEGO_BROWSER_ISSUER to the HTTPS URL of the identity provider, on a cookie host other than that of STEGO_BROWSER_ORIGIN; then start the service again"
+ issuerRemedy="set STEGO_BROWSER_ISSUER to the HTTPS URL of the identity provider, with no query, on a cookie host other than that of STEGO_BROWSER_ORIGIN; then start the service again"
+ issuerCARemedy="set STEGO_BROWSER_ISSUER_CA_FILE to a readable file of at most 64 KiB with the PEM CA certificates of the identity provider, or leave it empty to use the CA certificates of the system; then start the service again"
+ clientIDRemedy="set STEGO_BROWSER_CLIENT_ID to the ID of the client at the identity provider: 1 to 256 characters of printable ASCII with no space; then start the service again"
+ clientSecretRemedy="write the secret of the client at the identity provider, 16 characters or more of printable ASCII, to the file of STEGO_BROWSER_CLIENT_SECRET_FILE, and make it readable by the service user only; then start the service again"
  apiCARemedy="set STEGO_BROWSER_API_CA_FILE to a readable file of at most 64 KiB with the PEM CA certificates of the APIs, or leave it empty to use the CA certificates of the system; then start the service again"
  localUpstreamRemedy="remove STEGO_BROWSER_API_URL, STEGO_BROWSER_API_URLS and STEGO_BROWSER_API_CA_FILE from the environment: the compiler sets the address of the local application; then start the service again"
  apiURLsRemedy="set STEGO_BROWSER_API_URLS to name=origin for each API of the setting apis of the declaration, joined by commas: each declared name once and no other name, each origin an HTTPS origin with no path, on a cookie host other than those of the console and the issuer; then start the service again"
