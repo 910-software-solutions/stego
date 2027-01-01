@@ -61,6 +61,8 @@ func TestManyRows(t *testing.T) {
 				must(t, err)
 			}
 		}
+		// SpiceDB may answer from a state some seconds before the last write.
+		time.Sleep(7 * time.Second)
 		list := func(person string) answer { return in(person, http.MethodGet, "/documents", "") }
 		f.eventually("the list of hal", func() bool { return list("hal").status == http.StatusOK })
 
