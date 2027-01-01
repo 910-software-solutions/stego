@@ -231,6 +231,28 @@ func TestManyRowsWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestManyRows", manyRowsChecks)
 }
 
+// The proof that a service with a tree can declare a query: the query component reads in the authorization schema how the
+// rights of a tree go down.
+func TestTreeQueryWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a generated service")
+	}
+	t.Parallel()
+	service := strings.NewReplacer("      - {name: title, type: string, min_length: 1, max_length: 255}\n", `      - {name: title, type: string, min_length: 1, max_length: 255}
+      - {name: parent_id, type: ref, to: Document, optional: true}
+    tree: {parent: parent_id, max_depth: 8}
+    references:
+      parent_id: {relation: parent, permission: edit}
+`).Replace(membershipService)
+	schema := strings.Replace(membershipSchema, "	relation owner: user\n", "	relation owner: user\n	relation parent: document\n", 1)
+	t.Run("ST-SUP-RP14-LC04-T09 A service with a tree and a declared query generates and builds, and the read of the query knows the tree", func(t *testing.T) {
+		p, _ := membershipProject(t, schema, service)
+		if text := p.read("out/queries/queries.go"); !strings.Contains(text, "query.Tree{") {
+			t.Errorf("the reads of the query component name no tree:\n%s", text)
+		}
+	})
+}
+
 // membersService and membersSchema are the service of the membership test with the roles manager and editor, which its
 // members give each other (ST-DECL-EN29).
 var (
