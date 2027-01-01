@@ -12,7 +12,8 @@ import (
 // shareTag is the tag of the operations of the shares in the document.
 const shareTag = "shares"
 
-// shareOperations gives the operations with which a person shares one row, accepts a share, and lists and ends shares, by
+// shareOperations gives the operations with which a person shares one row, accepts a share, lists and ends shares, and
+// says whether the tenant allows guests, by
 // their path, for a service that declares tenancy.guests. tenant are those of the tenant that Stego-Tenant selects, and
 // own the two that the tenant check exempts: who accepts may belong to no tenant yet, and the caller's own shares are of
 // each tenant.
@@ -79,13 +80,22 @@ func shareOperations(basePath string, g *types.TenantGuests, entities []types.En
 	shares := peopleOperation(shareTag, "List the shares of one row, or of the tenant, with the open invitations on the first page", "listShares", false, "200", page, nil)
 	shares.Parameters = append([]openAPIParam{{Name: "entity", In: "query", Description: "The entity of the row. With neither this nor id, the list has each share of the tenant", Schema: openAPISchema{Type: "string", Enum: shared}},
 		{Name: "id", In: "query", Description: "The ID of the row, with entity", Schema: openAPISchema{Type: "string", Format: "uuid"}}}, paged...)
+	allowed := openAPISchema{Type: "boolean", Description: "Whether the people of the tenant may share rows with guests"}
+	number := func(description string) openAPISchema {
+		return openAPISchema{Type: "integer", Format: "int32", Description: description + ". Only an administrator gets it"}
+	}
+	choice := object([]string{"allowed"}, map[string]openAPISchema{"allowed": allowed, "guests": number("The people with a share who are no members: a change to false takes their access away, and a change to true gives it back"),
+		"shares": number("The shares of these people"), "open_invitations": number("The open invitations to rows"), "changed_at": at("The time of the last change, when there was one")})
+	choosing := object([]string{"allowed"}, map[string]openAPISchema{"allowed": allowed})
 	tenant = map[string]map[string]openAPIOperation{
 		base + tenancy.ShareInvitationsPath: {"post": peopleChange(peopleOperation(shareTag, "Share one row with a person by an invitation", "shareRow", true, "201", invited,
-			map[string]string{"404": "the row is not there", "409": "Conflict: problem code invitation.limit, the tenant has as many open invitations as it may"}), &asking)},
+			map[string]string{"404": "the row is not there", "409": "Conflict: problem code invitation.limit, the tenant has as many open invitations as it may, or share.guests_not_allowed, the tenant does not allow guests"}), &asking)},
 		base + tenancy.WithdrawSharePath: {"post": withdraw},
 		base + tenancy.SharesPath:        {"get": shares},
 		base + tenancy.EndSharePath:      {"post": peopleChange(peopleOperation(shareTag, "End the share of a person on a row", "endShare", true, "200", answer, maps.Clone(noShare)), &ending)},
-		base + tenancy.LeaveSharePath:    {"post": peopleChange(peopleOperation(shareTag, "End a share of the caller", "leaveShare", false, "200", answer, maps.Clone(noShare)), &share)},
+		base + tenancy.GuestSharingPath: {"get": peopleOperation(shareTag, "Read whether the tenant allows guests", "getGuestSharing", false, "200", choice, nil),
+			"post": peopleChange(peopleOperation(shareTag, "Allow guests in the tenant, or stop it; each share stays stored", "setGuestSharing", true, "200", choice, map[string]string{}), &choosing)},
+		base + tenancy.LeaveSharePath: {"post": peopleChange(peopleOperation(shareTag, "End a share of the caller", "leaveShare", false, "200", answer, maps.Clone(noShare)), &share)},
 	}
 	accept := peopleOperation(shareTag, "Accept an invitation to one row", "acceptShare", false, "200", answer, map[string]string{
 		"409": "Conflict: problem code share.exists, the caller has the share already, or share.limit, the row, the tenant or the caller has as many shares as it may; the invitation stays open",

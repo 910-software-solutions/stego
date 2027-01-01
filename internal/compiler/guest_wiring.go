@@ -13,7 +13,10 @@ import (
 
 // wiredGuests are the declared guests of a tenant and the entities with shares as the wiring states them (ST-DECL-EN32).
 type wiredGuests struct {
-	Permission           string
+	Permission string
+	// Administrator decides who says whether a tenant allows guests, and NotInNewTenants that a new one does not.
+	Administrator        string
+	NotInNewTenants      bool
 	Entities             []wiredShares
 	MaxGuests, MaxPeople int
 	Within, Life         time.Duration
@@ -32,7 +35,8 @@ type wiredShares struct {
 // wireGuests resolves the declared guests of service, which checking held to the schema first.
 func wireGuests(service *types.ServiceDeclaration) (*wiredGuests, error) {
 	guests := service.Tenancy.Guests
-	wired := &wiredGuests{Permission: guests.Permission, MaxGuests: guests.Guests(), MaxPeople: guests.People(), Proof: guests.RecentSignIn.ProofClaim(), Open: guests.Open()}
+	wired := &wiredGuests{Permission: guests.Permission, MaxGuests: guests.Guests(), MaxPeople: guests.People(), Proof: guests.RecentSignIn.ProofClaim(), Open: guests.Open(),
+		Administrator: types.TenantAdministrator(service.Tenancy.Provisioning, service.Tenancy.Members), NotInNewTenants: guests.InNewTenants() == types.GuestsNotAllowed}
 	var err error
 	if wired.Within, err = time.ParseDuration(guests.RecentSignIn.Age()); err != nil {
 		return nil, fmt.Errorf("tenancy.guests.recent_sign_in.within: %w", err)

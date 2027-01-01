@@ -166,6 +166,7 @@ func TestGuests(t *testing.T) {
 		{"a permission of the guests that the schema lacks", ruleGuests, "tenancy.guests.permission", "lacks", []string{"{permission: see_guests}", "{permission: see_all}"}},
 		{"a permission of the whole service", ruleGuests, "tenancy.guests.permission", "whole service", []string{"{permission: see_guests}", "{permission: retire}"}},
 		{"too many guests", ruleGuests, "tenancy.guests.max_guests", "from 1 to 10000", []string{"{permission: see_guests}", "{permission: see_guests, max_guests: 10001}"}},
+		{"another word for new tenants", ruleGuests, "tenancy.guests.new_tenants", "write allowed, or not_allowed, or leave it out for allowed", []string{"{permission: see_guests}", "{permission: see_guests, new_tenants: off}"}},
 		{"nobody on a row", ruleGuests, "tenancy.guests.max_people", "from 1 to 100", []string{"{permission: see_guests}", "{permission: see_guests, max_people: 0}"}},
 		{"a share of an entity with no resource type", ruleGuests, "entities[2].shares.reader", "no resource type", []string{"  - name: Setting\n", "  - name: Setting\n    shares: {reader: {given_by: manage}}\n"}},
 		{"a share that is the relationship of the caller", ruleGuests, "entities[0].shares.owner", "relation of its own", []string{"      reader: {given_by: manage}\n", "      reader: {given_by: manage}\n      owner: {given_by: manage}\n"}},
@@ -291,7 +292,7 @@ func TestGuests(t *testing.T) {
 		for _, s := range tenancySettings(service) {
 			got[s.Path] = s
 		}
-		for path, value := range map[string]string{"recent_sign_in.within": "15m", "recent_sign_in.proof": "auth_time", "invitation_life": "168h", "open_invitations": "100", "max_guests": "1000", "max_people": "20"} {
+		for path, value := range map[string]string{"recent_sign_in.within": "15m", "recent_sign_in.proof": "auth_time", "invitation_life": "168h", "open_invitations": "100", "max_guests": "1000", "max_people": "20", "new_tenants": "allowed"} {
 			if s := got["tenancy.guests."+path]; s.Value != value || !s.Default {
 				t.Errorf("tenancy.guests.%s is %+v, want the default %s", path, s, value)
 			}

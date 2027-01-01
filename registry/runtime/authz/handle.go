@@ -147,16 +147,19 @@ func init() {
 
 // Runtime is the authorization runtime of one service. It binds handles and reads revocation statuses.
 type Runtime struct {
-	port      *Port
-	db        *sql.DB
-	schema    string
-	outbox    *outbox.Queue
-	poll      time.Duration
-	retention time.Duration
-	clock     authzclock.Clock
-	waitClock authzclock.WaitClock
-	waitCap   time.Duration
-	waiters   chan struct{}
+	port   *Port
+	db     *sql.DB
+	schema string
+	// guestsAllowed is the statement that tells whether the tenant $1 of a transaction allows guests (GuestsIn), or "" for a
+	// runtime that was told nothing of guests.
+	guestsAllowed string
+	outbox        *outbox.Queue
+	poll          time.Duration
+	retention     time.Duration
+	clock         authzclock.Clock
+	waitClock     authzclock.WaitClock
+	waitCap       time.Duration
+	waiters       chan struct{}
 
 	// tenantWaiters is the limit of the waits of one tenant, and waiting the waits of each tenant now.
 	tenantWaiters int
@@ -410,11 +413,42 @@ func (h *Handle) floor(ctx context.Context) (Token, error) {
 	return ParseToken(text)
 }
 
+// GuestsIn tells the runtime where the tenants of the service keep whether they allow guests: schema, the schema of the
+// tenant list, or "" for a service with no guests. From then on each handle of a guest gives nothing in a tenant that
+// does not allow guests, and in a service with none, whatever the provider answers (ST-SUP-RP06-LC31). The service calls
+// it before it serves.
+func (r *Runtime) GuestsIn(schema string) error {
+	if schema == "" {
+		r.guestsAllowed = "SELECT $1::text IS NULL" // No tenant allows a guest.
+		return nil
+	}
+	var err error
+	r.guestsAllowed, err = tenant.GuestsAllowed(schema)
+	return err
+}
+
+// shut reports whether the principal is a guest and the tenant does not allow guests now. The shares of the tenant stay,
+// and so do their tuples, so the provider alone would go on to allow: a stream that runs and a message that waits for a
+// worker ask nothing else again. It reads in the transaction of the handle, as floor does, and a failed read is an error.
+func (h *Handle) shut(ctx context.Context) (bool, error) {
+	if !h.principal.IsGuest() || h.runtime.guestsAllowed == "" {
+		return false, nil
+	}
+	var allowed bool
+	if err := h.tx.QueryRowContext(ctx, h.runtime.guestsAllowed, h.tenant.ID()).Scan(&allowed); err != nil {
+		return false, failedStatement("authz: whether the tenant allows guests cannot be read in the transaction", err)
+	}
+	return !allowed, nil
+}
+
 // Evaluate decides action on resource, whose row holds rowToken, with the principal as subject, at least as fresh
 // as the revocation floor; only while the floor is zero, at least as fresh as the row token; and fresh when the row
 // has no token either (ST-SUP-RP06-LC09). A deny is a result with Allowed false and a nil error.
 func (h *Handle) Evaluate(ctx context.Context, action string, resource Resource, rowToken Token, c Context) (EvaluationResult, error) {
 	if _, err := h.key(resource); err != nil {
+		return EvaluationResult{}, err
+	}
+	if shut, err := h.shut(ctx); err != nil || shut {
 		return EvaluationResult{}, err
 	}
 	floor, err := h.floor(ctx)
@@ -443,6 +477,11 @@ func (h *Handle) EvaluateBatch(ctx context.Context, action string, rows []Row, c
 		if _, err := h.key(row.Resource); err != nil {
 			return nil, err
 		}
+	}
+	if shut, err := h.shut(ctx); err != nil {
+		return nil, err
+	} else if shut {
+		return make([]EvaluationResult, len(rows)), nil
 	}
 	floor, err := h.floor(ctx)
 	if err != nil {
@@ -511,6 +550,15 @@ func (h *Handle) EvaluateEach(ctx context.Context, permissions []string, rows []
 	if len(rows) == 0 {
 		return nil, nil
 	}
+	if shut, err := h.shut(ctx); err != nil {
+		return nil, err
+	} else if shut {
+		each := make([][]bool, len(rows))
+		for i := range each {
+			each[i] = make([]bool, len(permissions))
+		}
+		return each, nil
+	}
 	floor, err := h.floor(ctx)
 	if err != nil {
 		return nil, err
@@ -565,6 +613,9 @@ var ErrSearchExhausted = errors.New("authz: the search read its most provider pa
 // ErrSearchExhausted when a bound is reached with no result, with the Next page and the Dropped count of what it read.
 // With page.Single it gives each provider page as it is.
 func (h *Handle) Search(ctx context.Context, action, resourceType string, c Context, page Page) (SearchResult, error) {
+	if shut, err := h.shut(ctx); err != nil || shut {
+		return SearchResult{}, err
+	}
 	floor, err := h.floor(ctx)
 	if err != nil {
 		return SearchResult{}, err
@@ -613,6 +664,9 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 // when a drop empties a page, Grants reads the next one, at most maxSearchCalls pages, and gives ErrSearchExhausted
 // after that. Each of these pages has the same limit, because SpiceDB binds the limit into its cursor.
 func (h *Handle) Grants(ctx context.Context, resourceType, relation string, page Page) (SearchResult, error) {
+	if shut, err := h.shut(ctx); err != nil || shut {
+		return SearchResult{}, err
+	}
 	floor, err := h.floor(ctx)
 	if err != nil {
 		return SearchResult{}, err

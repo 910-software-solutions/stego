@@ -97,11 +97,11 @@ func (m Migration) plan() (migrationPlan, error) {
 		plan.tenantList += roles
 	}
 	if m.Parts.Guests != nil {
-		shares, err := tenant.SharesMigration(plan.tenants, m.RuntimeRole)
+		shares, err := tenant.SharesMigration(plan.tenants, m.RuntimeRole, !m.Parts.Guests.NotInNewTenants)
 		if err != nil {
 			return refuse("shares", err)
 		}
-		grants, err := tenant.SharesRemoverGrants(plan.tenants, m.WorkerRole, m.Parts.Workers.TreeShares)
+		grants, err := tenant.SharesWorkerGrants(plan.tenants, m.WorkerRole, m.Parts.Workers.TreeShares)
 		if err != nil {
 			return refuse("shares", err)
 		}
