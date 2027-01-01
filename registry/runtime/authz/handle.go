@@ -784,8 +784,10 @@ func (h *Handle) UnrelateAll(ctx context.Context, resource Resource, relation st
 }
 
 // UnrelateDeleted is UnrelateAll for the resource of a row that the transaction deletes. No read gives that row any
-// more, and no later relationship can name it, so the relay lets each other tuple write pass: a large delete does
-// not hold back the relationships of a new row (ST-SUP-RP06-LC30). A caller whose row stays calls UnrelateAll.
+// more, so the relay lets each other tuple write pass: a large delete does not hold back the relationships of a new row
+// (ST-SUP-RP06-LC30). A later relationship can still name the row as its subject where no foreign key holds it, such as
+// a document that a fill shares with a deleted team: until the removal lands, the former members of the team can open
+// that document. A caller whose row stays calls UnrelateAll.
 func (h *Handle) UnrelateDeleted(ctx context.Context, resource Resource, relation string) (Revocation, error) {
 	return h.unrelateAll(ctx, resource, relation, true)
 }
