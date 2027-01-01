@@ -203,7 +203,7 @@ type runtimeWiringData struct {
 	// the trash has ended (ST-SUP-RP10-LC76).
 	Trash []wiredTrash
 	// Children are the child entities of the entities with a trash that one of them writes, one that refers to another one
-	// before it, and ChildTables the tables of those of a tree (ST-SUP-RP10-LC76).
+	// before it, and ChildTables the tables of those of an entity whose rows are removed in steps (ST-SUP-RP10-LC76).
 	Children    []wiredTrash
 	ChildTables []string
 	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
@@ -250,10 +250,11 @@ func (d *runtimeWiringData) children(svc *types.ServiceDeclaration, sources []en
 	placed := map[string]bool{}
 	var place func(e types.Entity)
 	place = func(e types.Entity) {
-		inTrash, inTree := false, false
+		// The worker that removes a row in steps reads the child rows of each one, also when the service has none there.
+		inTrash, inSteps := false, false
 		for _, f := range e.Fields {
 			if to := byName[f.To]; f.Type == types.FieldTypeRef && to.Trash != nil && svc.LeavesWithTrash(e, types.Entity{}) {
-				inTrash, inTree = true, inTree || to.Tree != nil && svc.LeavesWithTrash(e, to)
+				inTrash, inSteps = true, inSteps || types.RemovedInSteps(svc.Entities, to)
 			}
 		}
 		if placed[e.Name] || !inTrash {
@@ -274,7 +275,7 @@ func (d *runtimeWiringData) children(svc *types.ServiceDeclaration, sources []en
 				d.TreeImports = append(d.TreeImports, source.wiredImport)
 			}
 			d.Children = append(d.Children, source.wired(svc, e.Name, events))
-			if inTree {
+			if inSteps {
 				d.ChildTables = append(d.ChildTables, postgresadapter.TableName(e.Name))
 				d.holds(e)
 			}

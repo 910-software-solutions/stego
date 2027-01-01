@@ -231,6 +231,45 @@ func TestTreeWiring(t *testing.T) {
 			t.Errorf("a service with no trash has child entities:\n%s", text)
 		}
 	})
+	t.Run("ST-SUP-RP10-LC76-T33 The worker role gets the table of each child entity of a row that is removed in steps, also of one that is no tree and of one whose rows stay, and a child row that another one can name does not leave with such a row", func(t *testing.T) {
+		ref := func(name, to string, follows bool) types.Entity {
+			return types.Entity{Name: name, Fields: []types.Field{{Name: "of_id", Type: types.FieldTypeRef, To: to}}, EntityAuthorization: types.EntityAuthorization{References: map[string]types.Reference{"of_id": {Permission: "add", Follows: follows}}}}
+		}
+		node, pair := ref("Node", "Node", false), ref("Pair", "Project", true)
+		node.Trash, node.Tree, node.ResourceType, node.Fields[0].Optional = &types.Trash{}, &types.Tree{Parent: "of_id"}, "node", true
+		pair.ResourceType = "pair"
+		project, order := types.Entity{Name: "Project", Trash: &types.Trash{}}, types.Entity{Name: "Order", Trash: &types.Trash{}}
+		project.ResourceType, order.ResourceType = "project", "order"
+		clip := func(to string) types.Entity {
+			e := ref("Clip", "Order", false)
+			e.Fields = append(e.Fields, types.Field{Name: "other_id", Type: types.FieldTypeRef, To: to})
+			return e
+		}
+		for _, c := range []struct {
+			name, child, of, tables string
+			named, leaves           bool
+		}{
+			{name: "a row that others follow", child: "Pin", of: "Project", tables: `ChildTables: []string{"pins"},`, leaves: true},
+			{name: "the same with a child that another row names", child: "Pin", of: "Project", tables: `ChildTables: []string{"pins"},`, named: true},
+			{name: "a tree", child: "Tag", of: "Node", tables: `ChildTables: []string{"tags"},`, leaves: true},
+			{name: "the same with a child that another row names", child: "Tag", of: "Node", tables: `ChildTables: []string{"tags"},`, named: true},
+			{name: "a row that goes with one delete", child: "Line", of: "Order", leaves: true},
+			{name: "the same with a child that another row names", child: "Line", of: "Order", named: true, leaves: true},
+		} {
+			child := ref(c.child, c.of, false)
+			svc := &types.ServiceDeclaration{Name: "work", Entities: []types.Entity{project, node, order, pair, child}, Commands: []types.Command{{Name: "write", Writes: []string{"Project", "Node", "Order", "Pair", c.child}}}}
+			if c.named {
+				svc.Entities = append(svc.Entities, clip(c.child))
+			}
+			of := svc.Entities[slices.IndexFunc(svc.Entities, func(e types.Entity) bool { return e.Name == c.of })]
+			if leaves := svc.LeavesWithTrash(child, of); leaves != c.leaves {
+				t.Errorf("%s: a row of %s leaves the trash with its %s: %t, want %t", c.name, c.child, c.of, leaves, c.leaves)
+			}
+			if text := render(t, svc, ""); c.tables == "" && strings.Contains(text, "ChildTables") || !strings.Contains(text, c.tables) {
+				t.Errorf("%s: the wiring does not give the worker role %q alone:\n%s", c.name, c.tables, text)
+			}
+		}
+	})
 	t.Run("ST-SUP-RP14-LC04-T08 A generated service with a tree and no declared worker builds with the removal of the rows below a deleted row", func(t *testing.T) {
 		if testing.Short() {
 			t.Skip("builds a generated service")

@@ -84,10 +84,10 @@ to the trash may also do it to each row that follows: with the permission of `tr
 of `delete` for an entity with no trash. It also refuses a unique rule of such rows that
 does not hold the reference, because a row that nobody sees would keep its value.
 
-In a tree, the rows of a child entity go with the row when no other row refers to them.
-When another reference names them, a folder that holds such rows, or that has rows below
-it, stays in the trash until they are gone. Checking warns about it when you set
-`keep_for`.
+In a tree, and in an entity that other rows follow, the rows of a child entity go with
+the row when no other entity refers to them. When another reference can name them, a row
+that holds such rows stays in the trash until they are gone. So does a folder that has
+rows below it. Checking warns about it when you set `keep_for`.
 
 **An entity that has rows** gets a setting through a schema change, and loses it
 through one. See [Trash and archive steps](schema-changes.md#trash-and-archive-steps).
