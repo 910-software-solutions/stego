@@ -30,7 +30,9 @@ func (e *pgEnv) addShares(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminExec(t, e.ownerDB, text, text)
+	// The accounts, which account.Migration makes in the same run of the job before these texts.
+	adminExec(t, e.ownerDB, `CREATE TABLE IF NOT EXISTS public.stego_sign_ins (account_id uuid)`,
+		`CREATE TABLE IF NOT EXISTS public.stego_sign_in_changes (change text, account_id uuid, from_account uuid, sign_in bytea)`, text, text)
 }
 
 var testLimits = ShareLimits{Guests: 100, RowPeople: 100, PersonShares: DefaultPersonShares, Tenants: DefaultShareTenants}
@@ -471,6 +473,66 @@ func TestShares(t *testing.T) {
 		}
 		if _, err := env.guests(t).Select(ctx, personOf("user:g"), "t1"); !errors.Is(err, ErrNotMember) {
 			t.Errorf("the guest of a retired tenant gave %v, want ErrNotMember", err)
+		}
+	})
+
+	t.Run("ST-SUP-RP04-LC23-T09 A person whom the operator took out does not come back with an older invitation to a row, and a later one admits them", func(t *testing.T) {
+		for name, start := range map[string]func(*testing.T) *pgEnv{"with roles": newSharesPG, "without members": func(t *testing.T) *pgEnv {
+			env := newMembersPG(t)
+			env.addShares(t)
+			return env
+		}} {
+			env := start(t)
+			env.admins(t, "t1", "user:a", "user:b")
+			for _, secret := range []string{"older", "older too"} {
+				if _, err := env.inviteTo(t, "t1", "user:a", "r1", "viewer", secret); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env.admins(t, "t1", "user:a")
+			if _, _, err := env.take(t, "user:b", "older", testLimits); !errors.Is(err, ErrNoInvitation) {
+				t.Errorf("%s: the older invitation gave %v, want ErrNoInvitation", name, err)
+			}
+			if _, _, err := env.take(t, "user:c", "older", testLimits); err != nil {
+				t.Errorf("%s: another person gave %v", name, err)
+			}
+			if _, err := env.inviteTo(t, "t1", "user:a", "r1", "viewer", "later"); err != nil {
+				t.Fatal(err)
+			}
+			if member, _, err := env.take(t, "user:b", "later", testLimits); err != nil || member {
+				t.Errorf("%s: a later invitation gave member:%t, %v", name, member, err)
+			}
+			env.admins(t, "t1", "user:a", "user:b")
+			if n := env.count(t, "SELECT count(*) FROM stego_join_blocks"); n != 0 {
+				t.Errorf("%s: the block stays after the operator admits the person", name)
+			}
+			env.admins(t, "t1", "user:a")
+			if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+				return errors.Join(EndShares(ctx, q, "public", tenant), EndMembers(ctx, q, "public", tenant))
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if n := env.count(t, "SELECT count(*) FROM stego_join_blocks"); n != 0 {
+				t.Errorf("%s: a retired tenant keeps the block", name)
+			}
+		}
+	})
+
+	t.Run("ST-SUP-RP04-LC23-T10 An account whose last sign-in moved away gets no share", func(t *testing.T) {
+		env := newSharesPG(t)
+		env.admins(t, "t1", "user:a")
+		const moved, other, kept = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
+		adminExec(t, env.ownerDB, "INSERT INTO public.stego_sign_in_changes (change, account_id, from_account) VALUES ('moved', '"+other+"', '"+moved+"'), ('moved', '"+other+"', '"+kept+"')",
+			"INSERT INTO public.stego_sign_ins (account_id) VALUES ('"+other+"'), ('"+kept+"')")
+		if _, err := env.inviteTo(t, "t1", "user:a", "r1", "viewer", "one"); err != nil {
+			t.Fatal(err)
+		}
+		var coded *pgconn.PgError
+		if _, _, err := env.take(t, "user:"+moved, "one", testLimits); !errors.As(err, &coded) || coded.Code != "40001" {
+			t.Errorf("the empty account gave %v, want the state 40001", err)
+		}
+		if _, _, err := env.take(t, "user:"+kept, "one", testLimits); err != nil {
+			t.Errorf("an account that has a sign-in again gave %v", err)
 		}
 	})
 }

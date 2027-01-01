@@ -369,7 +369,8 @@ backend answers 401 with `error: sign_in_not_recent` and a `login_url`:
   person is out already.
 - **The operator still sets the administrators** with the route above. A person who
   is no longer in that list loses the admin role, and stays a member when they
-  have another role.
+  have another role. With no other role they are removed, and an invitation from
+  before then admits them no more. Invite them again, or name them again.
 
 A service that is already live can add `members` later. Each member has the
 admin role then, as before.

@@ -93,6 +93,11 @@ func TestAttach(t *testing.T) {
 			return true, nil
 		}, ErrTaken)
 		exec(t, e.owner, "DELETE FROM public.stego_members")
+		// A guest of a row, in a service that has guests, is in no tenant.
+		exec(t, e.owner, "CREATE TABLE public.stego_shares (tenant_id text, person text)")
+		exec(t, e.owner, "INSERT INTO public.stego_shares VALUES ('t1', 'user:' || $1::text)", other)
+		refused("the account of a guest", holdsNothing, ErrTaken)
+		exec(t, e.owner, "DELETE FROM public.stego_shares")
 		if id, fresh, err := a.Attach(ctx, by, added, "user", holdsNothing); err != nil || !fresh || id == "" {
 			t.Fatalf("the sign-in of an empty account gave %q, %v, %v", id, fresh, err)
 		}
