@@ -319,7 +319,7 @@ func TestTreeHandlers(t *testing.T) {
 		if patch := handlerMethod(t, scoped, "space-nodes", "Patch"); strings.Contains(patch, "MadeBy") {
 			t.Errorf("the patch names made_by:\n%s", patch)
 		}
-		if decode := handlerFunc(t, scoped, "space-nodes", "decodeSpaceNodes"); !strings.Contains(decode, `[]string{"id", "href", "made_by"}`) || !strings.Contains(decode, `node.MadeBy = ""`) {
+		if decode := handlerFunc(t, scoped, "space-nodes", "decodeSpaceNodes"); !strings.Contains(decode, `[]string{"id", "href", "version", "made_by"}`) || !strings.Contains(decode, `node.MadeBy = ""`) {
 			t.Errorf("the decode of a body keeps made_by:\n%s", decode)
 		}
 		if source := string(scoped["api/space_nodes_handler.go"]); !strings.Contains(source, `var spaceNodesCreateFields = []string{"space_id", "parent_id", "variant", "name", "note"}`) {
@@ -396,7 +396,7 @@ func TestTreeFileRoutes(t *testing.T) {
 
 func TestTreeOpenAPI(t *testing.T) {
 	const (
-		envelope = `{"allOf":[{"$ref":"#/components/schemas/Node"},{"properties":{"href":{"type":"string"},"id":{"type":"string"},"kind":{"type":"string"}},"type":"object"}`
+		envelope = `{"allOf":[{"$ref":"#/components/schemas/Node"},{"properties":{"href":{"type":"string"},"id":{"type":"string"},"kind":{"type":"string"}},"type":"object"},{"$ref":"#/components/schemas/StegoRowVersion"}`
 		times    = `"created_time":{"format":"date-time","type":"string"}`
 		updated  = `"updated_time":{"format":"date-time","type":"string"}},"type":"object"}]}`
 		can      = `"can":{"description":"The permissions of the caller on the row","properties":{"edit":{"type":"boolean"},"remove":{"type":"boolean"}},"required":["edit","remove"],"type":"object"},`

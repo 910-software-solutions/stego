@@ -287,10 +287,10 @@ func TestMarksTable(t *testing.T) {
 		}
 		// Another change of a table with marks builds its unique index of the live rows, and an entity that a step adds has its
 		// marks in its first table.
-		renamed := labelled("marks", types.SchemaChange{ID: "label-sign", Kind: "rename", Entity: "Label", Field: "sign", From: "code"})
-		renamed.Entities[4].Fields[0].Column, renamed.Entities[4].Fields[0].Unique = "sign", true
-		holds(t, "the rename of a unique field", generatedFiles(t, renamed)["marks/migrations/step_0001_label-sign_expand_index_01.sql"],
-			`CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "labels_sign_live" ON public."labels" ("tenant_id" COLLATE pg_catalog."C", "sign" COLLATE pg_catalog."C") WHERE "trashed_at" IS NULL;`)
+		unique := labelled("marks", types.SchemaChange{ID: "label-code", Kind: "unique", Entity: "Label", Field: "code"})
+		unique.Entities[4].Fields[0].Unique = true
+		holds(t, "the unique change of a field", generatedFiles(t, unique)["marks/migrations/step_0001_label-code_expand_index_01.sql"],
+			`CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "labels_code_live" ON public."labels" ("tenant_id" COLLATE pg_catalog."C", "code" COLLATE pg_catalog."C") WHERE "trashed_at" IS NULL;`)
 		added := generatedFiles(t, labelled("marks", types.SchemaChange{ID: "label", Kind: "add", Entity: "Label"}))["marks/migrations/step_0001_label_expand.sql"]
 		if first := generatedFiles(t, labelled("marks"))["marks/migrations/001_initial.sql"]; !strings.Contains(first, added[:strings.Index(added, "ALTER TABLE")]) || !strings.Contains(added, `"labels_archived_at_marked"`) {
 			t.Errorf("the step that adds the entity is\n%s\nand its first release\n%s", added, first)

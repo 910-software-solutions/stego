@@ -19,8 +19,8 @@ import (
 func unmarkedServices() []gen.Context {
 	tenancyNS := "tenancy"
 	return []gen.Context{
-		orderService("orders"), widgetService(widgetEntities()), boundsService(), boardSteps("boards", tenancyNS), boardRename("rename", tenancyNS),
-		boardRenameContract("renamec", tenancyNS), boardRetypeContract("retypec", tenancyNS), relaxHead("relax", tenancyNS), withinHead("within", tenancyNS),
+		orderService("orders"), widgetService(widgetEntities()), boundsService(), boardSteps("boards", tenancyNS), boardCodeRetype("coderetype", tenancyNS),
+		boardCodeContract("codec", tenancyNS), boardRetypeContract("retypec", tenancyNS), relaxHead("relax", tenancyNS), withinHead("within", tenancyNS),
 		withinFresh("withinfresh", tenancyNS), uniqueHead("unique", tenancyNS), invariantExpand("invariant", tenancyNS), invariantContract("invariantc", tenancyNS),
 		dropHead("drop", tenancyNS), dropContract("dropc", tenancyNS), sealSteps("seal", tenancyNS, false), sealSteps("sealc", tenancyNS, true),
 		notesContract("notes", tenancyNS), prefixHead("prefix", tenancyNS), uniqueCollation("collation", tenancyNS), treeFresh("treefresh", tenancyNS),

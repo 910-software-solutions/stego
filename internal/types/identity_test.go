@@ -232,6 +232,7 @@ var declarationKeys = map[string]string{
 	"Subscription.source":                          "none",
 	"Tree.count_by":                                "reference",
 	"Tree.parent":                                  "reference",
+	"Trash.keep_for":                               "none",
 	"Tenancy.key":                                  "none", // the tenant column, which is no field
 	"Tenancy.kind":                                 "none",
 	"Tenancy.reason":                               "none",
