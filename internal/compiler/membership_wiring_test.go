@@ -185,7 +185,8 @@ func membershipProject(t *testing.T, schema, service string) (*wiringProject, st
 func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []string) {
 	t.Helper()
 	postgres := tlsPostgres(t)
-	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go"} {
+	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go",
+		"membership_wiring/check/guests_test.go": "guests_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -260,4 +261,35 @@ func TestMemberRolesWiring(t *testing.T) {
 		}
 	})
 	checkMembership(t, p, binary, "TestRoles", rolesChecks)
+}
+
+// guestsService and guestsSchema are the service of the membership test whose documents a person can share with a guest
+// (ST-DECL-EN32).
+var (
+	guestsService = strings.NewReplacer("authorization:\n", "  guests: {permission: see_guests, max_people: 2}\nauthorization:\n",
+		"collections:\n", "    shares:\n      reader: {given_by: edit}\ncollections:\n").Replace(membershipService)
+	guestsSchema = strings.NewReplacer("definition user {}\n", "definition user {}\n\ndefinition guest {}\n", "	permission create_document = admin\n", "	permission create_document = admin\n	permission see_guests = admin\n",
+		"	permission view = owner + viewer\n", "	relation reader: user | guest\n	permission view = owner + viewer + reader\n").Replace(membershipSchema)
+)
+
+// guestsChecks are the checks of the generated service that TestGuestsWiring runs.
+var guestsChecks = []string{
+	"A person of another tenant accepts one row, reads it and nothing else on any route, and the end takes it away, with the relay and a real SpiceDB",
+	"A delete of the row ends its shares and its open invitations, a caller guesses 10 secrets in a minute, and no row holds a secret",
+}
+
+// The proof of the shares through the stego binary: as TestMembershipWiring, with tenancy.guests and no members.
+func TestGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, guestsSchema, guestsService)
+	wiring := p.read("out/" + RuntimeWiringNamespace + "/runtime.go")
+	for _, want := range []string{`Permission: "see_guests",`, `GivenBy: map[string]string{"reader": "edit"}`, `FOR KEY SHARE`, "MaxGuests: 1000, MaxPeople: 2,"} {
+		if !strings.Contains(wiring, want) {
+			t.Errorf("the generated wiring holds no %s", want)
+		}
+	}
+	checkMembership(t, p, binary, "TestGuests", guestsChecks)
 }
