@@ -273,7 +273,7 @@ var partsNotRead = []string{
 	"SubjectType", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
 	"AuditSettings", "Commands", "Collections", "WorkerEntities", "Definitions", "Relations", "Destinations",
 	"Reseal", "Seal", "Relate", "KeyRing", "Provisioning", "SchemaText",
-	"Limits", "SingleTenant",
+	"Limits", "SingleTenant", "Trash", "Children",
 }
 
 // partsReadForGrants are the fields of partsNotRead that the job reads after all when the wiring calls
@@ -283,7 +283,7 @@ var partsReadForGrants = []string{"Service", "SubjectType", "Provisioning"}
 
 // workerPartsNotRead are the fields of service.WorkerParts that the migration job does not read: it reads only
 // AnchorPeriod and RetentionMonths (the manifest of the audit record), TenantSchema (the manifest of the release
-// identity row), and Consumers, ConsumerTables, ConsumerReadTables, TreeTables, TreeAttempts and TreeValues (the
+// identity row), and Consumers, ConsumerTables, ConsumerReadTables, TreeTables, ChildTables, TreeAttempts and TreeValues (the
 // grants of the worker role).
 var workerPartsNotRead = []string{"NewWorker", "NewRelay", "WatchInterval", "AuditJobs", "Tickers", "Inboxes", "Inbox", "Trees"}
 
