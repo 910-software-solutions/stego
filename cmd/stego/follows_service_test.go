@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // followsService is a service whose tasks, folders and papers go with their project, directly or through others
 // (ST-DECL-INV130): a folder is a row of a tree, and a paper is in a folder.
@@ -193,4 +196,36 @@ func TestFollows(t *testing.T) {
 	t.Run(followsWrites, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsWrites) })
 	t.Run(followsDelete, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsDelete) })
 	t.Run(followsInUse, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsInUse) })
+}
+
+// The checks of testdata/generated_service/check/unfollows_test.go.
+const (
+	unfollowsInUse = "ST-SUP-RP10-LC81-T03 A built service at the expand step refuses the delete of a row with rows of the ending reference and changes nothing, and each other delete still takes its rows with it"
+	unfollowsBegun = "ST-SUP-RP10-LC81-T04 A built service at the expand step hides the rows of a delete that the release before began, lets no row in below it, and deletes them"
+)
+
+// unfollowsSteps are the expand steps that take follows off the references of the tasks and the folders to their project.
+const unfollowsSteps = `schema_changes:
+  - {id: task-ends, kind: unfollows, entity: Task, field: project_id}
+  - {id: folder-ends, kind: unfollows, entity: Folder, field: project_id}
+schema_history:
+  - {change: task-ends, phase: expand}
+  - {change: folder-ends, phase: expand}
+`
+
+// TestUnfollows generates the service of followsService in the release of the expand steps of unfollowsSteps, and runs its
+// checks over HTTP.
+func TestUnfollows(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	project := td02Project(t, strings.Replace(followsService, "overrides:\n", unfollowsSteps+"overrides:\n", 1))
+	putFile(t, project, "authz/schema.zed", followsSchema)
+	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
+		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
+	}
+	output, runErr := runServiceCheck(t, project, "TestUnfollows", "fingerprint_test.go", "list_test.go", "tree_test.go", "follows_test.go", "unfollows_test.go")
+	t.Run(unfollowsInUse, func(t *testing.T) { checkPassed(t, output, runErr, "TestUnfollows", unfollowsInUse) })
+	t.Run(unfollowsBegun, func(t *testing.T) { checkPassed(t, output, runErr, "TestUnfollows", unfollowsBegun) })
 }

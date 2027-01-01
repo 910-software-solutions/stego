@@ -279,7 +279,9 @@ func TreeWarnings(service *types.ServiceDeclaration, schema *AuthzSchema) []Vali
 			continue
 		}
 		if i := slices.Index(c.Operations, types.OpDelete); i >= 0 && schema.namesParent(*e) {
-			if ok, reason := TreeRemovable(service, schema, *e); !ok {
+			plain := *service
+			plain.Entities = types.WithoutFollows(service.Entities, types.EndingFollows(service.SchemaChanges, service.SchemaHistory))
+			if ok, reason := TreeRemovable(&plain, schema, *e); !ok {
 				warnings = append(warnings, ValidationError{Category: "authorization", Rule: ruleCollectionTree, Path: fmt.Sprintf("%s.operations[%d]", collectionPath(c.Name), i), Found: string(types.OpDelete),
 					Message: fmt.Sprintf("collection %q deletes a row of %s, a tree, and a delete of a row with rows below it gets 409 tree.not_empty, because %s (ST-DECL-INV118)", c.Name, e.Name, reason)})
 			}

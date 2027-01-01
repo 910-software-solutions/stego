@@ -493,7 +493,7 @@ func TestTreeRemovalNames(t *testing.T) {
 		{"a field that is not the parent", strings.Replace(change, "parent_id", "space_id", 1), step, "the entity declares no tree with this parent"},
 		{"an entity that is no tree", "  - {id: node-tree, kind: tree, entity: Space, field: name}\n", step, "the entity declares no tree with this parent"},
 		{"an entity that another change made a tree", "  - {id: first, kind: tree, entity: Node, field: parent_id}\n" + change, "  - {change: first, phase: expand}\n" + step, `"first" makes the entity a tree too`},
-		{"an entity that a change adds", "  - {id: node-add, kind: add, entity: Node}\n" + change, "  - {change: node-add, phase: expand}\n" + step, "its table is made as a tree"},
+		{"an entity that a later change adds", "  - {id: node-add, kind: add, entity: Node}\n" + change, step + "  - {change: node-add, phase: expand}\n", "declares no such entity"},
 		{"a parent whose key a within change before it adds", "  - {id: node-within, kind: within, entity: Node, field: parent_id}\n" + change, "  - {change: node-within, phase: expand}\n" + step, "the step of the tree adds the key too"},
 	} {
 		t.Run("ST-DECL-INV58-T A tree change of "+c.name+" is refused", func(t *testing.T) {
@@ -503,6 +503,9 @@ func TestTreeRemovalNames(t *testing.T) {
 			}
 		})
 	}
+	t.Run("ST-DECL-INV58-T A tree change of an entity that an add step of a release before brought is accepted", func(t *testing.T) {
+		wantNoFault(t, schemaFaults(t, adopt("  - {id: node-add, kind: add, entity: Node}\n"+change, "  - {change: node-add, phase: expand}\n"+step)))
+	})
 	t.Run("ST-DECL-INV58-T A drop of the column tree_removed_at that STEGO adds to the table of a tree is refused", func(t *testing.T) {
 		drop := "  - {id: mark-drop, kind: drop, entity: Node, field: tree_removed_at, definition: \"timestamp, after name\"}\n"
 		wantFault(t, schemaFaults(t, adopt(drop, "  - {change: mark-drop, phase: expand}\n"), "schema-change-entity"), "adds to the table of a tree itself")

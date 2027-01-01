@@ -17,6 +17,7 @@ type Rows struct {
 	list     []types.Entity
 	entities map[string]types.Entity
 	tenant   string
+	ending   map[types.FieldKey]bool
 }
 
 // New gives the SQL for the entities, whose tables have the tenant column tenantKey.
@@ -25,6 +26,12 @@ func New(entities []types.Entity, tenantKey string) *Rows {
 	for _, e := range entities {
 		r.entities[e.Name] = e
 	}
+	return r
+}
+
+// Ending names the references whose unfollows change is at its expand step (types.EndingFollows), and gives r.
+func (r *Rows) Ending(references map[types.FieldKey]bool) *Rows {
+	r.ending = references
 	return r
 }
 
@@ -105,7 +112,10 @@ type Removal struct {
 type Use struct{ Has, Table string }
 
 // Follower is one reference by which rows of Entity follow a row (command.Follower).
-type Follower struct{ Entity, Has, IDs string }
+type Follower struct {
+	Entity, Has, IDs string
+	Ending           bool
+}
 
 // Removal gives the statements of a delete of a row of the entity, and false for an entity whose rows follow no row and
 // that no row follows. Each statement takes the tenant as $1 and the ID of the row as $2. dropped are the entities that
@@ -139,7 +149,7 @@ func (r *Rows) Removal(entity string, dropped []types.Entity) (out Removal, ok b
 			if from.Tree != nil {
 				top = " AND c." + r.parent(from) + " IS NULL"
 			}
-			out.Below = append(out.Below, Follower{Entity: from.Name, Has: has, IDs: `SELECT c."id"::text ` + rows + top + ` ORDER BY c."id" LIMIT $3`})
+			out.Below = append(out.Below, Follower{Entity: from.Name, Has: has, IDs: `SELECT c."id"::text ` + rows + top + ` ORDER BY c."id" LIMIT $3`, Ending: r.ending[types.FieldKey{Entity: from.Name, Field: f.Name}]})
 		}
 	}
 	if e.Tree == nil {

@@ -217,7 +217,7 @@ collections:
 			t.Errorf("the drop of Note gives %+v", got)
 		}
 		got := faults(t, dropped("Picture"), followsSchema)
-		if len(got) != 1 || got[0].Path != "entities.Picture.references.comment_id.follows" || !strings.Contains(got[0].Message, "no step takes such an entity away yet; keep Picture") {
+		if len(got) != 1 || got[0].Path != "entities.Picture.references.comment_id.follows" || !strings.Contains(got[0].Message, "take follows off the reference with a schema change of kind unfollows") {
 			t.Errorf("the drop of Picture gives %+v", got)
 		}
 	})
@@ -226,13 +226,61 @@ collections:
 		const contract = "  - {change: task-follows, phase: contract}\n"
 		for _, c := range []struct{ name, changes, before, steps, want string }{
 			{"a step for the reference of an existing entity", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n", "", "", ""},
-			{"a field that is no reference", "  - {id: task-follows, kind: follows, entity: Task, field: name}\n", "", "", "declares no reference of this name with follows: true"},
+			{"a field that is no reference", "  - {id: task-follows, kind: follows, entity: Task, field: name}\n", "", "", "declares no reference of this name"},
 			{"no field", "  - {id: task-follows, kind: follows, entity: Task}\n", "", "", "has no field; a follows needs it"},
 			{"a contract step", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n", "", contract, "has an expand step only"},
 			{"the same reference twice", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n  - {id: again, kind: follows, entity: Task, field: project_id}\n", "", "  - {change: again, phase: expand}\n", "names the same reference; keep the first one"},
-			{"an entity that an add step brings", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n  - {id: task-add, kind: add, entity: Task}\n", "  - {change: task-add, phase: expand}\n", "", "its step adds the mark too; remove this change"},
+			{"a reference that a later add step brings", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n  - {id: task-add, kind: add, entity: Task, field: project_id}\n", "", "  - {change: task-add, phase: expand}\n", "adds the reference in a later step"},
+			{"an entity that an add step of a release before brought", "  - {id: task-follows, kind: follows, entity: Task, field: project_id}\n  - {id: task-add, kind: add, entity: Task}\n", "  - {change: task-add, phase: expand}\n", "", ""},
 		} {
 			got := schemaFaults(t, followsService+"schema_changes:\n"+c.changes+"schema_history:\n"+c.before+"  - {change: task-follows, phase: expand}\n"+c.steps, "schema-change-kind", "schema-change-entity", "schema-step")
+			if c.want == "" {
+				if len(got) != 0 {
+					t.Errorf("%s gives %+v", c.name, got)
+				}
+			} else if !slices.ContainsFunc(got, func(f ValidationError) bool { return strings.Contains(f.Message, c.want) }) {
+				t.Errorf("%s gives %+v, want %q", c.name, got, c.want)
+			}
+		}
+	})
+
+	t.Run("ST-DECL-INV130-T I: an unfollows keeps follows: true at its expand step and has none after its contract step, an upper reference ends with or before the one below it, and the reference can follow again after it", func(t *testing.T) {
+		const expand, contract = "  - {change: %, phase: expand}\n", "  - {change: %, phase: contract}\n"
+		step := func(form, id string) string { return strings.ReplaceAll(form, "%", id) }
+		end := func(id, entity, field string) string {
+			return "  - {id: " + id + ", kind: unfollows, entity: " + entity + ", field: " + field + "}\n"
+		}
+		plain := func(service string, fields ...string) string {
+			for _, field := range fields {
+				service = change(t, service, field+", follows: true}", field+"}")
+			}
+			return service
+		}
+		const project, task, check, picture = "{relation: project, permission: add", "{relation: task, permission: add", "task_id: {permission: add", "{relation: comment, permission: add"
+		tasks, pictures := end("task-ends", "Task", "project_id"), end("picture-ends", "Picture", "comment_id")
+		comments := end("comment-ends", "Comment", "task_id") + end("check-ends", "Check", "task_id")
+		both := step(expand, "comment-ends") + step(expand, "check-ends")
+		for _, c := range []struct{ name, service, changes, steps, want string }{
+			{"the upper reference at expand", followsService, tasks, step(expand, "task-ends"), ""},
+			{"the upper reference at contract", plain(followsService, project), tasks, step(expand, "task-ends") + step(contract, "task-ends"), ""},
+			{"follows gone at expand", plain(followsService, project), tasks, step(expand, "task-ends"), "which it keeps until the release with the contract step"},
+			{"follows kept at contract", followsService, tasks, step(expand, "task-ends") + step(contract, "task-ends"), "still declares follows: true; remove follows from it"},
+			{"a lower reference alone", followsService, pictures, step(expand, "picture-ends"), "Give that reference an unfollows step too"},
+			{"each reference on the way", followsService, tasks + comments + pictures, step(expand, "task-ends") + both + step(expand, "picture-ends"), ""},
+			{"each reference on the way at contract", plain(followsService, project, task, check, picture), tasks + comments + pictures,
+				step(expand, "task-ends") + both + step(expand, "picture-ends") + step(contract, "task-ends") + step(contract, "comment-ends") + step(contract, "check-ends") + step(contract, "picture-ends"), ""},
+			{"a field that is no reference", followsService, end("task-ends", "Task", "name"), step(expand, "task-ends"), "a change of kind unfollows names a reference"},
+			{"two changes", followsService, tasks + end("again", "Task", "project_id"), step(expand, "task-ends") + step(expand, "again"), "names the same reference; keep the first one"},
+			{"a reference that follows again", followsService, tasks + "  - {id: again, kind: follows, entity: Task, field: project_id}\n", step(expand, "task-ends") + step(contract, "task-ends") + step(expand, "again"), ""},
+			{"a reference that follows again too early", followsService, tasks + "  - {id: again, kind: follows, entity: Task, field: project_id}\n", step(expand, "task-ends") + step(expand, "again"), "put its contract step before this one"},
+			{"the drop of an entity whose rows followed", change(t, change(t, plain(followsService, project, task, check, picture), "  pictures:\n    entity: Picture\n    operations: [read, delete]\n", ""), "  - name: Picture\n", "  - name: Picture\n    dropped_by: gone\n"),
+				tasks + comments + pictures + "  - {id: gone, kind: drop, entity: Picture}\n", step(expand, "task-ends") + both + step(expand, "picture-ends") + step(contract, "task-ends") + step(contract, "comment-ends") + step(contract, "check-ends") + step(contract, "picture-ends") + step(expand, "gone"), ""},
+		} {
+			service := c.service + "schema_changes:\n" + c.changes + "schema_history:\n" + c.steps
+			got := faults(t, service, followsSchema)
+			if len(got) == 0 {
+				got = schemaFaults(t, service, "schema-change-kind", "schema-change-entity", "schema-step")
+			}
 			if c.want == "" {
 				if len(got) != 0 {
 					t.Errorf("%s gives %+v", c.name, got)

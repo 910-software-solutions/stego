@@ -422,11 +422,12 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			return Context{}, fmt.Errorf("schema change %q has no step in the schema history", change.ID)
 		}
 		invariant := change.UniqueOfInvariant(c.Entities, c.Invariants)
-		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && change.Kind != "follows" && !change.UniqueOfField(c.Entities) && !invariant {
+		if change.Kind != "add" && change.Kind != "retype" && change.Kind != "require" && change.Kind != "relax" && change.Kind != "within" && change.Kind != "drop" && change.Kind != "seal" && change.Kind != "relate" && change.Kind != "index" && change.Kind != "tree" && change.Kind != types.FollowsKind && change.Kind != types.UnfollowsKind && !change.UniqueOfField(c.Entities) && !invariant {
 			return Context{}, fmt.Errorf("schema change %q has the kind %s, which generation does not carry out yet", change.ID, change.Kind)
 		}
-		if invariant {
-			// The unique index of the invariant comes at the contract step (ST-SUP-RC01-OC35).
+		if invariant || change.Kind == types.UnfollowsKind {
+			// The unique index of the invariant comes at the contract step (ST-SUP-RC01-OC35), and the rows of a reference
+			// stop to follow there (ST-SUP-RC01-OC61).
 			if at, contracted := contract[change.ID]; !contracted || at >= steps {
 				undo = append(undo, change)
 			}
@@ -448,9 +449,10 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 	}
 	shaped.Collections = append([]types.Collection(nil), c.Collections...)
 	// An index is undone by taking the change off the schema changes of the shape: the prefix index of its field is
-	// in the shape only while an index change names the field (PrefixIndexed, ST-SUP-RC01-OC55).
+	// in the shape only while an index change names the field (PrefixIndexed, ST-SUP-RC01-OC55). The mark and the index
+	// that an unfollows change leaves are in the shape in the same way (types.KeepsRemovedColumn).
 	shaped.SchemaChanges = slices.DeleteFunc(slices.Clone(c.SchemaChanges), func(change types.SchemaChange) bool {
-		return change.Kind == "index" && slices.ContainsFunc(undo, func(u types.SchemaChange) bool { return u.ID == change.ID })
+		return (change.Kind == "index" || change.Kind == types.UnfollowsKind) && slices.ContainsFunc(undo, func(u types.SchemaChange) bool { return u.ID == change.ID })
 	})
 	sort.SliceStable(undo, func(i, j int) bool { return first[undo[i].ID] > first[undo[j].ID] })
 	for _, change := range undo {
@@ -503,15 +505,15 @@ func (c Context) AtSchemaStep(steps int) (Context, error) {
 			}
 			continue
 		}
-		if change.Kind == "follows" {
+		if change.Kind == types.FollowsKind || change.Kind == types.UnfollowsKind {
 			// A follows is undone by taking it off its reference, so the mark of the removed rows leaves the shape of the
-			// referenced entity, unless other rows follow it too (ST-DECL-INV130).
+			// referenced entity, unless other rows follow it too, and an unfollows by putting it back (ST-DECL-INV130).
 			ref, ok := shaped.Entities[at].References[change.Field]
-			if !ok || !ref.Follows {
-				return Context{}, fmt.Errorf("schema change %q makes the rows of %s follow by the reference %s, which declares no follows", change.ID, change.Entity, change.Field)
+			if !ok || (change.Kind == types.FollowsKind && !ref.Follows) {
+				return Context{}, fmt.Errorf("schema change %q of kind %s names the reference %s.%s, which the declaration does not declare so at its step", change.ID, change.Kind, change.Entity, change.Field)
 			}
 			references := maps.Clone(shaped.Entities[at].References)
-			ref.Follows = false
+			ref.Follows = change.Kind == types.UnfollowsKind
 			references[change.Field] = ref
 			shaped.Entities[at].References = references
 			continue

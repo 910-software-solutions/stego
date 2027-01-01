@@ -88,6 +88,10 @@ type contractStep struct {
 	// column, among the rows that where, its condition as the migration writes it, selects (ST-SUP-RC01-OC35).
 	unique     bool
 	key, where string
+	// removals tells that the step is the contract of an unfollows, and is the query that counts the removed rows of a
+	// tenant that the next release would show again: the step changes no table, and its check is the running releases and
+	// that count (ST-SUP-RC01-OC61).
+	removals string
 }
 
 // contractStatement is one statement of a contract step: its SQL; when, a query that gives whether the statement
@@ -300,9 +304,9 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		invariantUnique := change.UniqueOfInvariant(ctx.Entities, ctx.Invariants)
 		// A relax has a contract step only with the item searchable: the step drops the search index of the field
 		// (ST-SUP-RC01-OC53, security review of PR #22, M2).
-		built := change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || change.Kind == "follows" || fieldUnique) && step.Phase == "expand")
+		built := change.Kind == "retype" || change.Kind == "require" || change.Kind == "drop" || change.Kind == "seal" || invariantUnique || (change.Kind == "relax" && change.RelaxesSearch()) || change.Kind == types.UnfollowsKind || ((change.Kind == "add" || change.Kind == "relax" || change.Kind == "within" || change.Kind == "relate" || change.Kind == "index" || change.Kind == "tree" || change.Kind == "follows" || fieldUnique) && step.Phase == "expand")
 		if !built || (step.Phase != "expand" && step.Phase != "contract") {
-			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index, a tree, a follows and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a retype, a require, a drop, a seal and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
+			return nil, fmt.Errorf("schema_history[%d]: the step %s of the schema change %s (%s) is not built; generation carries out only the expand step of an add, a relax, a within, a relate, an index, a tree, a follows and a unique of a field, the expand and contract steps of a relax with the item searchable, and the expand and contract steps of a retype, a require, a drop, a seal, an unfollows and a unique of a declared invariant", i, step.Phase, change.ID, change.Kind)
 		}
 		after, err := at(i + 1)
 		if err != nil {
@@ -372,6 +376,14 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			}
 			steps = append(steps, schemaStep{Name: StepMigrationName(i+1, change.ID, step.Phase), Change: change, Phase: step.Phase, Body: body, Seal: true})
 			before = after
+			continue
+		}
+		if change.Kind == types.UnfollowsKind {
+			made, err := unfollowsStep(ctx, i, before, after, change)
+			if err != nil {
+				return nil, changeFault(change, ": %w", err)
+			}
+			steps = append(steps, made)
 			continue
 		}
 		if change.Kind == "relax" && step.Phase == "expand" {
@@ -453,7 +465,8 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 		if err != nil {
 			return nil, changeFault(change, ": %w", err)
 		}
-		if added.body.Len() == 0 && len(added.indexes) == 0 && added.keys.Len() == 0 {
+		// A reference that follows again finds the mark and the index that its unfollows left (ST-SUP-RC01-OC61).
+		if added.body.Len() == 0 && len(added.indexes) == 0 && added.keys.Len() == 0 && change.Kind != types.FollowsKind {
 			return nil, changeFault(change, " adds nothing to the tables")
 		}
 		if len(added.indexes) > maxStepIndexes {

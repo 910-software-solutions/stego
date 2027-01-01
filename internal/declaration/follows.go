@@ -47,15 +47,41 @@ func (f follower) fault(category, format string, args ...any) ValidationError {
 }
 
 // validateFollows checks each reference with follows: true, as far as the declaration alone tells (ST-DECL-INV130).
-// followsFaults checks it against the schema.
+// followsFaults checks it against the schema. It checks the declaration once more with no follows on each reference whose
+// unfollows change is at its expand step: a row by such a reference keeps the row that it names already, so no row above
+// that one may go with another one.
 func validateFollows(service *types.ServiceDeclaration) []ValidationError {
+	faults := validateFollowers(service)
+	ending := types.EndingFollows(service.SchemaChanges, service.SchemaHistory)
+	if len(ending) == 0 {
+		return faults
+	}
+	plain := *service
+	plain.Entities = types.WithoutFollows(service.Entities, ending)
+	for _, fault := range validateFollowers(&plain) {
+		if slices.ContainsFunc(faults, func(f ValidationError) bool { return f.Path == fault.Path && f.Message == fault.Message }) {
+			continue
+		}
+		for i, change := range service.SchemaChanges {
+			if change.Kind == types.UnfollowsKind && ending[types.FieldKey{Entity: change.Entity, Field: change.Field}] {
+				fault.Message = fmt.Sprintf("the schema change %q takes follows off the reference %q of %s, and without it %s: %s. Give that reference an unfollows step too, in the same release or in one before", change.ID, change.Field, change.Entity, fault.Path, fault.Message)
+				fault.Path, fault.Found = schemaChangePath(i), change.ID
+				break
+			}
+		}
+		faults = append(faults, fault)
+	}
+	return faults
+}
+
+func validateFollowers(service *types.ServiceDeclaration) []ValidationError {
 	var faults []ValidationError
 	all := followers(service.Entities)
 	for _, e := range service.DroppedEntities {
 		for _, f := range e.Fields {
 			if f.Type == types.FieldTypeRef && e.References[f.Name].Follows {
 				faults = append(faults, ValidationError{Category: "reference", Rule: ruleFollows, Path: fmt.Sprintf("entities.%s.references.%s.follows", e.Name, f.Name), Found: "true",
-					Message: fmt.Sprintf("the drop %s removes %s, whose rows follow %s by the reference %q, and no step takes such an entity away yet; keep %s, and take it from the collections, the commands and the workers so that no caller uses it (ST-DECL-INV130)", e.DroppedBy, e.Name, f.To, f.Name, e.Name)})
+					Message: fmt.Sprintf("the drop %s removes %s, whose rows follow %s by the reference %q: a delete of a row of %s would leave them; keep %s, take follows off the reference with a schema change of kind unfollows, and drop %s in the release after its contract step (ST-DECL-INV130)", e.DroppedBy, e.Name, f.To, f.Name, f.To, e.Name, e.Name)})
 			}
 		}
 	}

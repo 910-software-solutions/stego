@@ -17,7 +17,7 @@ func schemaChangePath(i int) string { return fmt.Sprintf("schema_changes[%d]", i
 func schemaStepPath(i int) string   { return fmt.Sprintf("schema_history[%d]", i) }
 
 // schemaChangeKinds are the kinds of schema change, in the order the specification gives them.
-var schemaChangeKinds = []string{"add", "retype", "require", "drop", "unique", "relax", "within", "seal", "relate", "index", "tree", "follows"}
+var schemaChangeKinds = []string{"add", "retype", "require", "drop", "unique", "relax", "within", "seal", "relate", "index", "tree", "follows", "unfollows"}
 
 // backfillKinds are the kinds of schema change whose expand step starts a backfill, which runs only in controller
 // mode.
@@ -40,7 +40,7 @@ const (
 // for add and drop, which may change a whole entity. A relax names its field and gives the field before the change
 // as its Definition (decision on finding F12, owner, 2026-11-13).
 var schemaValues = map[string]map[string]schemaValue{
-	"field":              {"add": valueOptional, "retype": valueRequired, "require": valueRequired, "drop": valueOptional, "unique": valueRequired, "relax": valueRequired, "within": valueRequired, "seal": valueRequired, "index": valueRequired, "tree": valueRequired, "follows": valueRequired},
+	"field":              {"add": valueOptional, "retype": valueRequired, "require": valueRequired, "drop": valueOptional, "unique": valueRequired, "relax": valueRequired, "within": valueRequired, "seal": valueRequired, "index": valueRequired, "tree": valueRequired, "follows": valueRequired, "unfollows": valueRequired},
 	"from":               {"retype": valueRequired, "seal": valueOptional},
 	"conversion":         {"retype": valueRequired},
 	"inverse_conversion": {"retype": valueRequired},
@@ -84,7 +84,7 @@ func validateSchemaChangeKind(changes []types.SchemaChange) []ValidationError {
 		}
 		seen[change.ID] = true
 		if !contains(schemaChangeKinds, change.Kind) {
-			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-kind", Path: path + ".kind", Found: change.Kind, Allowed: schemaChangeKinds, Message: fmt.Sprintf("schema change %q has the kind %q; its kind must be add, retype, require, drop, unique, relax, within, seal, relate, index, tree or follows%s", change.ID, change.Kind, newNameHint(change))})
+			faults = append(faults, ValidationError{Category: "schema-change", Rule: "schema-change-kind", Path: path + ".kind", Found: change.Kind, Allowed: schemaChangeKinds, Message: fmt.Sprintf("schema change %q has the kind %q; its kind must be add, retype, require, drop, unique, relax, within, seal, relate, index, tree, follows or unfollows%s", change.ID, change.Kind, newNameHint(change))})
 			continue
 		}
 		for _, value := range []string{"field", "from", "conversion", "inverse_conversion", "fill_value", "definition", "relation"} {
@@ -239,7 +239,7 @@ func (s stepShape) of(entity string, field types.Field) string {
 // require is undone by removing its field, or its entity; a retype by
 // giving the field its type and constraints before the change (gen.RetypeField); a relax by giving the field what it
 // was before the change (types.SchemaChange.RelaxedFrom); and a drop of a field by giving the entity the field of
-// its Definition. A unique, a tree and a follows change no field. A change with no step is checked against the declared shape, and is
+// its Definition. A unique, a tree, a follows and an unfollows change no field. A change with no step is checked against the declared shape, and is
 // not undone. When a later change cannot be undone, the reason names it, its step and the shape of the field after
 // that step; that later change is also refused by its own check.
 func shapeAtStep(service *types.ServiceDeclaration, change types.SchemaChange) stepShape {
@@ -261,7 +261,7 @@ func shapeAtStep(service *types.ServiceDeclaration, change types.SchemaChange) s
 	shape.step = schemaStepPath(at)
 	var later []types.SchemaChange
 	for _, other := range service.SchemaChanges {
-		if position, ok := first[other.ID]; ok && other.Entity == change.Entity && position > at && other.Kind != "unique" && other.Kind != "within" && other.Kind != "relate" && other.Kind != "index" && other.Kind != "tree" && other.Kind != "follows" {
+		if position, ok := first[other.ID]; ok && other.Entity == change.Entity && position > at && other.Kind != "unique" && other.Kind != "within" && other.Kind != "relate" && other.Kind != "index" && other.Kind != "tree" && other.Kind != types.FollowsKind && other.Kind != types.UnfollowsKind {
 			later = append(later, other)
 		}
 	}
@@ -459,8 +459,9 @@ func validateSchemaChangeEntity(service *types.ServiceDeclaration) []ValidationE
 			if reason := treeChangeFault(service, change); reason != "" {
 				fault(".field", reason)
 			}
-		case "follows":
-			// A follows gives the table of the referenced entity the mark of its removed rows (ST-DECL-INV130).
+		case types.FollowsKind, types.UnfollowsKind:
+			// A follows gives the table of the referenced entity the mark of its removed rows, and an unfollows takes follows
+			// off the reference again (ST-DECL-INV130).
 			if reason := followsChangeFault(service, change); reason != "" {
 				fault(".field", reason)
 			}
@@ -513,8 +514,6 @@ func treeChangeFault(service *types.ServiceDeclaration, change types.SchemaChang
 			return fmt.Sprintf("the schema change %q makes the entity a tree too; keep the first one", other.ID)
 		case other.Kind == "within" && other.Field == change.Field && first[other.ID] < first[change.ID]:
 			return fmt.Sprintf("the schema change %q adds the key of the parent, which only the parent of a tree has; remove that change, because the step of the tree adds the key too", other.ID)
-		case other.Kind == "add" && other.Field == "":
-			return fmt.Sprintf("the schema change %q adds the entity, and its table is made as a tree; remove this change", other.ID)
 		case other.Kind == "add" && other.Field == change.Field && first[other.ID] > first[change.ID]:
 			return fmt.Sprintf("the schema change %q adds the parent in a later step; put its step before the step of the tree", other.ID)
 		}
@@ -522,23 +521,52 @@ func treeChangeFault(service *types.ServiceDeclaration, change types.SchemaChang
 	return ""
 }
 
-// followsChangeFault gives why the follows change names no reference whose rows follow since its step, or empty: the field
-// is a reference with follows: true, one change names it, and the field and its entity were there before the step.
+// followsChangeFault gives why the follows or unfollows change does not agree with its reference, or empty. The changes of
+// one reference take turns, each after the last step of the one before, and the declaration has follows: true as the last
+// one leaves it: an unfollows takes it off at its contract step (ST-DECL-INV130).
 func followsChangeFault(service *types.ServiceDeclaration, change types.SchemaChange) string {
-	entity, _ := findEntity(service.Entities, change.Entity)
-	if field, ok := findField(entity, change.Field); !ok || field.Type != types.FieldTypeRef || !entity.References[change.Field].Follows {
-		return "the entity declares no reference of this name with follows: true; a follows change names a reference that gets follows: true"
+	entity, kept := findEntity(service.Entities, change.Entity)
+	if !kept {
+		entity, _ = findEntity(service.DroppedEntities, change.Entity)
 	}
+	declared := entity.References[change.Field].Follows
+	first, phases := firstSteps(service.SchemaHistory), schemaPhases(service.SchemaHistory)
+	if field, ok := findField(entity, change.Field); !ok || field.Type != types.FieldTypeRef {
+		return fmt.Sprintf("the entity declares no reference of this name; a change of kind %s names a reference", change.Kind)
+	}
+	var turns []types.SchemaChange
 	for _, other := range service.SchemaChanges {
-		if other.ID == change.ID || other.Entity != change.Entity {
+		if other.Entity != change.Entity {
 			continue
 		}
 		switch {
-		case other.Kind == "follows" && other.Field == change.Field:
-			return fmt.Sprintf("the schema change %q names the same reference; keep the first one", other.ID)
-		case other.Kind == "add" && (other.Field == "" || other.Field == change.Field):
-			return fmt.Sprintf("the schema change %q adds the reference, and its step adds the mark too; remove this change", other.ID)
+		case (other.Kind == types.FollowsKind || other.Kind == types.UnfollowsKind) && other.Field == change.Field:
+			turns = append(turns, other)
+		case other.Kind == "add" && other.Field == change.Field && first[other.ID] > first[change.ID]:
+			return fmt.Sprintf("the schema change %q adds the reference in a later step; an add step gives a reference its follows too, so remove this change", other.ID)
 		}
+	}
+	slices.SortStableFunc(turns, func(a, b types.SchemaChange) int { return first[a.ID] - first[b.ID] })
+	at := slices.IndexFunc(turns, func(c types.SchemaChange) bool { return c.ID == change.ID })
+	if at > 0 {
+		before := turns[at-1]
+		switch {
+		case before.Kind == change.Kind:
+			return fmt.Sprintf("the schema change %q names the same reference; keep the first one", before.ID)
+		case before.Kind == types.UnfollowsKind && !slices.Contains(service.SchemaHistory[:first[change.ID]], types.SchemaStep{Change: before.ID, Phase: "contract"}):
+			return fmt.Sprintf("the schema change %q still takes follows off the reference; put its contract step before this one, in a release of its own", before.ID)
+		}
+	}
+	if at != len(turns)-1 {
+		return ""
+	}
+	switch ended := change.Kind == types.UnfollowsKind && slices.Contains(phases[change.ID], "contract"); {
+	case ended && declared:
+		return "the change has its contract step, and the reference still declares follows: true; remove follows from it"
+	case !ended && !declared && change.Kind == types.UnfollowsKind:
+		return "the reference declares no follows: true, which it keeps until the release with the contract step; put follows: true back, or add the contract step when the release with the expand step runs"
+	case !ended && !declared:
+		return "the entity declares no reference of this name with follows: true; a follows change names a reference that gets follows: true"
 	}
 	return ""
 }

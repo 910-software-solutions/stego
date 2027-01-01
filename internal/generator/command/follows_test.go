@@ -75,6 +75,34 @@ func TestFollowsEntity(t *testing.T) {
 		}
 		buildEntityFile(t, []byte(treeFile(t, ctx, []string{"Space", "Node", "Note", "Bill"}, nil)))
 	})
+	t.Run("ST-SUP-RP10-LC81-T02 A reference whose unfollows is at its expand step keeps its statements and is marked as ending, a tree with such rows does not take its rows with it, and after the contract step the reference keeps the row", func(t *testing.T) {
+		ctx := followsContext()
+		before := removal(t, ctx, "Space")
+		ctx.SchemaChanges = []types.SchemaChange{{ID: "node-ends", Kind: "unfollows", Entity: "Node", Field: "space_id"}}
+		ctx.SchemaHistory = []types.SchemaStep{{Change: "node-ends", Phase: "expand"}}
+		during := removal(t, ctx, "Space")
+		if strings.Count(during, ", Ending: true}") != 1 || strings.Replace(during, ", Ending: true}", "}", 1) != before {
+			t.Errorf("at the expand step the removal of a space is\n%s\nand before it\n%s", during, before)
+		}
+		ctx.SchemaChanges = append(ctx.SchemaChanges, types.SchemaChange{ID: "note-ends", Kind: "unfollows", Entity: "Note", Field: "node_id"})
+		if source := line(treeFile(t, ctx, []string{"Node"}, nil)); !strings.Contains(source, "Removable: true") {
+			t.Errorf("a tree whose rows others follow does not take them with it:\n%s", source)
+		}
+		ctx.SchemaHistory = append(ctx.SchemaHistory, types.SchemaStep{Change: "note-ends", Phase: "expand"})
+		if source := line(treeFile(t, ctx, []string{"Node"}, nil)); !strings.Contains(source, "Removable: false") {
+			t.Errorf("a tree with rows of an ending reference takes its own rows with it:\n%s", source)
+		}
+		ctx.SchemaHistory = append(ctx.SchemaHistory, types.SchemaStep{Change: "node-ends", Phase: "contract"})
+		for i, e := range ctx.Entities {
+			if ref := e.References["space_id"]; e.Name == "Node" {
+				ref.Follows = false
+				ctx.Entities[i].References["space_id"] = ref
+			}
+		}
+		if after := removal(t, ctx, "Space"); strings.Contains(after, `Entity: "Node"`) {
+			t.Errorf("after the contract step the removal of a space still takes the nodes:\n%s", after)
+		}
+	})
 	t.Run("ST-SUP-RP10-LC79-T07 Each reference to an entity whose rows others follow names the statement that refuses a removed row, also one that does not follow", func(t *testing.T) {
 		for name, want := range map[string]int{"Node": 1, "Note": 1, "Bill": 1, "Space": 0} {
 			if source := treeFile(t, followsContext(), []string{name}, nil); strings.Count(source, "command.Follow["+name+"]{") != min(want, 1) {

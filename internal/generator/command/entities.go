@@ -241,6 +241,8 @@ type Relations struct {
 	deleted func(entity string) string
 	// dropped are the entities that the service drops and whose tables are still there (gen.Context.DroppedTables).
 	dropped []types.Entity
+	// ending are the references by which a delete takes no more rows with it (types.EndingFollows).
+	ending map[types.FieldKey]bool
 	// cleanup holds the names of the entities whose removed rows leave no permission behind (EntitySpec.Cleanup).
 	cleanup map[string]bool
 }
@@ -265,7 +267,7 @@ const (
 func SchemaRelations(ctx gen.Context) (Relations, error) {
 	setting := ctx.Authorization
 	if setting == nil || setting.SchemaPath == "" {
-		return Relations{invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables()}, nil
+		return Relations{invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables(), ending: types.EndingFollows(ctx.SchemaChanges, ctx.SchemaHistory)}, nil
 	}
 	source, ok := ctx.Inputs[setting.SchemaPath]
 	if !ok {
@@ -276,7 +278,7 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
 	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities, Slots: ctx.SlotBindings}
-	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables()}
+	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables(), ending: types.EndingFollows(ctx.SchemaChanges, ctx.SchemaHistory)}
 	for _, e := range ctx.Entities {
 		if authzschema.NothingBehind(service, schema, e) {
 			if relations.cleanup == nil {
@@ -288,7 +290,10 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 			if relations.removable == nil {
 				relations.removable = map[string]bool{}
 			}
-			relations.removable[e.Name], _ = authzschema.TreeRemovable(service, schema, e)
+			// The rows of an ending reference do not go with a row of the tree any more, so they keep it.
+			plain := *service
+			plain.Entities = types.WithoutFollows(service.Entities, relations.ending)
+			relations.removable[e.Name], _ = authzschema.TreeRemovable(&plain, schema, e)
 		}
 		if e.ResourceType != "" {
 			relations.names[e.ResourceType] = schema.Relations(e.ResourceType)
@@ -377,7 +382,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	// Each caller gives every entity of the service in byName, also one with no relations at hand, such as a list, so no
 	// statement misses a condition.
 	service := slices.Collect(maps.Values(byName))
-	p.follows = follows.New(service, tenantKey)
+	p.follows = follows.New(service, tenantKey).Ending(relations.ending)
 	if !sqlName.MatchString(p.table) || !token.IsIdentifier(e.Name) || !token.IsExported(e.Name) {
 		return nil, fmt.Errorf("the entity name %s does not give a plain table name and an exported Go name", e.Name)
 	}
@@ -656,7 +661,10 @@ func renderRemoval(w *writer, e *entity, tenantKey string) {
 	if len(removal.Below) > 0 {
 		w.f("\t\tBelow: []command.Follower{\n")
 		for _, f := range removal.Below {
-			w.f("\t\t\t{Entity: %q, Has: %q, IDs: %q},\n", f.Entity, f.Has, f.IDs)
+			if w.f("\t\t\t{Entity: %q, Has: %q, IDs: %q", f.Entity, f.Has, f.IDs); f.Ending {
+				w.f(", Ending: true")
+			}
+			w.f("},\n")
 		}
 		w.f("\t\t},\n")
 	}
