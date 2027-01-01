@@ -18,7 +18,9 @@ name: spicedb-authz
 # (ST-SUP-RC27-OC19); any other declaration gets the same code as before.
 # Version 1.9.0 marks the schema with the permanent ID of its service, and refuses the SpiceDB of another service
 # unless STEGO_SPICEDB_TAKE_OVER names it. It needs runtime v0.269.0.
-version: 1.9.0
+# Version 1.10.0 gives the operation-to-permission table its entry of the resolve of the failed messages of a job that
+# retires (ST-SUP-RP14-LC23). It needs runtime v0.269.0.
+version: 1.10.0
 stage: ga
 output_namespace: internal/authz
 

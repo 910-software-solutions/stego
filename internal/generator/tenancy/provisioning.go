@@ -81,6 +81,8 @@ const (
 	// a tenant (ST-SUP-RC27-OC20, ST-SUP-RC27-OC21).
 	MyTenantsOperation = "my-tenants"
 	AdminsOperation    = "set-admins"
+	// RetiringOperation resolves all failed messages of a job that retires, which the permission of Retire decides.
+	RetiringOperation = "resolve-retiring"
 	// The operations of the members of a tenant, which only a service that declares tenancy.members has.
 	InviteOperation             = "invite-member"
 	ListInvitationsOperation    = "list-invitations"

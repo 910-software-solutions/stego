@@ -421,11 +421,12 @@ func NewService(telemetry Telemetry, ctx context.Context) (rt *Runtime, err erro
 			rt.routes.Handle(o.Route, addSignIn)
 		case "detach-sign-in":
 			rt.routes.Handle(o.Route, detachSignIn)
+		case "retiring":
+			// The failed messages of a job that retires, all at once, for the operator.
+			if retiring := svc.RetiringMessages(); retiring != nil {
+				rt.routes.Handle(o.Route, retiring)
+			}
 		}
-	}
-	// The failed messages of a job that retires, all at once, for the operator.
-	if retiring := svc.RetiringMessages(); retiring != nil {
-		rt.routes.Handle(provisioning().RetiringRoute, retiring)
 	}
 	return rt, nil
 }

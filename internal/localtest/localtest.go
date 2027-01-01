@@ -1006,12 +1006,12 @@ func RuntimeWorkspace(t testing.TB, module string) string {
 // TracingRuntimeCopy gives a copy of the telemetry runtime of this checkout, registry/runtime/tracing, as the files of
 // the folder dir of a generated module, by their paths in the module, for a test that needs the unexported parts of
 // the runtime, such as a span recorder in place of the provider, from code in the package. importPath is the import
-// path of dir. With tests, the copy holds the test files and testdata of the package too, and the line form of
-// registry/runtime/internal/logline that they import, at dir/internal/logline: a module outside the runtime library
-// cannot import an internal package of it.
+// path of dir. The copy holds the packages of registry/runtime/internal that the files import, at dir/internal: a module
+// outside the runtime library cannot import an internal package of it. With tests, it holds the test files and testdata
+// of the package too, and the line form logline that they import.
 func TracingRuntimeCopy(t testing.TB, dir, importPath string, tests bool) map[string][]byte {
 	t.Helper()
-	const logline = "github.com/910-software-solutions/stego/registry/runtime/internal/logline"
+	const internal = "github.com/910-software-solutions/stego/registry/runtime/internal/"
 	root := filepath.Join(filepath.Dir(ModulesFolder()), "..", "..", "..", "registry", "runtime")
 	source := filepath.Join(root, "tracing")
 	files := map[string][]byte{}
@@ -1030,18 +1030,22 @@ func TracingRuntimeCopy(t testing.TB, dir, importPath string, tests bool) map[st
 		if err != nil {
 			return err
 		}
-		files[filepath.ToSlash(filepath.Join(dir, relative))] = bytes.ReplaceAll(data, []byte(`"`+logline+`"`), []byte(`"`+importPath+`/internal/logline"`))
+		files[filepath.ToSlash(filepath.Join(dir, relative))] = bytes.ReplaceAll(data, []byte(`"`+internal), []byte(`"`+importPath+`/internal/`))
 		return nil
 	})
 	if err != nil {
 		t.Fatal("localtest: copy the telemetry runtime: " + err.Error())
 	}
+	packages := []string{"badsetting", "processid"}
 	if tests {
-		form, err := os.ReadFile(filepath.Join(root, "internal", "logline", "logline.go"))
+		packages = append(packages, "logline")
+	}
+	for _, name := range packages {
+		source, err := os.ReadFile(filepath.Join(root, "internal", name, name+".go"))
 		if err != nil {
-			t.Fatal("localtest: copy the line form: " + err.Error())
+			t.Fatal("localtest: copy the package " + name + ": " + err.Error())
 		}
-		files[filepath.ToSlash(filepath.Join(dir, "internal", "logline", "logline.go"))] = form
+		files[filepath.ToSlash(filepath.Join(dir, "internal", name, name+".go"))] = source
 	}
 	return files
 }

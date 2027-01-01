@@ -1030,6 +1030,25 @@ func TestWiring(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RP14-LC23-T04 In a generated service, only the holder of the Retire permission on the whole service gets past the route of the failed messages", func(t *testing.T) {
+		s.t = t
+		const route, body = "/stego/retiring/note-replies:resolve", `{"resolution":"discarded","count":1}`
+		// alice holds operator on the resource of her own tenant only, and bob holds nothing.
+		alice, bob := s.as("alice-"+short(), "org-r-"+short()), s.as("bob-"+short(), "org-r-"+short())
+		s.provisioned(t, alice.tenant.ID())
+		s.provisioned(t, bob.tenant.ID())
+		s.grantTenantOperator(alice)
+		for name, c := range map[string]*caller{"alice": &alice, "bob": &bob} {
+			if got := s.send(c, http.MethodPost, route, "", body); got.status != http.StatusNotFound || got.member(t, "code") != "denied" {
+				t.Errorf("the call of %s answered %d %s, want 404 denied", name, got.status, got.body)
+			}
+		}
+		// The operator gets past the decision: the job still gets messages, so the answer is a conflict.
+		if got := s.send(&s.operator, http.MethodPost, route, "", body); got.status != http.StatusConflict {
+			t.Errorf("the call of the operator answered %d %s, want 409", got.status, got.body)
+		}
+	})
+
 	audited := func(t *testing.T) {
 		id := "org-c-" + short()
 		xmin := func(query string, args ...any) string {

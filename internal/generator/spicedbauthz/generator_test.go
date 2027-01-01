@@ -353,6 +353,7 @@ func TestMembershipOperations(t *testing.T) {
 		for _, want := range []map[string]string{
 			{"Operation": "set-admins", "ResourceType": "service", "Permission": "provision", "Route": "POST /api/v1/stego/tenants/{tenantId}/admins", "Tenant": "admins"},
 			{"Operation": "my-tenants", "ResourceType": "", "Permission": "", "Route": "GET /api/v1/stego/my-tenants", "Tenant": "mine"},
+			{"Operation": "resolve-retiring", "ResourceType": "service", "Permission": "retire", "Route": "POST /api/v1/stego/retiring/{action}", "Tenant": "retiring"},
 			{"Operation": "my-account", "ResourceType": "", "Permission": "", "Route": "GET /api/v1/stego/my-account", "Tenant": "account"},
 			{"Operation": "add-sign-in", "ResourceType": "", "Permission": "", "Route": "POST /api/v1/stego/my-account/sign-ins", "Tenant": "add-sign-in"},
 			{"Operation": "detach-sign-in", "ResourceType": "", "Permission": "", "Route": "POST /api/v1/stego/my-account/sign-ins/{signInId}/detach", "Tenant": "detach-sign-in"},
