@@ -51,10 +51,10 @@ func newStore(db *sql.DB,keys ...[]byte)(*sessionStore,error){
  return &sessionStore{db:db,aead:readers[0],readers:readers,logins:logins,perPerson:MaxSessionsPerPerson},nil
 }
 // openStore makes the store of the keys, clears the keys, and waits until the session table passes its check
-// (awaitPart). When it gives no store, it clears the secrets that the store made of the keys too.
+// (awaitPart), so the keys of the file are not in memory during the wait.
 func openStore(ctx context.Context,db *sql.DB,keys [][]byte)(*sessionStore,error){
  s,err:=newStore(db,keys...);for _,key:=range keys{clear(key)};if err!=nil{return nil,err}
- if _,err=awaitPart(ctx,"browser.session_schema",func(struct{}){},func(ctx context.Context)(struct{},error){return struct{}{},s.verify(ctx)});err!=nil{for _,secret:=range s.logins{clear(secret)};return nil,err}
+ if _,err=awaitPart(ctx,"browser.session_schema",func(struct{}){},func(ctx context.Context)(struct{},error){return struct{}{},s.verify(ctx)});err!=nil{return nil,err}
  return s,nil
 }
 // verify checks the session table and the login of the database one time.

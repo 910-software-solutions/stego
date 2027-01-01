@@ -515,7 +515,7 @@ func testDefaultBrowser(t *testing.T, pattern string, required ...string) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, defaultBinary, "-test.count=1", "-test.timeout=90s", "-test.v", "-test.run", pattern)
 	cmd.Dir = filepath.Join(defaultProject, "out", "browser")
-	cmd.Env = append(localtest.GoEnv(postgres...), "STEGO_TEST_BROWSER_BINARY="+defaultService)
+	cmd.Env = localtest.GoEnv(append(slices.Clone(postgres), "STEGO_TEST_BROWSER_BINARY="+defaultService)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("generated browser tests %s: %v\n%s", pattern, err, out)
