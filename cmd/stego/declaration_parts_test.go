@@ -424,6 +424,10 @@ var partAnswers = []partAnswer{
 	{part: "entities.old_names.last_version", project: "albums", from: "Track, last_version: 3", to: "Track, last_version: 2"},
 	{part: "tenancy.members.permission", project: "albums", from: "    permission: manage_members", to: "    permission: see_members"},
 	{part: "tenancy.members.admin_given_by", project: "albums", from: "admin_given_by: manage_admins", to: "admin_given_by: name_admins"},
+	{part: "tenancy.guests", project: "guests", from: "max_guests: 900", to: "max_guests: 800"},
+	{part: "tenancy.guests.permission", project: "guests", from: "permission: see_guests", to: "permission: see_all_guests"},
+	{part: "entities.shares", project: "guests", from: "reader: {given_by: manage}", to: "reader: {given_by: none}"},
+	{part: "entities.shares.given_by", project: "guests", from: "reader: {given_by: manage}", to: "reader: {given_by: hand_over}"},
 	{part: "commands.files.members", project: "albums", from: "members: [clips.sound]", to: "members: [clips.name]"},
 	{part: "workers.lists.filter.now", project: "inventory", from: "value: fulfilled}\n          - {field: due, op: less_than, now: true}", to: "value: fulfilled}\n          - {field: due, op: less_than, param: before}"},
 	{part: "subscriptions.source", project: "wallets", from: "source: orders\n    events: [orders.order.created]", to: "source: sales\n    events: [sales.order.created]"},
@@ -523,7 +527,6 @@ var refusedProjects = map[string]struct {
 	parts   []string
 	refusal string
 }{
-	"guests": {[]string{"tenancy.guests", "entities.shares"}, "checks guests and does not serve them yet"},
 	"ledger": {[]string{"entities.ledger"}, "the service does not mount the ledger component yet"},
 }
 
@@ -540,6 +543,7 @@ var partNotes = map[string]string{
 	"commands.rate_limit.reason":            "the reader of the warnings of stego validate",
 	"queries.rate_limit.reason":             "the reader of the warnings of stego validate",
 	"tenancy.members.recent_sign_in.reason": "the reviewer of the declaration",
+	"tenancy.guests.recent_sign_in.reason":  "the reviewer of the declaration",
 	"rate_limits.reason":                    "the reader of the warnings of stego validate",
 }
 
