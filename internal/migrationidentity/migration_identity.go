@@ -254,6 +254,10 @@ var partsClassifiedFor = map[string]string{
 	// Parts has the new fields Activity and ViewersKept, which the migration job reads, so they are in no list below.
 	// WorkerParts are those of v0.267.0.
 	"v0.268.0": "h1:h651lE/XWsoHpvuGBYqGSSNzB2XJD3OExOUPjnuMBKA=",
+	// v0.269.0 is v0.268.0 with the third release train: the invitations and the roles of a tenant, a second sign-in,
+	// several sign-in providers, large files, one SpiceDB for each service, the end of a tenant claim, and the
+	// retiring of a background job. partsNotRead names each field of Parts that the migration job does not read.
+	"v0.269.0": "h1:d/j+0hBZos+lPqWf4z5rCdcVHw59RyYm9lz8n7/JfYk=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
@@ -269,7 +273,6 @@ var partsNotRead = []string{
 	"SubjectType", "ProblemType", "ProblemCode", "TenantConfig", "NewQueue", "AuditQueue", "NewAuthz",
 	"AuditSettings", "Commands", "Collections", "WorkerEntities", "Definitions", "Relations", "Destinations",
 	"Reseal", "Seal", "Relate", "KeyRing", "Provisioning", "SchemaText",
-	"SignInWithin", "SignInProof",
 	"Limits", "SingleTenant",
 }
 

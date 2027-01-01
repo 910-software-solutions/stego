@@ -57,7 +57,7 @@ func declarationParts() []string {
 }
 
 // namedMaps are the parts whose keys the author names.
-var namedMaps = []string{"collections", "collections.rate_limits", "entities.references"}
+var namedMaps = []string{"collections", "collections.rate_limits", "entities.references", "tenancy.members.roles"}
 
 // partPlace is one value of a part in a declaration: the item at of the mapping node.
 type partPlace struct {
@@ -418,6 +418,8 @@ type partAnswer struct {
 var partAnswers = []partAnswer{
 	{part: "entities.fields.old_names.last_version", project: "albums", from: "heading, last_version: 3", to: "heading, last_version: 2"},
 	{part: "entities.old_names.last_version", project: "albums", from: "Track, last_version: 3", to: "Track, last_version: 2"},
+	{part: "tenancy.members.permission", project: "albums", from: "    permission: manage_members", to: "    permission: see_members"},
+	{part: "tenancy.members.admin_given_by", project: "albums", from: "admin_given_by: manage_admins", to: "admin_given_by: name_admins"},
 	{part: "commands.files.members", project: "albums", from: "members: [clips.sound]", to: "members: [clips.name]"},
 	{part: "workers.lists.filter.now", project: "inventory", from: "value: fulfilled}\n          - {field: due, op: less_than, now: true}", to: "value: fulfilled}\n          - {field: due, op: less_than, param: before}"},
 	{part: "subscriptions.source", project: "wallets", from: "source: orders\n    events: [orders.order.created]", to: "source: sales\n    events: [sales.order.created]"},
@@ -479,6 +481,7 @@ var partAnswers = []partAnswer{
 	{part: "slots.audit_annotations", project: "shop", from: "    runs_as: tenant\n", to: "    runs_as: tenant\n    audit_annotations: {policy: boxes}\n", refusal: "[unbuilt-setting]"},
 	{part: "controllers", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
 	{part: "controllers.name", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
+	{part: "controllers.id", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, id: first-provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
 	{part: "controllers.sources", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
 	{part: "controllers.resync", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
 	{part: "controllers.replicas", project: "shop", from: "slots:\n  - collection: day-visits\n    slot: before_create\n", to: "controllers:\n  - {name: provisioner, sources: [scan, watch], resync: 10m, replicas: 2, lease_ttl: 15s, tenants: each}\nslots:\n  - collection: day-visits\n    slot: before_create\n", refusal: "[unbuilt-setting]"},
@@ -516,20 +519,23 @@ var refusedProjects = map[string]struct{ part, refusal string }{
 // partNotes are the parts that change no generated file, because only a reader or another check reads them, with who
 // does.
 var partNotes = map[string]string{
-	"api_breaks":                     "the check of the API against the base, in stego compat and stego plan --base",
-	"api_breaks.field":               "the check of the API against the base, in stego compat and stego plan --base",
-	"api_breaks.operation":           "the check of the API against the base, in stego compat and stego plan --base",
-	"api_breaks.reason":              "the check of the API against the base, in stego compat and stego plan --base",
-	"fill_modules.reason":            "the reviewer of the declaration",
-	"collections.rate_limits.reason": "the reader of the warnings of stego validate",
-	"commands.rate_limit.reason":     "the reader of the warnings of stego validate",
-	"queries.rate_limit.reason":      "the reader of the warnings of stego validate",
-	"rate_limits.reason":             "the reader of the warnings of stego validate",
+	"api_breaks":                            "the check of the API against the base, in stego compat and stego plan --base",
+	"api_breaks.field":                      "the check of the API against the base, in stego compat and stego plan --base",
+	"api_breaks.operation":                  "the check of the API against the base, in stego compat and stego plan --base",
+	"api_breaks.parameter":                  "the check of the API against the base, in stego compat and stego plan --base",
+	"api_breaks.reason":                     "the check of the API against the base, in stego compat and stego plan --base",
+	"fill_modules.reason":                   "the reviewer of the declaration",
+	"collections.rate_limits.reason":        "the reader of the warnings of stego validate",
+	"commands.rate_limit.reason":            "the reader of the warnings of stego validate",
+	"queries.rate_limit.reason":             "the reader of the warnings of stego validate",
+	"tenancy.members.recent_sign_in.reason": "the reviewer of the declaration",
+	"rate_limits.reason":                    "the reader of the warnings of stego validate",
 }
 
 // partRules are the parts that a declaration needs where it can hold them, each with the text of the refusal of a
 // sample without it. The output shows such a part only together with others.
 var partRules = map[string]string{
+	"tenancy.members.roles":                        "[tenant-members]",
 	"entities.fields.scan.provider":                "[file-field]",
 	"entities.fields.scan.too_large":               "[file-field]",
 	"files":                                        "[file-field]",
