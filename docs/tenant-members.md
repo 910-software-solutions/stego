@@ -515,6 +515,8 @@ person add a sign-in. No token reaches the page.
    else if (body.error === "sign_in_not_recent") location.assign(body.login_url + "&return_to=/settings");
    ```
 
+   With the TypeScript client, `await client.addSignIn("public")` does this step.
+
 4. The person signs in at the provider and comes back to
    `/settings?sign_in=attached`. The session is the one from before.
 
