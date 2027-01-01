@@ -325,7 +325,7 @@ func (w *Worker) exhausted(d Delivery, reg Destination) bool {
 	return !reg.MustLand && d.Attempts >= w.config.MaxAttempts
 }
 
-// resendDelay is the wait of d in outcome unknown before it is sent again (ST-SUP-RP01-LC42). The first attempt that
+// resendDelay is the wait of d in outcome unknown before it is sent again (ST-SUP-RP01-LC44). The first attempt that
 // ends so is repeated at once, because one lost answer says nothing about the destination. From the second attempt on
 // the wait grows, so a destination that is down gets no flood of attempts and its message does not use up the attempts
 // limit in a moment. A message that is not sent again waits for nothing: its next step is a park or a status lookup.

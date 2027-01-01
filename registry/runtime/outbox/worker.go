@@ -63,7 +63,7 @@ type Destination struct {
 	// empty. The readiness of the worker mode names it (Worker.Failing), as it names a Kafka inbox that fails.
 	Failing func() string
 	// RetryMax is the longest wait between two attempts of a message of the destination, 10 ms to 24 h, for a
-	// destination whose messages must land soon after it is back, such as authz (ST-SUP-RP01-LC42). Zero, and a value
+	// destination whose messages must land soon after it is back, such as authz (ST-SUP-RP01-LC44). Zero, and a value
 	// over WorkerConfig.RetryMax, give WorkerConfig.RetryMax.
 	RetryMax time.Duration
 }

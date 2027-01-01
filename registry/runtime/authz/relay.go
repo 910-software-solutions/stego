@@ -249,7 +249,7 @@ func (r *Relay) Destination() outbox.Destination {
 }
 
 // RetryMax is the longest wait between two attempts of a tuple, and no setting changes it: a revocation must land soon
-// after SpiceDB is back, and a request that waits for it waits some seconds only (ST-SUP-RP01-LC42).
+// after SpiceDB is back, and a request that waits for it waits some seconds only (ST-SUP-RP01-LC44).
 const RetryMax = 2 * time.Second
 
 // NotUnderstoodBound is the not-understood bound of the destination authz, and no setting changes it: a tuple that
