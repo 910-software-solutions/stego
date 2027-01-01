@@ -1,8 +1,6 @@
 package service
 
 import (
-	"context"
-	"database/sql"
 	"slices"
 	"strings"
 
@@ -10,15 +8,8 @@ import (
 )
 
 // StepRuntimeSchema is the step that makes the schema stego of the shared tables and functions of the runtime, before
-// the first text that names one of them. It comes right after the ledger check, which writes nothing.
+// the first text that names one of them (runtimeSchema). It comes right after the ledger check, which writes nothing.
 const StepRuntimeSchema = "runtime_schema"
-
-// runtimeSchema is the step StepRuntimeSchema on the job's connection: it runs ownSchemaText as the owner role. It is
-// the one place of the job that makes the schema, so a check or a move of the tables of an older database goes here,
-// before the text.
-func runtimeSchema(ctx context.Context, conn *sql.Conn, m Migration) error {
-	return textStep(ctx, conn, m.OwnerRole, StepRuntimeSchema, ownSchemaText(m))
-}
 
 // ownSchemaText gives the text that makes the schema stego, which the owner role then owns, with no right for PUBLIC
 // and USAGE for the roles of ownSchemaRoles. USAGE only lets a role name an object of the schema: the text of each

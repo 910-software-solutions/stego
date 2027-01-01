@@ -485,7 +485,7 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	// The schema of the runtime, before the first text that names a table of it. holdsRelease reads the table of the
 	// release identity in it, which this step does not make, so the rows of the job itself never count.
 	if err := step(StepRuntimeSchema, func() error {
-		if err := runtimeSchema(ctx, conn, m); err != nil {
+		if err := runtimeSchema(ctx, conn, m, s.MoveTables); err != nil {
 			return err
 		}
 		var err error
