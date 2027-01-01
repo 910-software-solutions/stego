@@ -555,15 +555,33 @@ func (s *service) join(c *caller) {
 	}
 }
 
+// writeRelation writes one relation in SpiceDB and raises the revocation floor to that write, both under the lock of the
+// floor, as the relay of the service does. The service checks at least as fresh as the floor. So without the second
+// step, a check after an earlier round of the relay may read a state from before the relation.
+func (s *service) writeRelation(update *v1.RelationshipUpdate) {
+	s.t.Helper()
+	tx, err := s.admin.Begin()
+	must(s.t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	must(s.t, err)
+	written, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{update}})
+	must(s.t, err)
+	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
+	must(s.t, err)
+	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	must(s.t, err)
+	must(s.t, tx.Commit())
+}
+
 // own writes the owner relation of the caller on an order of the caller's tenant in SpiceDB.
 func (s *service) own(c caller, id string) {
 	resourceID, err := authz.ResourceID(c.tenant, id)
 	must(s.t, err)
-	_, err = v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+	s.writeRelation(&v1.RelationshipUpdate{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "order", ObjectId: resourceID}, Relation: "owner",
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}}}}})
-	must(s.t, err)
+			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}}})
 }
 
 // serviceName is the name of the service, the ID of its service-level resource (ST-SUP-RC27-OC09).
@@ -583,11 +601,10 @@ func (s *service) grantTenantOperator(c caller) {
 
 // grantOn writes the relation operator of c on the resource of type service and ID resourceID in SpiceDB.
 func (s *service) grantOn(c caller, resourceID string) {
-	_, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+	s.writeRelation(&v1.RelationshipUpdate{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: resourceID}, Relation: "operator",
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}}}}})
-	must(s.t, err)
+			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}}})
 }
 
 // provision calls Provision for the tenant id as c, with the idempotency key given, and one first administrator.
@@ -1341,11 +1358,10 @@ func TestWiring(t *testing.T) {
 		must(t, err)
 		resourceID, err := authz.ResourceID(s.as("u-seed", tenantID).tenant, syncedOrder)
 		must(t, err)
-		_, err = v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+		s.writeRelation(&v1.RelationshipUpdate{
 			Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "order", ObjectId: resourceID}, Relation: "syncer",
-				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "service_account", ObjectId: "sync-partner-orders"}}}}}})
-		must(t, err)
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "service_account", ObjectId: "sync-partner-orders"}}}})
 	}
 	kept, retired := "org-wa-"+short(), "org-wr-"+short()
 	t.Run("ST-SUP-RC35-OC02-T02 A generated service runs one runner for each declared worker in the worker mode", func(t *testing.T) {
@@ -1391,11 +1407,10 @@ func TestWiring(t *testing.T) {
 		// The worker may sync the order, its declared permission, by the relation syncer.
 		resourceID, err := authz.ResourceID(writer.tenant, id)
 		must(t, err)
-		_, err = v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+		s.writeRelation(&v1.RelationshipUpdate{
 			Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "order", ObjectId: resourceID}, Relation: "syncer",
-				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "service_account", ObjectId: "apply-note-replies"}}}}}})
-		must(t, err)
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "service_account", ObjectId: "apply-note-replies"}}}})
 		// The decision of the command may see the owner tuple some time after canEdit does: a denied note writes
 		// nothing and stages nothing, so the check sends it again until it passes.
 		s.eventually(t, "the note of the owner passes", func() bool {
@@ -1448,11 +1463,10 @@ func TestWiring(t *testing.T) {
 	// resourceID in SpiceDB.
 	relate := func(t *testing.T, resourceType, resourceID, relation, account string) {
 		t.Helper()
-		_, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+		s.writeRelation(&v1.RelationshipUpdate{
 			Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: resourceType, ObjectId: resourceID}, Relation: relation,
-				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "service_account", ObjectId: account}}}}}})
-		must(t, err)
+				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "service_account", ObjectId: account}}}})
 	}
 	// The use case requirements of the tenant provisioning on the workers (ST-DECL-UC10-R05, ST-DECL-UC10-R06). The
 	// worker clock is the real clock: sync-partner-orders ticks every 10 s, and the ticks of the kept tenant count
