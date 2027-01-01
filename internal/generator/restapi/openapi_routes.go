@@ -69,12 +69,15 @@ func (g *Generator) RouteOpenAPIDocument(command gen.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, nil, nil, nil, limited, routes)
+	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, nil, nil, nil, limited, noRelations, routes)
 	if err != nil {
 		return nil, err
 	}
 	return file.Content, nil
 }
+
+// noRelations are those of a document with no collection.
+var noRelations command.Relations
 
 // serviceOpenAPIFile gives openapi.json of the service of ctx: the collection routes and the command and query routes.
 func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
@@ -96,7 +99,13 @@ func serviceOpenAPIFile(ctx gen.Context) (gen.File, error) {
 	if err != nil {
 		return gen.File{}, err
 	}
-	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, routes)
+	var relations command.Relations
+	if marked(ctx.Entities) {
+		if relations, err = command.SchemaRelations(ctx); err != nil {
+			return gen.File{}, fmt.Errorf("rest-api: %w", err)
+		}
+	}
+	return generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, relations, routes)
 }
 
 // routeOperations gives the operation of each command and each get or list query that the service serves over HTTP,

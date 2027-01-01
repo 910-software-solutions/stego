@@ -1279,7 +1279,7 @@ func generateValidation(ns string, withFiles bool) (gen.File, error) {
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, relations command.Relations, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1361,6 +1361,10 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		if len(required) > 0 {
 			schema.Required = required
 		}
+		marks := markProperties(e, entities)
+		for name, property := range marks {
+			schema.Properties[name] = property
+		}
 		spec.Components.Schemas[e.Name] = schema
 
 		// CreateRequest schema: used by POST and PUT(upsert) request bodies. Server-managed fields, scope fields,
@@ -1439,6 +1443,9 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			}
 			request.Properties["id"] = outputOnlyProperty()
 			request.Properties["version"] = outputOnlyProperty()
+			for name := range marks {
+				request.Properties[name] = outputOnlyProperty()
+			}
 			if responseFormat == "envelope" {
 				if _, field := request.Properties["href"]; !field {
 					request.Properties["href"] = outputOnlyProperty()
@@ -1736,6 +1743,24 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 			}
 			for path, op := range operations {
 				spec.Paths[path] = openAPIPathItem{Operations: map[string]openAPIOperation{"get": revocationHeaders("get", op)}}
+			}
+		}
+		if e := entityMap[eb.Entity]; meetsArchive(e, entities) {
+			for _, ops := range []map[string]openAPIOperation{collectionOps, itemOps} {
+				for method, op := range ops {
+					if method != "get" {
+						ops[method] = archivedConflict(method, op)
+					}
+				}
+			}
+		}
+		if e := entityMap[eb.Entity]; e.Marked() {
+			restore := restoreSchema(e, relations)
+			if restore != nil && slices.Contains(eb.Operations, types.OpRestore) {
+				spec.Components.Schemas[restoreSchemaName(eb)] = *restore
+			}
+			for path, ops := range markOperations(eb, e, fullPath, responseFormat, parentParams, listQueryParams(e, eb.Implicit, prefixed), restore, keys, entities, errorTypeBase) {
+				spec.Paths[path] = openAPIPathItem{Operations: ops}
 			}
 		}
 		if len(collectionOps) > 0 {

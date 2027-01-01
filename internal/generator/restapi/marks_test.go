@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"context"
 	_ "embed"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/910-software-solutions/stego/internal/gen"
 	"github.com/910-software-solutions/stego/internal/localtest"
 	"github.com/910-software-solutions/stego/internal/types"
+	"github.com/getkin/kin-openapi/openapi3"
 )
 
 //go:embed testdata/marks_test.go
@@ -56,4 +58,81 @@ func TestMarkService(t *testing.T) {
 	if n := strings.Count(output, "--- PASS: TestMarks/"); n < 7 {
 		t.Errorf("%d checks of the generated service passed, want each of them:\n%s", n, output)
 	}
+}
+
+func TestMarkOpenAPI(t *testing.T) {
+	ctx := markContext()
+	data, err := new(Generator).OpenAPIDocument(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("ST-SUP-RC20-OC75-T47 The OpenAPI document gives each request of the marks with its version, its key and its refusals, and no order of a list of marked rows", func(t *testing.T) {
+		if parsed, err := openapi3.NewLoader().LoadFromData(data); err != nil {
+			t.Error(err)
+		} else if err := parsed.Validate(context.Background()); err != nil {
+			t.Error(err)
+		}
+		d := treeDocumentOf(t, ctx)
+		in := "/api/v1/spaces/{space_id}/nodes"
+		for path, codes := range map[string][]string{"trash": {"row.archived", "tree.too_large", "tree.not_empty"}, "restore": {"row.not_in_trash", "row.taken", "row.archived"},
+			"archive": {"row.archived", "tree.not_empty"}, "unarchive": {"row.not_archived"}} {
+			op, ok := d.Paths[in+"/{id}/"+path]["post"]
+			if !ok || op.OperationID != path+"SpaceNodes" || op.parameters() != "path space_id, path id" {
+				t.Errorf("POST %s is %+v", path, op)
+			}
+			headers := map[string]bool{}
+			for _, p := range op.Parameters {
+				headers[p.Name] = p.Required
+			}
+			if !headers["If-Match"] {
+				t.Errorf("POST %s does not require If-Match: %v", path, headers)
+			}
+			if _, keyed := headers["Idempotency-Key"]; !keyed || op.Responses["412"].Description == "" || op.Responses["428"].Description == "" || op.Responses["404"].Description == "" {
+				t.Errorf("POST %s has the headers %v and the responses %v", path, headers, op.Responses)
+			}
+			for _, code := range codes {
+				if !strings.Contains(op.Responses["409"].Description, code) {
+					t.Errorf("the 409 of %s does not name %s: %s", path, code, op.Responses["409"].Description)
+				}
+			}
+			if has := len(op.RequestBody.Content) > 0; has != (path == "restore") {
+				t.Errorf("POST %s has a body: %t", path, has)
+			}
+		}
+		body := jsonText(t, d.Components.Schemas["SpaceNodesRestoreRequest"])
+		for _, want := range []string{`"number":{`, `"rows":{`, `"additionalProperties":false`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the body of a restore does not hold %s: %s", want, body)
+			}
+		}
+		if strings.Contains(body, `"name"`) {
+			t.Errorf("the body of a restore takes a field of no unique rule: %s", body)
+		}
+		for _, mark := range []string{"trash", "archive"} {
+			if got := d.Paths[in+"/"+mark]["get"].parameters(); !strings.Contains(got, "query pageSize, query cursor") || strings.Contains(got, "orderBy") {
+				t.Errorf("GET %s has the parameters %s", mark, got)
+			}
+		}
+		row := jsonText(t, d.Components.Schemas["Node"])
+		for _, member := range markMembers {
+			if !strings.Contains(row, `"`+member+`":{`) || !strings.Contains(jsonText(t, d.Components.Schemas["NodeCreateRequest"]), `"`+member+`":{`) {
+				t.Errorf("the schema of Node or of its create does not hold %s", member)
+			}
+		}
+		if space := jsonText(t, d.Components.Schemas["Space"]); !strings.Contains(space, "trash_time") || strings.Contains(space, "purge_time") || strings.Contains(space, "archive_time") {
+			t.Errorf("the schema of Space, with a trash that has no end and no archive, is %s", space)
+		}
+		if !strings.Contains(d.Paths[in+"/{id}"]["patch"].Responses["409"].Description, "row.archived") || strings.Contains(d.Paths["/api/v1/spaces"]["post"].Responses["409"].Description, "row.archived") {
+			t.Error("a patch of a node does not name row.archived, or a create of a space does")
+		}
+	})
+	t.Run("ST-SUP-RC20-OC75-T48 A service with no trash and no archive gets no word of them", func(t *testing.T) {
+		for name, source := range crudFiles(t, treeContext(false)) {
+			for _, word := range []string{"trash", "archive", "presentMarks", "Marks()"} {
+				if strings.Contains(strings.ToLower(string(source)), strings.ToLower(word)) {
+					t.Errorf("%s holds %s", name, word)
+				}
+			}
+		}
+	})
 }
