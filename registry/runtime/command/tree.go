@@ -726,6 +726,9 @@ func (e *Entity[T]) removeStep(ctx context.Context, s *state, root string) (bool
 	if err != nil || !empty {
 		return true, err
 	}
+	if empty, err = r.removeChildren(ctx, root, budget); err != nil || !empty {
+		return true, err
+	}
 	return false, r.changeOne(ctx, step, e.spec.Delete, meta)
 }
 
@@ -744,6 +747,9 @@ func (r *Repository[T]) emptyBelow(ctx context.Context, id string, budget *treeS
 				if empty, err := r.emptyBelow(ctx, child, budget); err != nil || !empty {
 					return false, err
 				}
+			}
+			if empty, err := r.removeChildren(ctx, child, budget); err != nil || !empty {
+				return false, err
 			}
 			if budget.full() {
 				return false, nil

@@ -1488,7 +1488,7 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 		for _, key := range c.decl.UpsertLookup() {
 			list.Filter = append(list.Filter, types.ListTerm{Field: key, Op: types.ListEquals, Param: key})
 		}
-		plan, err := command.ListStatements(list, ctx.Entities, ctx.Tenancy.Key, nil)
+		plan, err := command.ListStatements(list, ctx.Entities, ctx.Tenancy.Key, nil, relations)
 		if err != nil {
 			return nil, err
 		}
@@ -3007,7 +3007,12 @@ func (w *runtimeHandlerWriter) upsert() {
 	for _, key := range c.decl.UpsertLookup() {
 		keys = append(keys, c.lower+"."+toPascalCase(key))
 	}
-	w.f("\t\tfound, err := repo.List(ctx, %sUpsertKey.With(%s), 1)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel, strings.Join(keys, ", "))
+	lookup := "repo"
+	if e.Archive {
+		// An archived row keeps its values, so the lookup finds it, and the change of it is refused (ST-SUP-RP10-LC73).
+		lookup = "repo.With(command.Archived)"
+	}
+	w.f("\t\tfound, err := %s.List(ctx, %sUpsertKey.With(%s), 1)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", lookup, c.camel, strings.Join(keys, ", "))
 	w.f("\t\tinserts = len(found) == 0\n\t\tif len(found) == 0 {\n")
 	// An If-Match names a stored row, and there is none. The insert would be decided on each required parent through
 	// its reference; that decision comes first, so a caller who may not write under the parent gets 404, the answer of

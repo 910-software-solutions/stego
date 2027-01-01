@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -54,6 +55,99 @@ type TrashReport struct {
 	Late    []string
 }
 
+// Child is a child entity of an entity with a trash: an entity with no resource type, whose rows are in a row of the other
+// one. Nobody reaches them while that row is in the trash, so they go with it (ST-SUP-RP10-LC74, ST-SUP-RP10-LC76).
+type Child struct {
+	Entity ChildEntity
+	// Deleted is the name of the change event of a delete of it, or empty.
+	Deleted string
+}
+
+// ChildEntity is an entity with a Reference.Rows: an *Entity of any type.
+type ChildEntity interface {
+	Declared
+	rowsOf(entity string) []string
+	removeRows(ctx context.Context, s *state, rows, of string, budget *treeStep) (empty bool, err error)
+}
+
+func (e *Entity[T]) rowsOf(entity string) []string {
+	var out []string
+	for _, ref := range e.spec.Parent {
+		if ref.Entity == entity && ref.Rows != "" {
+			out = append(out, ref.Rows)
+		}
+	}
+	return out
+}
+
+// removeChildren deletes the rows of each child entity that name the row id, which is in the trash or below a marked root
+// (ST-SUP-RP10-LC76), until none is left or the step is full, and reports whether none is left. No budget is no limit. It
+// decides nothing, as the trash of the row did not for them.
+func (r *Repository[T]) removeChildren(ctx context.Context, id string, budget *treeStep) (bool, error) {
+	s := r.st
+	for _, child := range s.rt.cfg.Children {
+		for _, rows := range child.Entity.rowsOf(r.entity.spec.Name) {
+			if name := child.Entity.entityName(); child.Deleted != "" && s.changeEvents[name].Deleted == "" {
+				events := maps.Clone(s.changeEvents)
+				if events == nil {
+					events = map[string]ChangeEvents{}
+				}
+				of := events[name]
+				of.Entity, of.Deleted = name, child.Deleted
+				events[name], s.changeEvents = of, events
+			}
+			if empty, err := child.Entity.removeRows(ctx, s, rows, id, budget); err != nil || !empty {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+func (e *Entity[T]) removeRows(ctx context.Context, s *state, statement, of string, budget *treeStep) (bool, error) {
+	r := &Repository[T]{st: s, entity: e}
+	step := "read the rows of " + e.spec.Name + " in a row"
+	for {
+		limit := treeStepRows
+		if budget != nil {
+			if budget.full() {
+				return false, nil
+			}
+			limit -= budget.rows
+		}
+		var ids []string
+		rows, err := s.query(ctx, statement, s.tenant.ID(), of, limit)
+		if err != nil {
+			return false, s.fail(ctx, step, err)
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return false, s.fail(ctx, step, err)
+			}
+			ids = append(ids, id)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return false, s.fail(ctx, step, err)
+		}
+		for _, id := range ids {
+			if budget != nil && budget.full() {
+				return false, nil
+			}
+			if err := r.removeRow(ctx, id); err != nil {
+				return false, err
+			}
+			if budget != nil {
+				budget.rows++
+			}
+		}
+		if len(ids) < limit {
+			return true, nil
+		}
+	}
+}
+
 // dueRow is a row whose time in the trash has ended.
 type dueRow struct {
 	id, by string
@@ -68,7 +162,7 @@ type dueRow struct {
 // The audit row names the service account TrashPurgeWorker as the actor, and on whose behalf it acts: the subject ID of
 // who put the row in the trash, which its state holds too.
 //
-// A row that another row refers to, and a row of a tree with rows below it that no delete may take, stays in the trash
+// The rows of a child entity (Config.Children) go with the row that they name. A row that another row refers to, and a row of a tree with rows below it that no delete may take, stays in the trash
 // and is tried again in the next run. So is one that another transaction holds. A fault with one row does not keep the
 // others: the error names each entity with one, and no value.
 func PurgeTrash(ctx context.Context, rt *Runtime, schema string, purges ...TrashPurge) (TrashReport, error) {
@@ -300,6 +394,9 @@ func (e *Entity[T]) purgeRow(ctx context.Context, s *state, id string, before ti
 		if done, err := r.deleteTree(ctx, from); err != nil || done {
 			return done, err
 		}
+	}
+	if _, err := r.removeChildren(ctx, id, nil); err != nil {
+		return false, err
 	}
 	if err := r.changeOne(ctx, step, e.spec.Delete, meta); err != nil {
 		return false, err

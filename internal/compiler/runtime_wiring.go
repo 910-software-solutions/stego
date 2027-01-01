@@ -198,6 +198,10 @@ type runtimeWiringData struct {
 	// Trash are the entities with a keep_for that one of them writes, whose rows the controller deletes when their time in
 	// the trash has ended (ST-SUP-RP10-LC76).
 	Trash []wiredTrash
+	// Children are the child entities of the entities with a trash that one of them writes, one that refers to another one
+	// before it, and ChildTables the tables of those of a tree (ST-SUP-RP10-LC76).
+	Children    []wiredTrash
+	ChildTables []string
 	// Limits are the rate limits of the declaration (ST-SUP-RP14-LC19), and SingleTenant tells that the tenancy kind is
 	// single, so the tenants share no connections (ST-SUP-RP10-LC68).
 	Limits       rateLimitData
@@ -218,14 +222,77 @@ type wiredTrash struct{ Value, Deleted string }
 // wiredImport is one package that the runtime wiring imports under a name of its own.
 type wiredImport struct{ Name, Path string }
 
+// entitySource is a generated package that declares the entities that it writes.
+type entitySource struct {
+	wiredImport
+	writes func(entity string) bool
+}
+
+// wired gives the declaration of the entity that the package writes, with the name of the change event of a delete.
+func (s entitySource) wired(svc *types.ServiceDeclaration, entity string, events bool) wiredTrash {
+	wired := wiredTrash{Value: s.Name + "." + entity + "Entity"}
+	if events {
+		wired.Deleted = command.ChangeEventType(svc.Name, entity, command.EventDeleted)
+	}
+	return wired
+}
+
+// children sets the data of the child entities of the entities with a trash, whose rows go with the row that they are in.
+func (d *runtimeWiringData) children(svc *types.ServiceDeclaration, sources []entitySource, events bool) {
+	byName := map[string]types.Entity{}
+	for _, e := range svc.Entities {
+		byName[e.Name] = e
+	}
+	placed := map[string]bool{}
+	var place func(e types.Entity)
+	place = func(e types.Entity) {
+		inTrash, inTree := false, false
+		for _, f := range e.Fields {
+			if to := byName[f.To]; f.Type == types.FieldTypeRef && to.Trash != nil {
+				inTrash, inTree = true, inTree || to.Tree != nil
+			}
+		}
+		if placed[e.Name] || e.ResourceType != "" || !inTrash {
+			return
+		}
+		placed[e.Name] = true
+		// The rows that refer to rows of this one go first, or the foreign key would hold these.
+		for _, other := range svc.Entities {
+			if slices.ContainsFunc(other.Fields, func(f types.Field) bool { return f.Type == types.FieldTypeRef && f.To == e.Name }) {
+				place(other)
+			}
+		}
+		for _, source := range sources {
+			if source.Path == "" || !source.writes(e.Name) {
+				continue
+			}
+			if !slices.Contains(d.TreeImports, source.wiredImport) {
+				d.TreeImports = append(d.TreeImports, source.wiredImport)
+			}
+			d.Children = append(d.Children, source.wired(svc, e.Name, events))
+			if inTree {
+				d.ChildTables = append(d.ChildTables, postgresadapter.TableName(e.Name))
+				d.holds(e)
+			}
+			return
+		}
+	}
+	for _, e := range svc.Entities {
+		place(e)
+	}
+}
+
+// holds keeps what a row of the entity, which the worker role deletes, can hold besides its columns.
+func (d *runtimeWiringData) holds(e types.Entity) {
+	d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })
+	d.TreeValues = d.TreeValues || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Sensitivity == "pii" || f.IsFile() })
+}
+
 // trees sets the data of the tree entities of the declaration and of those with a time in the trash. The value of an entity comes from the first package that
 // declares it to be written: the data package of the collections, else the package of the commands, else that of the
 // workers. An entity that none of them writes has no value, and no row of it can be deleted.
 func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(component string, sub ...string) string) {
-	sources := []struct {
-		wiredImport
-		writes func(entity string) bool
-	}{
+	sources := []entitySource{
 		{wiredImport{"collectionentities", pkg(restAPIComponent, "data")}, func(entity string) bool {
 			return d.API != "" && slices.ContainsFunc(svc.Collections, func(c types.Collection) bool { return c.Entity == entity })
 		}},
@@ -236,6 +303,7 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 			return slices.ContainsFunc(svc.Workers, func(w types.Worker) bool { return slices.Contains(w.Writes, entity) })
 		}},
 	}
+	d.children(svc, sources, pkg(command.KafkaComponent) != "")
 	for _, e := range svc.Entities {
 		keeps := e.Trash != nil && e.Trash.KeepFor != ""
 		if e.Tree == nil && !keeps {
@@ -249,18 +317,13 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 				d.TreeImports = append(d.TreeImports, source.wiredImport)
 			}
 			if keeps {
-				purge := wiredTrash{Value: source.Name + "." + e.Name + "Entity"}
-				if pkg(command.KafkaComponent) != "" {
-					purge.Deleted = command.ChangeEventType(svc.Name, e.Name, command.EventDeleted)
-				}
-				d.Trash = append(d.Trash, purge)
+				d.Trash = append(d.Trash, source.wired(svc, e.Name, pkg(command.KafkaComponent) != ""))
 			}
 			if e.Tree == nil {
 				break
 			}
 			d.Trees = append(d.Trees, wiredTree{Entity: e.Name, Value: source.Name + "." + e.Name + "Entity", Table: postgresadapter.TableName(e.Name)})
-			d.TreeAttempts = d.TreeAttempts || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Attempts != nil })
-			d.TreeValues = d.TreeValues || slices.ContainsFunc(e.Fields, func(f types.Field) bool { return f.Sensitivity == "pii" || f.IsFile() })
+			d.holds(e)
 			break
 		}
 	}

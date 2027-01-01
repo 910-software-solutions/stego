@@ -426,6 +426,10 @@ type Reference[T any] struct {
 	// reference to a child entity of such an entity gives a statement in the same form that goes on from the row to its
 	// parent: the parent's ID is the ID of the row above.
 	Marks string
+	// Rows is, for a reference of a child entity to an entity with a trash, the statement that reads the IDs of the rows
+	// that name one referenced row: $1 is the tenant, $2 the ID of the referenced row and $3 the most IDs. The delete of a
+	// row in the trash takes these rows with it (ST-SUP-RP10-LC76).
+	Rows string
 }
 
 // Referrer is the composite foreign key of a reference of another entity to this one that is held within a field
@@ -2149,6 +2153,8 @@ type state struct {
 	tuples *[]authz.TupleWrite
 	// written holds the version of each row that a write of this attempt left; a deleted row holds -1.
 	written map[rowKey]int64
+	// heldRows are the rows that a write named and whose marks checkHeld read after it.
+	heldRows map[rowKey]bool
 	// witnesses is the frozen witness table of a command or a worker that declares creates_with_children, and nil
 	// for one that does not (ST-SUP-RP10-LC59). writeSeq is the write token of the last write of the state; created
 	// holds the created-by-Create record of each row that a Create of this attempt wrote, by entity and ID, and
@@ -2746,11 +2752,8 @@ func (r *Repository[T]) List(ctx context.Context, l *List[T], limit int, args ..
 	if r.isChild() && bound == nil {
 		return nil, r.st.breakWith(internalf("the list %s of the child entity %s takes its parent row, which decides it", l.spec.Name, r.entity.spec.Name))
 	}
-	rows, err := r.readList(ctx, l, limit, args)
+	rows, _, err := r.readLive(ctx, l, limit, args)
 	if err != nil {
-		return nil, err
-	}
-	if rows, _, err = r.liveRows(ctx, rows); err != nil {
 		return nil, err
 	}
 	allowed, err := r.allowedRows(ctx, rows, false)
@@ -2806,7 +2809,7 @@ func (r *Repository[T]) lockList(ctx context.Context, l *List[T], parent Ref, bo
 	if bounds.part > 0 {
 		most = min(most, bounds.part)
 	}
-	rows, err := r.readList(ctx, l, most+1, args)
+	rows, places, err := r.readLive(ctx, l, most+1, args)
 	if err != nil {
 		return nil, false, err
 	}
@@ -2816,12 +2819,6 @@ func (r *Repository[T]) lockList(ctx context.Context, l *List[T], parent Ref, bo
 	if len(rows) > e.spec.LockAtMost {
 		return nil, false, s.breakWith(internalf("the locked list %s of %s matches more than its Lock at most %d rows",
 			l.spec.Name, e.spec.Name, e.spec.LockAtMost))
-	}
-	// The limit counts the rows below a marked root too: the rows after the limit are not read, so the runtime cannot
-	// tell how many of them are live.
-	rows, places, err := r.liveRows(ctx, rows)
-	if err != nil {
-		return nil, false, err
 	}
 	allowed, err := r.allowedRows(ctx, rows, true)
 	if err != nil {
@@ -3064,6 +3061,56 @@ func (r *Repository[T]) readList(ctx context.Context, l *List[T], limit int, arg
 	return r.scanAll(ctx, "read the list "+l.spec.Name, r.listText(l.readStatement()), append([]any{r.st.tenant.ID(), limit}, args...))
 }
 
+// listEnd is the end of the Read of a generated list, whose rows are in the order of their keys.
+const listEnd = ` ORDER BY "id" LIMIT $2`
+
+// listPage is the least number of rows that readLive reads at once after the first page.
+const listPage = 500
+
+// readLive reads the first limit rows of the list l that liveRows keeps, and what is above each of them by its ID. A row
+// below one in the trash or in the archive is in the table as each other row is, so a page can hold none that stays: the
+// list reads on after the last key until it has limit rows or the table has no more (ST-SUP-RP10-LC74).
+func (r *Repository[T]) readLive(ctx context.Context, l *List[T], limit int, args []any) ([]scanned[T], map[string]fate, error) {
+	rows, err := r.readList(ctx, l, limit, args)
+	if err != nil {
+		return nil, nil, err
+	}
+	read := len(rows)
+	last := ""
+	if read > 0 {
+		last = rows[read-1].meta.ID
+	}
+	live, places, err := r.liveRows(ctx, rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	from, ordered := strings.CutSuffix(r.listText(l.readStatement()), listEnd)
+	if !ordered {
+		return live, places, nil
+	}
+	statement := fmt.Sprintf(`%s AND "id" > $%d%s`, from, len(args)+3, listEnd)
+	for page := limit; read == page && len(live) < limit; {
+		page = max(limit, listPage)
+		next, err := r.scanAll(ctx, "read the list "+l.spec.Name, statement, append(append([]any{r.st.tenant.ID(), page}, args...), last))
+		if err != nil {
+			return nil, nil, err
+		}
+		if read = len(next); read == 0 {
+			break
+		}
+		last = next[read-1].meta.ID
+		kept, above, err := r.liveRows(ctx, next)
+		if err != nil {
+			return nil, nil, err
+		}
+		live = append(live, kept[:min(len(kept), limit-len(live))]...)
+		for _, row := range kept {
+			places[row.meta.ID] = above[row.meta.ID]
+		}
+	}
+	return live, places, nil
+}
+
 func (r *Repository[T]) scanAll(ctx context.Context, step, statement string, args []any) ([]scanned[T], error) {
 	s := r.st
 	rows, err := s.query(ctx, statement, args...)
@@ -3280,6 +3327,9 @@ func (r *Repository[T]) create(ctx context.Context, value T, refs []reference, r
 	if err != nil {
 		return nil, nil, r.failWrite(ctx, "create "+e.spec.Name, scanFailed(err))
 	}
+	if err := r.checkHeld(ctx, refs); err != nil {
+		return nil, nil, err
+	}
 	if len(rows) > 0 {
 		if err := r.relate(ctx, meta.ID, refs, nil); err != nil {
 			return nil, nil, err
@@ -3386,6 +3436,9 @@ func (r *Repository[T]) Update(ctx context.Context, from Loaded[T], value T, par
 	}
 	stored, meta, err := r.writeRow(ctx, from2, value)
 	if err != nil {
+		return nil, err
+	}
+	if err := r.checkHeld(ctx, e.newReferences(from2.value, value)); err != nil {
 		return nil, err
 	}
 	// A moved reference moves its relation: the old tuple goes and the new one is written.
@@ -3501,6 +3554,11 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 	}
 	if e.spec.Tree != nil {
 		if done, err := r.deleteTree(ctx, from2); err != nil || done {
+			return err
+		}
+	}
+	if marks.InTrash() {
+		if _, err := r.removeChildren(ctx, from2.meta.ID, nil); err != nil {
 			return err
 		}
 	}

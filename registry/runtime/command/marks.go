@@ -851,6 +851,34 @@ func (r *Repository[T]) checkNamed(ctx context.Context, refs []reference, named 
 	return nil
 }
 
+// checkHeld reads the marks of the rows that a write named once more, after its statement. A trash or an archive of such a
+// row that was running held it, and the foreign key made the statement wait for its end, so the marks that checkNamed read
+// can be the ones before (ST-SUP-RP10-LC72, ST-SUP-RP10-LC73). From the statement on the transaction holds the row against a
+// mark, so one read for each row is enough. The row is written, so a refusal breaks the call, also one of a row in the
+// trash.
+func (r *Repository[T]) checkHeld(ctx context.Context, refs []reference) error {
+	s := r.st
+	var open []reference
+	for _, ref := range refs {
+		if ref.marks != "" && !r.entity.isTreeField(ref.field) && !s.heldRows[rowKey{ref.entity, ref.id}] {
+			open = append(open, ref)
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	if err := r.checkNamed(ctx, open, nil); err != nil {
+		return s.breakWith(err)
+	}
+	if s.heldRows == nil {
+		s.heldRows = map[rowKey]bool{}
+	}
+	for _, ref := range open {
+		s.heldRows[rowKey{ref.entity, ref.id}] = true
+	}
+	return nil
+}
+
 // newReferences gives the references that an update from before to after sets or moves.
 func (e *Entity[T]) newReferences(before, after T) []reference {
 	var out []reference

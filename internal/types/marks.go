@@ -92,23 +92,39 @@ func (e Entity) TrashReachesBelow(invariants []DeclaredInvariant, collections ..
 	if e.Trash == nil || e.Tree == nil {
 		return "", false
 	}
+	return e.ruleWiderThan(e.Tree.Parent, "", invariants, collections)
+}
+
+// TrashHeldBelow gives each rule of the child entity e, an entity with no resource type, that holds a value of its rows also
+// while the row that the reference in names is in the trash (ST-DECL-INV128): a unique rule or a sum rule that is wider than
+// the rows of that one row, which to is the entity of.
+func (e Entity) TrashHeldBelow(in, to string, invariants []DeclaredInvariant, collections ...Collection) (string, bool) {
+	return e.ruleWiderThan(in, to, invariants, collections)
+}
+
+// ruleWiderThan gives the first unique or sum rule of e that is not within the rows of one row that the reference parent
+// names, which is of the entity to, or empty for the parent of a tree.
+func (e Entity) ruleWiderThan(parent, to string, invariants []DeclaredInvariant, collections []Collection) (string, bool) {
 	for _, f := range e.Fields {
-		if f.Unique && f.Name != e.Tree.Parent {
+		if f.Unique && f.Name != parent {
 			return "the unique field " + f.Name, true
 		}
-		if len(f.UniqueComposite) > 0 && f.Name != e.Tree.Parent && !slices.Contains(f.UniqueComposite, e.Tree.Parent) {
+		if len(f.UniqueComposite) > 0 && f.Name != parent && !slices.Contains(f.UniqueComposite, parent) {
 			return "the unique fields " + strings.Join(uniqueKeyOf(f), ", "), true
 		}
 	}
 	for _, i := range invariants {
-		// A sum_limit is on a field, and its parent is always another entity. The key of a unique invariant holds only
-		// required fields, and the parent of a tree is optional, so each rule of the store is wider than one parent.
-		if on, _, _ := strings.Cut(i.On, "."); on == e.Name {
+		on, _, _ := strings.Cut(i.On, ".")
+		of, _, _ := strings.Cut(i.Parent, ".")
+		// A sum_limit is on a field, and its parent is always another entity, so each one of a tree is wider than one parent.
+		// The key of a unique invariant holds only required fields, and the parent of a tree is optional, so the same holds
+		// for each of these.
+		if on == e.Name && (to == "" || of != to && !slices.Contains(i.By, parent)) {
 			return "the invariant " + i.Name, true
 		}
 	}
 	for _, c := range collections {
-		if c.Entity == e.Name && len(c.UpsertKey) > 0 && !slices.Contains(c.UpsertLookup(), e.Tree.Parent) {
+		if c.Entity == e.Name && len(c.UpsertKey) > 0 && !slices.Contains(c.UpsertLookup(), parent) {
 			return "the upsert key of the collection " + c.Name, true
 		}
 	}

@@ -183,8 +183,9 @@ type reference struct {
 	// declared read (childReads); the runtime refuses a reference with neither (security review sec-105, L1).
 	read       string
 	readPublic bool
-	// marks is what the marks of the referenced entity need, or nil (command.Reference.Marks).
-	marks *marking
+	// of is the statement that reads the marks of the referenced row, or empty (command.Reference.Marks), and rows the one
+	// that reads the rows of a child entity that name it, or empty (command.Reference.Rows).
+	of, rows string
 }
 
 // entityField is one declared field of an entity.
@@ -482,7 +483,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 		}
 		p.references = append(p.references, reference{field: f, entity: to.Name, resourceType: to.ResourceType,
 			relation: relation, permission: declared.Permission, within: declared.WithinField(), atMost: declared.Most(), required: !f.decl.Optional, read: read,
-			readPublic: public, marks: relations.marks[to.Name]})
+			readPublic: public, of: relations.marksOf(to, byName, tenantKey), rows: rowsIn(e, f.decl, to, tenantKey)})
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
 		other := byName[name]
@@ -1090,9 +1091,9 @@ func renderView(w *writer, e *entity, tenantKey, owner string) {
 			if r.readPublic {
 				w.f(", ReadPublic: true")
 			}
-			if of := r.marks.of(tenantKey); of != "" && !(e.decl.Tree != nil && r.field == e.parentReference()) {
+			if r.of != "" && !(e.decl.Tree != nil && r.field == e.parentReference()) {
 				// A row in the trash or the archive takes no new row and no move below it (ST-SUP-RP10-LC71).
-				w.f(", Marks: %q", of)
+				w.f(", Marks: %q", r.of)
 			}
 			w.f("},\n")
 		}
@@ -1347,9 +1348,13 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 			if r.readPublic {
 				w.f(", ReadPublic: true")
 			}
-			if of := r.marks.of(tenantKey); of != "" && !(e.decl.Tree != nil && r.field == e.parentReference()) {
+			if r.of != "" && !(e.decl.Tree != nil && r.field == e.parentReference()) {
 				// A row in the trash or the archive takes no new row and no move below it (ST-SUP-RP10-LC71).
-				w.f(", Marks: %q", of)
+				w.f(", Marks: %q", r.of)
+			}
+			if r.rows != "" {
+				// The delete of a row in the trash takes the rows in it with it (ST-SUP-RP10-LC76).
+				w.f(", Rows: %q", r.rows)
 			}
 			if r.relation != "" {
 				w.f(", Relation: %q", r.relation)

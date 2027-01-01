@@ -154,7 +154,7 @@ func number(name string) (int64, error) {
 func fileRoles(p *Parts, runtimeRole, workerRole string) []string {
 	roles := []string{runtimeRole}
 	for _, e := range p.Files.Entities {
-		if slices.Contains(p.Workers.TreeTables, e.Table) {
+		if slices.Contains(p.Workers.TreeTables, e.Table) || slices.Contains(p.Workers.ChildTables, e.Table) {
 			return append(roles, workerRole)
 		}
 	}

@@ -305,7 +305,8 @@ func (f *Feed) cursor(id, position string) Cursor { return KeyCursor(f.prefix(id
 // decideFeed reads whether the row is there and has the values of Within, and makes the one decision of the request:
 // the permission onRow on the row, or on the ID of a row that is not there; or onService on the service-level resource
 // in the tenant, when onRow is empty, or when the row is not there and onService is not empty. It gives whether the
-// row is there, and ErrNotFound for a deny and for a row that lacks a value of Within.
+// row is there, and ErrNotFound for a deny, for a row that lacks a value of Within and for a row in the trash or below
+// one (ST-SUP-RP10-LC72).
 func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string, request FeedRequest) (bool, error) {
 	e := f.e
 	found, within := false, true
@@ -341,6 +342,19 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 			return false, fmt.Errorf("query: read %s: %w", e.spec.Name, err)
 		}
 	}
+	hidden := false
+	if found && e.marked() {
+		live, err := c.there(ctx, e, request.ID, 0)
+		if err != nil {
+			return false, err
+		}
+		if !live {
+			// A row that left its tree is not in the trash: it is being deleted.
+			if hidden, err = c.there(ctx, e, request.ID, Trashed|Archived); err != nil {
+				return false, err
+			}
+		}
+	}
 	permission := onRow
 	resource, err := c.resource(e, request.ID)
 	if onRow == "" || !found && onService != "" {
@@ -354,7 +368,7 @@ func (c *core) decideFeed(ctx context.Context, f *Feed, onRow, onService string,
 	if err != nil {
 		return false, undecided(ctx, e.spec.Name, err)
 	}
-	if !result.Allowed || !within {
+	if !result.Allowed || !within || hidden {
 		return false, ErrNotFound
 	}
 	return found, nil

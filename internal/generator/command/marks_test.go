@@ -78,3 +78,52 @@ func TestMarkedEntity(t *testing.T) {
 		}
 	})
 }
+
+func TestMarkedLists(t *testing.T) {
+	ctx := markContext()
+	relations, err := SchemaRelations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note := &ctx.Entities[len(ctx.Entities)-1]
+	t.Run("ST-SUP-RP10-LC72-T25 The statements of a declared list leave out the rows in the trash, those below one and the archived ones, and read the columns of the marks, for a writer and for a reader", func(t *testing.T) {
+		list := types.WorkerList{Name: "by-state", Entity: "Node", Filter: []types.ListTerm{{Field: "state", Op: types.ListEquals, Param: "state"}}}
+		written, err := ListStatements(list, ctx.Entities, "tenant_id", nil, relations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := ViewListStatements(list, ctx.Entities, "tenant_id", []string{"Node"}, relations)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for who, statement := range map[string]string{"a writer": written.Read, "a reader": read.Read} {
+			for _, want := range []string{` AND "trashed_at" IS NULL AND "trashed_under" IS NULL`, ` AND "archived_at" IS NULL`, `"trashed_at", "archived_at" FROM`, ` ORDER BY "id" LIMIT $2`} {
+				if !strings.Contains(statement, want) {
+					t.Errorf("the list of %s does not hold %q:\n%s", who, want, statement)
+				}
+			}
+		}
+	})
+	t.Run("ST-SUP-RP10-LC76-T31 A reference of a child entity reads the rows in a row with a trash, and a reference to a child entity reads the marks of the row that it is in", func(t *testing.T) {
+		byName := map[string]types.Entity{}
+		for _, e := range ctx.Entities {
+			byName[e.Name] = e
+		}
+		if got, want := rowsIn(*note, note.Fields[0], byName["Node"], "tenant_id"), `SELECT "id"::text FROM public."notes" WHERE "tenant_id" = $1 AND "node_id" = $2::uuid ORDER BY "id" LIMIT $3`; got != want {
+			t.Errorf("the rows of a node are read by\n%s\nwant\n%s", got, want)
+		}
+		if got := rowsIn(byName["Node"], byName["Node"].Fields[0], byName["Space"], "tenant_id"); got != "" {
+			t.Errorf("an entity with a resource type is read as a child: %s", got)
+		}
+		of := relations.marksOf(*note, byName, "tenant_id")
+		for _, want := range []string{`n."id" = ANY(ARRAY(SELECT c."node_id" FROM public."notes" AS c WHERE c."tenant_id" = $1 AND c."id" = ANY($2::text[]::uuid[])))`,
+			` UNION ALL SELECT c."id"::text, c."node_id"::text, false, NULL::timestamptz, NULL::timestamptz FROM public."notes" AS c WHERE c."tenant_id" = $1 AND c."id" = ANY($2::text[]::uuid[])`} {
+			if !strings.Contains(of, want) {
+				t.Errorf("the marks of a note do not hold\n%s\nbut are\n%s", want, of)
+			}
+		}
+		if of := relations.marksOf(byName["Space"], byName, "tenant_id"); of != "" {
+			t.Errorf("an entity with no marks is read for them: %s", of)
+		}
+	})
+}

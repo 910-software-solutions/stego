@@ -166,7 +166,10 @@ type WorkerParts struct {
 	// that a row of one of them has a personal field or a file: the stored answers that can hold such a row close with its
 	// delete, so the worker role gets the rights of a consuming worker on the key table and on its table of rows
 	// (ST-SUP-RP07-LC14).
-	TreeTables   []string
+	TreeTables []string
+	// ChildTables are the tables in public of the child entities of Trees with a trash, whose rows go with the row that they
+	// are in: the worker role gets the grants of TreeTables on them too (ST-SUP-RP10-LC76).
+	ChildTables  []string
 	TreeAttempts bool
 	TreeValues   bool
 }

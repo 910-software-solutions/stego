@@ -51,7 +51,7 @@ const (
 	tenantID = "t-marks"
 )
 
-var tables = []string{"spaces", "nodes", "notes"}
+var tables = []string{"spaces", "nodes", "notes", "labels"}
 
 // people is the decision provider: the name of each subject by its ID.
 type people map[string]string
@@ -231,6 +231,13 @@ func start(t *testing.T) *env {
 	route("POST "+in+"/{id}/unarchive", nodes.Unarchive)
 	route("GET "+in+"/trash", nodes.ListTrash)
 	route("GET "+in+"/archive", nodes.ListArchive)
+	labels := api.NewLabelsHandler(rt)
+	route("PUT /labels", labels.Upsert)
+	route("GET /labels", labels.List)
+	route("GET /labels/{id}", labels.Read)
+	route("POST /labels/{id}/trash", labels.Trash)
+	route("POST /labels/{id}/archive", labels.Archive)
+	route("POST /labels/{id}/unarchive", labels.Unarchive)
 	route("DELETE /all-nodes/{id}", all.Delete)
 	route("POST /all-nodes/{id}/trash", all.Trash)
 	route("POST /all-nodes/{id}/restore", all.Restore)
@@ -512,5 +519,29 @@ func TestMarks(t *testing.T) {
 		e.send("editor", "POST", "/spaces/"+parent+"/restore", tag.tag(), "").is(409, "")
 		e.send("editor", "POST", "/spaces/"+parent+"/restore", tag.tag(), `{"title":"three b"}`).is(200, "")
 		e.send("editor", "GET", path, "", "").is(200, "")
+	})
+
+	t.Run("ST-SUP-RC20-OC75-T59 An upsert finds no row in the trash and makes a new one, and is refused by an archived row, as each change of it is", func(t *testing.T) {
+		e.t = t
+		put := func(tag, color string) reply {
+			return e.send("editor", "PUT", "/labels", tag, `{"title":"urgent","color":"`+color+`"}`)
+		}
+		first := put("", "red").is(201, "")
+		at := "/labels/" + first.body["id"].(string)
+		second := put(first.tag(), "blue").is(200, "")
+		archived := e.send("editor", "POST", at+"/archive", second.tag(), "").is(200, "")
+		put(archived.tag(), "green").is(409, "row.archived")
+		put("", "green").is(428, "row.version_required")
+		if r := e.send("editor", "GET", at, "", "").is(200, ""); r.body["color"] != "blue" || r.tag() != archived.tag() {
+			t.Errorf("%s: the archived row changed", r.what)
+		}
+		live := e.send("editor", "POST", at+"/unarchive", archived.tag(), "").is(200, "")
+		put(e.send("editor", "POST", at+"/trash", live.tag(), "").is(200, "").tag(), "green").is(412, "row.version_changed")
+		if again := put("", "green").is(201, ""); again.body["id"] == first.body["id"] {
+			t.Errorf("%s: the upsert wrote the row in the trash", again.what)
+		}
+		if got := e.send("editor", "GET", "/labels", "", "").is(200, "").ids("color"); got != "green" {
+			t.Errorf("the labels are %q, want green", got)
+		}
 	})
 }

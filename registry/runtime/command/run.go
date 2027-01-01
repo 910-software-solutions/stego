@@ -101,6 +101,9 @@ type Config struct {
 	// Entities are the entities of the service. FromRequest makes a loaded value only of one of them
 	// (ST-SUP-RP10-LC32).
 	Entities []Declared
+	// Children are the child entities of the entities with a trash, whose rows go with a row that is deleted from the
+	// trash. One whose rows refer to rows of another one of them comes before it (ST-SUP-RP10-LC76).
+	Children []Child
 	// Telemetry starts the operation spans of SpanNames, or nil for none.
 	Telemetry *otel.Runtime
 	// Logger gives the log of an outcome row that was not written (ST-SUP-RP10-LC06). Nil logs nothing.

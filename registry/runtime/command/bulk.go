@@ -148,6 +148,11 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	}
 	values, ids := make([]view[T], len(rows)), make([]string, len(rows))
 	for i, row := range rows {
+		if row.meta.Marks.InTrash() {
+			if _, err := r.removeChildren(ctx, row.meta.ID, nil); err != nil {
+				return 0, false, err
+			}
+		}
 		values[i], ids[i] = view[T]{value: row.value, meta: row.meta}, row.meta.ID
 		if err := s.changesResource(e.spec.Name, row.meta.ID); err != nil {
 			return 0, false, err

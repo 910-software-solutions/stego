@@ -112,6 +112,22 @@ func validateMarks(service *types.ServiceDeclaration) []ValidationError {
 			if _, whole := e.Trash.Keep(); setting.mark == types.OpTrash && !whole {
 				fault(".trash.keep_for", e.Trash.KeepFor, fmt.Sprintf("but its keep_for is %q; give whole days from %dd to %dd, such as 30d, or leave it out for a row that stays until a person or a command deletes it", e.Trash.KeepFor, types.MinKeepDays, types.MaxKeepDays))
 			}
+			for ci, child := range service.Entities {
+				if setting.mark != types.OpTrash || child.ResourceType != "" {
+					continue
+				}
+				for fi, f := range child.Fields {
+					if f.Type != types.FieldTypeRef || f.To != e.Name {
+						continue
+					}
+					// The row in the trash marks no row of a child entity, so a rule would still hold the values of these rows.
+					if rule, held := child.TrashHeldBelow(f.Name, e.Name, service.Invariants, service.Collections...); held {
+						faults = append(faults, ValidationError{Category: "entity", Rule: ruleEntityMarks, Path: fmt.Sprintf("%s.fields[%d]", entityPath(ci), fi), Found: f.Name,
+							Message: fmt.Sprintf("entity %q is a child entity of %s, which declares trash, and %s is wider than the rows of one %s: a value of a row whose %s is in the trash would stay taken, by a row that nobody can see; put %q in the key of the rule, or give %s a resource type of its own (ST-DECL-INV128)",
+								child.Name, e.Name, rule, e.Name, e.Name, f.Name, child.Name)})
+					}
+				}
+			}
 			for fi, f := range e.Fields {
 				// The generated code names a member by the parts of the name between underscores.
 				member := strings.Join(strings.FieldsFunc(f.Name, func(r rune) bool { return r == '_' }), "_")

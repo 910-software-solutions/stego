@@ -662,24 +662,25 @@ type ListParam struct {
 // binds none. Both order by the key, so a schema step that adds or retypes a column changes the list with the release
 // and no fill gives SQL text. Lock is empty for a list that does not lock. reads are the entities that the command or
 // the worker only reads: a parent term takes the loaded row of its parent as the fill has it, Loaded<Entity>View for
-// a parent of reads, else Loaded<Entity>.
-func ListStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string) (ListPlan, error) {
-	return listStatements(list, entities, tenantKey, reads, false)
+// a parent of reads, else Loaded<Entity>. relations are those of the service (SchemaRelations), whose marks each statement
+// leaves out (ST-SUP-RP10-LC72, ST-SUP-RP10-LC73).
+func ListStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string, relations Relations) (ListPlan, error) {
+	return listStatements(list, entities, tenantKey, reads, relations, false)
 }
 
 // ViewListStatements gives the plan of a declared list of a worker over an entity that it reads (ST-SUP-RC35-OC19):
 // the statements return the columns of the read-only declaration, which hold no secret column, and a list over it
 // does not lock. A parent term takes the loaded row of its parent as ListStatements states.
-func ViewListStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string) (ListPlan, error) {
+func ViewListStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string, relations Relations) (ListPlan, error) {
 	if list.Lock {
 		return ListPlan{}, fmt.Errorf("command: the list %s locks rows of %s, which the worker only reads (ST-DECL-INV94)", list.Name, list.Entity)
 	}
-	return listStatements(list, entities, tenantKey, reads, true)
+	return listStatements(list, entities, tenantKey, reads, relations, true)
 }
 
 // listStatements builds a list plan; reads are the entities that the command or the worker only reads, and view tells
 // that the entity of the list is one of them, whose list reads the view of the entity.
-func listStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string, view bool) (ListPlan, error) {
+func listStatements(list types.WorkerList, entities []types.Entity, tenantKey string, reads []string, relations Relations, view bool) (ListPlan, error) {
 	byName := map[string]types.Entity{}
 	for _, e := range entities {
 		byName[e.Name] = e
@@ -688,7 +689,7 @@ func listStatements(list types.WorkerList, entities []types.Entity, tenantKey st
 	if !ok {
 		return ListPlan{}, fmt.Errorf("command: the list %s reads the entity %s, which is not declared", list.Name, list.Entity)
 	}
-	e, err := planEntity(decl, byName, tenantKey, Relations{})
+	e, err := planEntity(decl, byName, tenantKey, Relations{marks: relations.marks})
 	if err != nil {
 		return ListPlan{}, &gen.DeclarationFault{Entity: list.Entity, Err: fmt.Errorf("command: the entity %s: %w", list.Entity, err)}
 	}

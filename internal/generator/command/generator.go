@@ -619,10 +619,10 @@ func (m *model) planLists(cmd *command, byName map[string]types.Entity) error {
 		entity := list.Entity
 		if read {
 			// A list over an entity that the command reads returns its view, with no secret column (ST-SUP-RC32-OC31).
-			plan, err = ViewListStatements(list, m.ctx.Entities, m.tenantKey, cmd.decl.Reads)
+			plan, err = ViewListStatements(list, m.ctx.Entities, m.tenantKey, cmd.decl.Reads, m.relations)
 			entity += "View"
 		} else {
-			plan, err = ListStatements(list, m.ctx.Entities, m.tenantKey, cmd.decl.Reads)
+			plan, err = ListStatements(list, m.ctx.Entities, m.tenantKey, cmd.decl.Reads, m.relations)
 		}
 		if err != nil {
 			return fmt.Errorf("command: the command %s: %w", cmd.decl.Name, err)

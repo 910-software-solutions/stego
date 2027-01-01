@@ -18,10 +18,18 @@ var markChecks []byte
 
 // markContext is the service of the tests of the trash and the archive: treeContext, with both marks on Node, whose
 // field number is unique in the tenant, and a trash with no end on Space, whose title is unique. Note is a child entity
-// of Node. A new number of a node is checked by the bound validate slot.
+// of Node. A new number of a node is checked by the bound validate slot. Label has both marks, and an upsert by its title.
+const labelSchema = `
+definition label {
+	relation owner: user
+	permission view = owner
+	permission edit = owner
+}
+`
+
 func markContext() gen.Context {
 	ctx := treeContext(false)
-	ctx.Inputs = map[string][]byte{"authz/schema.zed": []byte(strings.Replace(treeSchema, "permission view = owner + area->view\n}", "permission view = owner + area->view\n\tpermission edit = owner\n}", 1))}
+	ctx.Inputs = map[string][]byte{"authz/schema.zed": []byte(strings.Replace(treeSchema, "permission view = owner + area->view\n}", "permission view = owner + area->view\n\tpermission edit = owner\n}", 1) + labelSchema)}
 	space, node := &ctx.Entities[0], &ctx.Entities[1]
 	space.Fields[0].Unique, space.Trash = true, &types.Trash{}
 	space.Permissions[types.OpTrash], space.Permissions[types.OpRestore], space.Permissions[types.OpDelete] = "edit", "edit", "edit"
@@ -32,8 +40,17 @@ func markContext() gen.Context {
 	node.Fields = append(node.Fields, types.Field{Name: "number", Type: types.FieldTypeString, Optional: true, Unique: true})
 	ctx.Entities = append(ctx.Entities, types.Entity{Name: "Note", Fields: []types.Field{{Name: "node_id", Type: types.FieldTypeRef, To: "Node"}, {Name: "text", Type: types.FieldTypeString}},
 		EntityAuthorization: types.EntityAuthorization{References: map[string]types.Reference{"node_id": {Permission: "edit"}}}})
+	label := types.Entity{Name: "Label", Trash: &types.Trash{}, Archive: true, Fields: []types.Field{{Name: "title", Type: types.FieldTypeString, Unique: true}, {Name: "color", Type: types.FieldTypeString}},
+		EntityAuthorization: types.EntityAuthorization{ResourceType: "label", PublicReasons: map[types.Operation]string{types.OpCreate: "a label stands alone"}, Permissions: map[types.Operation]string{
+			types.OpCreate: "public", types.OpRead: "view", types.OpList: "view"}}}
+	for _, op := range []types.Operation{types.OpUpsert, types.OpTrash, types.OpRestore, types.OpArchive, types.OpUnarchive} {
+		label.Permissions[op] = "edit"
+	}
+	ctx.Entities = append(ctx.Entities, label)
+	ctx.Collections = append(ctx.Collections, types.Collection{Name: "labels", Entity: "Label", UpsertKey: []string{"title"},
+		Operations: []types.Operation{types.OpUpsert, types.OpRead, types.OpList, types.OpTrash, types.OpArchive, types.OpUnarchive}})
 	ctx.Collections[0].Operations = append(ctx.Collections[0].Operations, types.OpTrash, types.OpRestore, types.OpListTrash, types.OpDelete)
-	for i := range ctx.Collections[1:] {
+	for i := range ctx.Collections[1:3] {
 		c := &ctx.Collections[i+1]
 		c.Operations = append(slices.Clone(c.Operations), types.MarkOperations...)
 	}
@@ -55,7 +72,7 @@ func TestMarkService(t *testing.T) {
 	if err != nil {
 		t.Errorf("the checks of the generated service failed: %v\n%s", err, output)
 	}
-	if n := strings.Count(output, "--- PASS: TestMarks/"); n < 7 {
+	if n := strings.Count(output, "--- PASS: TestMarks/"); n < 8 {
 		t.Errorf("%d checks of the generated service passed, want each of them:\n%s", n, output)
 	}
 }

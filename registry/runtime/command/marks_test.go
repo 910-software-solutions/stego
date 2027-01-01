@@ -43,7 +43,7 @@ CREATE UNIQUE INDEX mark_nodes_number_key ON mark_nodes (tenant_id, number) WHER
 CREATE INDEX mark_nodes_under ON mark_nodes (tenant_id, trashed_under) WHERE trashed_under IS NOT NULL;
 CREATE TABLE mark_notes (tenant_id text NOT NULL, id text NOT NULL, node_id text NOT NULL, text text NOT NULL,
   version bigint NOT NULL DEFAULT 1, authz_token text NOT NULL DEFAULT '', PRIMARY KEY (tenant_id, id),
-  FOREIGN KEY (tenant_id, node_id) REFERENCES mark_nodes (tenant_id, id) ON DELETE CASCADE);
+  FOREIGN KEY (tenant_id, node_id) REFERENCES mark_nodes (tenant_id, id));
 CREATE TABLE mark_links (tenant_id text NOT NULL, id text NOT NULL, node_id text NOT NULL, label text NOT NULL,
   version bigint NOT NULL DEFAULT 1, authz_token text NOT NULL DEFAULT '', PRIMARY KEY (tenant_id, id));
 CREATE TABLE mark_projects (tenant_id text NOT NULL, id text NOT NULL, name text NOT NULL, contact text NOT NULL DEFAULT '',
@@ -223,7 +223,7 @@ func newMarkEnv(t *testing.T, change func(*EntitySpec[markNode])) *markEnv {
 			return map[string]any{"id": v.ID, "node_id": v.NodeID, "text": v.Text}
 		})
 	noteSpec.Parent = []Reference[markNote]{{Entity: "Node", ResourceType: "node", ID: func(v markNote) string { return v.NodeID }, Permission: "add",
-		ReadPermission: "view", Field: "node_id", Marks: of}}
+		ReadPermission: "view", Field: "node_id", Marks: of, Rows: "SELECT id FROM mark_notes WHERE tenant_id = $1 AND node_id = $2 ORDER BY id LIMIT $3"}}
 	noteSpec.PII, noteSpec.Fields = true, audit.Fields{"text": audit.PII}
 	noteSpec.LockAtMost, noteSpec.DeleteRows = 1000, "DELETE FROM mark_notes WHERE tenant_id = $1 AND id = ANY($2)"
 	e.notes, err = NewEntity(noteSpec)
@@ -266,7 +266,7 @@ func newMarkEnv(t *testing.T, change func(*EntitySpec[markNode])) *markEnv {
 	const nodeCols, noteCols = "id, parent_id, name, number, contact, version, authz_token, trashed_at, archived_at", "id, node_id, text, version, authz_token"
 	if nodeSpec.Marks != nil {
 		e.all, err = NewList(e.nodes, ListSpec{Name: "all",
-			Read: "SELECT " + nodeCols + " FROM mark_nodes WHERE tenant_id = $1 AND tree_removed_at IS NULL" + notTrashedBelow + notArchived + " ORDER BY id LIMIT $2",
+			Read: "SELECT " + nodeCols + " FROM mark_nodes WHERE tenant_id = $1 AND tree_removed_at IS NULL" + notTrashedBelow + notArchived + ` ORDER BY "id" LIMIT $2`,
 			Lock: "SELECT " + nodeCols + " FROM mark_nodes WHERE tenant_id = $1 AND id = ANY($2) AND tree_removed_at IS NULL" + notTrashedBelow + notArchived + " ORDER BY id FOR NO KEY UPDATE"})
 		must(err)
 	}
@@ -275,6 +275,8 @@ func newMarkEnv(t *testing.T, change func(*EntitySpec[markNode])) *markEnv {
 		Lock:   "SELECT " + noteCols + " FROM mark_notes WHERE tenant_id = $1 AND id = ANY($2) AND node_id = $3 ORDER BY id FOR NO KEY UPDATE",
 		Values: DeclaredValues(ListValue{Parent: "Node"})})
 	must(err)
+	// The notes of a node go with it, when it is deleted from the trash.
+	e.rt.cfg.Children = []Child{{Entity: e.notes, Deleted: "marks.note.deleted"}}
 	e.cmd = e.decided("edit")
 	return e
 }
@@ -1585,6 +1587,79 @@ func TestMarksBelow(t *testing.T) {
 			t.Fatalf("the create gave %v and the trash %v", created, trashed)
 		}
 		e.wantState("c3<n3#c3~ n1- n2= n3-")
+	})
+}
+
+func TestMarksOfReferences(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC74-T09 A create of a child row, and a create and a move of a reference, that wait for a running trash or archive of the row that they name are refused after it", func(t *testing.T) {
+		e := newMarkEnv(t, nil)
+		e.seed("n1", "n2", "n3")
+		note := func(id, node string) markFill {
+			return func(ctx context.Context, h *Handle[testProbe]) error {
+				n, err := e.repo(h, 0).Get(ctx, node)
+				if err != nil {
+					return err
+				}
+				_, err = repo(e.t, h, e.notes).Create(ctx, markNote{ID: id, NodeID: node, Text: "late"}, n)
+				return err
+			}
+		}
+		trashed, created := e.overtake(e.trash("n1"), note("late-1", "n1"))
+		if trashed != nil {
+			t.Fatal(trashed)
+		}
+		e.missing("the create of a note after the trash", created, "n1- n2 n3")
+		archived, created := e.overtake(e.archive("n2"), note("late-2", "n2"))
+		if archived != nil {
+			t.Fatal(archived)
+		}
+		e.archived("the create of a note after the archive", created, "n1- n2= n3")
+		if got := e.text(`SELECT count(*)::text FROM mark_notes`); got != "0" {
+			t.Errorf("%s notes are stored", got)
+		}
+		// One that comes first is in the row that goes.
+		created, trashed = e.overtake(note("first", "n3"), e.trash("n3"))
+		if created != nil || trashed != nil {
+			t.Fatalf("the create gave %v and the trash %v", created, trashed)
+		}
+	})
+	t.Run("ST-SUP-RP10-LC74-T10 A list with a limit and a part of a locked list read past the rows below an archived and a trashed row, and count none of them", func(t *testing.T) {
+		e := newMarkEnv(t, nil)
+		nodes := []string{"a", "b"}
+		for i := range 7 {
+			nodes = append(nodes, fmt.Sprintf("a%d<a", i), fmt.Sprintf("b%d<b", i))
+		}
+		e.seed(append(nodes, "c1", "c2", "c3")...)
+		e.must(e.archive("a"))
+		e.must(e.trash("b"))
+		for limit, want := range map[int]string{1: "c1", 2: "c1 c2", 3: "c1 c2 c3", 100: "c1 c2 c3"} {
+			e.must(func(ctx context.Context, h *Handle[testProbe]) error {
+				rows, err := e.repo(h, 0).List(ctx, e.all, limit)
+				var got []string
+				for _, row := range rows {
+					got = append(got, row.ID())
+				}
+				if text := strings.Join(got, " "); err != nil || text != want {
+					return fmt.Errorf("a list of %d gives %q (%v), want %q", limit, text, err, want)
+				}
+				return nil
+			})
+		}
+		for _, want := range []struct {
+			deleted int
+			more    bool
+		}{{2, true}, {1, false}, {0, false}} {
+			e.must(func(ctx context.Context, h *Handle[testProbe]) error {
+				deleted, more, err := e.repo(h, 0).DeleteSome(ctx, e.all, 2, nil)
+				if err != nil || deleted != want.deleted || more != want.more {
+					return fmt.Errorf("a part of the list deleted %d, %t (%v), want %d, %t", deleted, more, err, want.deleted, want.more)
+				}
+				return nil
+			})
+		}
+		if got := e.state(); strings.Contains(got, "c") || strings.Count(got, "<a") != 7 || strings.Count(got, "<b") != 7 {
+			t.Errorf("the rows are %s, want each row but c1, c2 and c3", got)
+		}
 	})
 }
 

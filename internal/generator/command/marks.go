@@ -278,23 +278,35 @@ func renderMarks(w *writer, e *entity, tenantKey string) {
 // no mark. A generator outside this package gives it to the Resource of a command on a row of the entity.
 func (r Relations) MarksOf(entity, tenantKey string) string { return r.marks[entity].of(tenantKey) }
 
-// MarkReads gives the columns that the marks of the entities to which e refers read, by entity: a role that writes or
-// reads e and has no grant on the whole table of such an entity needs SELECT on them.
-func (r Relations) MarkReads(e types.Entity, tenantKey string) map[string][]string {
-	out := map[string][]string{}
-	for _, f := range e.Fields {
-		m := r.marks[f.To]
-		if f.Type != types.FieldTypeRef || m == nil {
-			continue
-		}
-		columns := []string{tenantKey, "id"}
-		if parent := treeParent(m.entity); parent != "" {
-			columns = append(columns, parent, types.TreeRemovedColumn)
-		}
-		for _, column := range m.times("") {
-			columns = append(columns, strings.Trim(column, `"`))
-		}
-		out[f.To] = columns
+// marksOf gives the statement that reads the marks of the rows of an entity which a reference names: of the entity itself,
+// or, for a child entity, whose rows have the marks of the row that they are in, one that goes on from the row to that one
+// (command.Reference.Marks).
+func (r Relations) marksOf(to types.Entity, byName map[string]types.Entity, tenantKey string) string {
+	if to.ResourceType != "" {
+		return r.marks[to.Name].of(tenantKey)
 	}
-	return out
+	var in *types.Field
+	for i, f := range to.Fields {
+		// A child entity has a required reference to the entity that decides its rows.
+		if f.Type == types.FieldTypeRef && r.marks[f.To] != nil && (in == nil || in.Optional && !f.Optional) {
+			in = &to.Fields[i]
+		}
+	}
+	if in == nil {
+		return ""
+	}
+	const ids = "ANY($2::text[]::uuid[])"
+	rows := fmt.Sprintf(`FROM public.%s AS c WHERE c.%s = $1 AND c."id" = %s`, quote(TableName(to.Name)), quote(tenantKey), ids)
+	column := "c." + quote(in.ColumnName())
+	of := strings.ReplaceAll(r.marks[in.To].of(tenantKey), ids, fmt.Sprintf("ANY(ARRAY(SELECT %s %s))", column, rows))
+	return of + fmt.Sprintf(` UNION ALL SELECT c."id"::text, %s::text, false, NULL::timestamptz, NULL::timestamptz %s`, column, rows)
+}
+
+// rowsIn gives the statement that reads the rows of the child entity e that name one row of to, which has a trash, by the
+// field f (command.Reference.Rows), or empty.
+func rowsIn(e types.Entity, f types.Field, to types.Entity, tenantKey string) string {
+	if e.ResourceType != "" || to.Trash == nil {
+		return ""
+	}
+	return fmt.Sprintf(`SELECT "id"::text FROM public.%s WHERE %s = $1 AND %s = $2::uuid ORDER BY "id" LIMIT $3`, quote(TableName(e.Name)), quote(tenantKey), quote(f.ColumnName()))
 }
