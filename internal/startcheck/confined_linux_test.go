@@ -172,7 +172,7 @@ func TestConfined(t *testing.T) {
 		marker := filepath.Join(t.TempDir(), "ran")
 		name := binary(t, branch+"\t\t_ = os.WriteFile(\""+marker+"\", nil, 0o600)\n\t}\n}\n")
 		answer, err := check(t.Context(), name, Limit, false, refuse)
-		if err != nil || !strings.Contains(answer.Skipped, "cannot shut the program of the service in") || answer.Unconfined {
+		if err != nil || !strings.Contains(answer.Skipped, "cannot shut the program of the service in") || !answer.NeedsLeave || answer.Unconfined {
 			t.Errorf("the check with no leave gave %+v, %v; want the reason of a check that did not run", answer, err)
 		}
 		if _, err := os.Stat(marker); err == nil {

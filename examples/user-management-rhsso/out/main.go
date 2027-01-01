@@ -537,7 +537,7 @@ func (stegoPanic) Error() string { return "the start stopped with a panic" }
 func (stegoPanic) FaultClass() string  { return "panic" }
 func (stegoPanic) FaultObject() string { return "process" }
 func (stegoPanic) FaultRemedy() string {
-	return "the code of the stage stopped with a panic, which is a fault of a fill or of the generated code: run the service binary with the argument check, which needs no setting and names the reason; correct the fill, or report the stage, the reason and the declaration to the maintainers of stego"
+	return "the code of the stage stopped with a panic, which is a fault of a fill or of the generated code: run env -i ./service check, which needs no setting and names the reason; correct the fill, or report the stage, the reason and the declaration to the maintainers of stego"
 }
 func (p stegoPanic) FaultReason() string { return p.reason }
 

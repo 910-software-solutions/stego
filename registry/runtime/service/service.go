@@ -904,7 +904,7 @@ func joinedManifest(p Parts, runtimeRole string) (_ manifest.Manifest, err error
 }
 
 // manifestRemedy is the remedy of a declaration whose tables give no valid schema manifest.
-const manifestRemedy = "the tables of the entities and the tables of the runtime give no valid schema: two tables have one name, or a name, a type or a rule is not one that the catalog check takes; run the service binary with the argument check, which names the table and needs no setting; rename the entity or correct its fields in service.yaml, run stego apply and build the service again"
+const manifestRemedy = "the tables of the entities and the tables of the runtime give no valid schema: two tables have one name, or a name, a type or a rule is not one that the catalog check takes; run env -i ./service check, which names the table and needs no setting; rename the entity or correct its fields in service.yaml, run stego apply and build the service again"
 
 // runtimeGrant reads a GRANT statement of the runtime role, without its grantee: its privileges, the kind of its
 // object and the quoted object. grantedTable reads the schema and the name of a table from its object. The manifest

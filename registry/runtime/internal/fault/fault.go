@@ -1,8 +1,8 @@
 // Package fault is the one type of a fault of the declaration that a package of the runtime refuses, and the end of a
 // process whose package initialisation meets one. The class, the object and the remedy of a fault are fixed texts and
 // generated names, so the failure record of the process gives them (ST-GEN-INV16). The reason is the error text of the
-// refusal: a text of the runtime about what stego generated from the declaration. A record gives it only at a stage that
-// reads no setting: the package initialisation, and the argument check, which clears the process environment first.
+// refusal: a text of the runtime about what stego generated from the declaration. A record gives it only in a
+// process with no variable in its environment, as the argument check has, so no text that it writes can hold a setting.
 package fault
 
 import (
@@ -17,7 +17,7 @@ import (
 )
 
 // Remedy is the remedy of a fault of the declaration that has none of its own.
-const Remedy = "the runtime refuses a part of the declaration, or of the code that stego generated from it: run the service binary with the argument check, which names the reason and needs no setting; correct service.yaml, run stego apply and build the service again"
+const Remedy = "the runtime refuses a part of the declaration, or of the code that stego generated from it: run env -i ./service check, which names the reason and needs no setting; correct service.yaml, run stego apply and build the service again"
 
 // InitStage is the stage of a failure in the package initialisation, before main.
 const InitStage = "process.init"
@@ -61,8 +61,8 @@ func (d *Declaration) FaultObject() string { return d.object }
 // FaultRemedy gives the fixed remedy.
 func (d *Declaration) FaultRemedy() string { return d.remedy }
 
-// FaultReason gives the reason: the error text in printable ASCII, at most 512 bytes. A caller shows it only at a stage
-// that read no setting.
+// FaultReason gives the reason: the error text in printable ASCII, at most 512 bytes. A caller shows it only in a process
+// with no variable in its environment.
 func (d *Declaration) FaultReason() string { return Text(d.err.Error()) }
 
 // Name gives a declared name in the strict form of the failure record, ^[a-z][a-z0-9_.]{0,127}$: AuditEvent is
@@ -107,10 +107,21 @@ func Text(text string) string {
 	return string(clean)
 }
 
+// Bare tells whether the process has no variable in its environment, as the argument check has it. Go gives SYSTEMROOT to
+// each process that it starts on Windows.
+func Bare() bool {
+	for _, variable := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(variable), "SYSTEMROOT=") {
+			return false
+		}
+	}
+	return true
+}
+
 // Refused is Declared for a constructor whose value the generated code keeps in a variable of a package, such as
 // command.NewEntity. Its caller there is the package initialisation, before main can report a failure: it could only
 // panic, which writes a Go stack and no record. So in the package initialisation Refused writes the failure record of the
-// process and ends it with the exit code 1. After it, such as in a request or a test, Refused gives the fault.
+// process, with the reason only in a process with no variable (Bare), and ends it with the exit code 1. After it, such as in a request or a test, Refused gives the fault.
 func Refused(part, object string, err error) error {
 	err = Declared(part, object, "", err)
 	if err != nil && initialising() {
@@ -138,6 +149,11 @@ func end(err error) {
 	if !errors.As(err, &declared) {
 		// The error of another package can hold a value, so the record gives a fixed reason in its place.
 		declared = &Declaration{part: "generated_code", object: "declaration", remedy: Remedy, err: errForeign}
+	}
+	if !Bare() {
+		// The code before this point can have put a value of a variable in the error, so the record gives no reason; its
+		// remedy names the check, which gives it.
+		declared = &Declaration{part: declared.part, object: declared.object, remedy: declared.remedy, err: errors.New("")}
 	}
 	Report(os.Stderr, declared)
 	os.Exit(1)

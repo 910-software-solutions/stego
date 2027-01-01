@@ -28,10 +28,7 @@ func checkAppliedStart(project, outDir string, unconfined bool, out io.Writer) e
 	if err != nil {
 		return fmt.Errorf("the generated code is written, but %w", err)
 	}
-	if answer.Skipped != "" {
-		fmt.Fprintf(out, "NOTE: the check of the start of the service did not run: %s. The build of the Containerfile runs it. --%s runs it here with all rights of your user.\n", answer.Skipped, unconfinedFlag)
-	}
-	noteUnconfinedCheck(out, answer)
+	noteCheck(out, "service", answer)
 	return nil
 }
 
@@ -42,8 +39,16 @@ const (
 	unconfinedHelp = "where this host cannot shut the program of the service in, run the check of its start all the same: the fills and each Go module of the service then run with all rights of your user, so they can read, change and delete your files, use your keys, your agents and the network, and read the environment of stego; the check is skipped there without this argument"
 )
 
-// noteUnconfinedCheck writes one line on out when the program of the service ran with all rights of the user.
-func noteUnconfinedCheck(out io.Writer, answer startcheck.Answer) {
+// noteCheck writes one line on out when the check of the start of checked did not run, with the reason and where it runs,
+// and when the program of the service ran with all rights of the user.
+func noteCheck(out io.Writer, checked string, answer startcheck.Answer) {
+	if answer.Skipped != "" {
+		leave := ""
+		if answer.NeedsLeave {
+			leave = fmt.Sprintf(" To run it here all the same, with all rights of your user, give --%s.", unconfinedFlag)
+		}
+		fmt.Fprintf(out, "NOTE: the check of the start of the %s did not run: %s. The build of the Containerfile runs it.%s\n", checked, answer.Skipped, leave)
+	}
 	if answer.Unconfined {
 		fmt.Fprintf(out, "NOTE: the check of the start ran with all rights of your user, as --%s allows: the code of the service and of each of its modules could read and change your files, use the network and read the environment of stego.\n", unconfinedFlag)
 	}

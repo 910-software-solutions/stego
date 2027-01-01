@@ -73,8 +73,8 @@ func writeStartCheckEnd(buf *bytes.Buffer, call string) {
 
 // startPanicSource gives a panic of the start, of the check or of the migration job as an error, so the process writes its
 // one failure record and no Go stack. A process that reads settings never keeps, formats or unwraps the panic value, which
-// can hold a value of a setting (ST-GEN-INV16). The check removed its environment before, so it gives the value as the
-// reason.
+// can hold a value of a setting (ST-GEN-INV16). The process of the check has no variable of the machine, so it gives the value as
+// the reason.
 const startPanicSource = `
 
 // stegoPanic is a start that stopped with a panic. reason is empty but in the check of the start.
@@ -86,7 +86,7 @@ func (stegoPanic) Error() string { return "the start stopped with a panic" }
 func (stegoPanic) FaultClass() string { return "panic" }
 func (stegoPanic) FaultObject() string { return "process" }
 func (stegoPanic) FaultRemedy() string {
- return "the code of the stage stopped with a panic, which is a fault of a fill or of the generated code: run the service binary with the argument check, which needs no setting and names the reason; correct the fill, or report the stage, the reason and the declaration to the maintainers of stego"
+ return "the code of the stage stopped with a panic, which is a fault of a fill or of the generated code: run env -i ./service check, which needs no setting and names the reason; correct the fill, or report the stage, the reason and the declaration to the maintainers of stego"
 }
 func (p stegoPanic) FaultReason() string { return p.reason }
 

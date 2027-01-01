@@ -55,9 +55,10 @@ func TestLoadContainerfile(t *testing.T) {
 				return strings.Replace(s, "COPY fills/ ./fills/\n", "COPY <<EOF ./fills/\npackage fills\nEOF\n", 1)
 			},
 			"another output folder in the build than in the copy": func(s string) string {
-				return strings.Replace(s, " ./out && ", " ./other && ", 1)
+				return strings.Replace(s, " ./out'\n", " ./other'\n", 1)
 			},
-			"no start check of the executable": func(s string) string { return strings.Replace(s, " && "+startCheck, "", 1) },
+			"no start check of the executable": func(s string) string { return strings.Replace(s, "RUN "+startCheck+"\n", "", 1) },
+			"a start check that runs as root":  func(s string) string { return strings.Replace(s, "USER "+ImageUser+"\nRUN", "RUN", 1) },
 			"a comment changed":                func(s string) string { return strings.Replace(s, "Do not edit it.", "Edit it.", 1) },
 		} {
 			changed := change(text)
@@ -97,20 +98,20 @@ func TestContainerfileStartCheck(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(data), " -o "+ImageExecutable+" ./out && "+startCheck+"'\n") {
+		if !strings.Contains(string(data), " -o "+ImageExecutable+" ./out'\nUSER "+ImageUser+"\nRUN "+startCheck+"\nFROM scratch\n") {
 			t.Fatalf("the image build does not end with the start check:\n%s", data)
 		}
 		for _, c := range []struct {
 			name, arch, service, output string
 			fails                       bool
 		}{
-			{"a sound service", "amd64", "test \"$*\" = check && test -z \"$DATABASE_URL\"", "", false},
-			{"a service that would stop at its start", "amd64", "echo record; exit 1", "record\n", true},
-			{"a build host of another architecture", "arm64", "exit 1", "NOTE: the check of the start did not run: this build host is not amd64\n", false},
+			{"a sound service", "x86_64", "test \"$*\" = check && test -z \"$DATABASE_URL\"", "", false},
+			{"a service that would stop at its start", "x86_64", "echo record; exit 1", "record\n", true},
+			{"a build host of another architecture", "aarch64", "exit 1", "NOTE: the check of the start did not run: this build host is not amd64\n", false},
 		} {
-			script("go", "test \"$*\" = \"env GOHOSTARCH\" && echo "+c.arch)
+			script("uname", "test \"$*\" = -m && echo "+c.arch)
 			script("service", c.service)
-			cmd := exec.Command("/bin/sh", "-ec", "true && "+strings.ReplaceAll(startCheck, ImageExecutable, executable))
+			cmd := exec.Command("/bin/sh", "-ec", strings.ReplaceAll(startCheck, ImageExecutable, executable))
 			cmd.Env = []string{"PATH=" + dir + ":/usr/bin:/bin", "DATABASE_URL=x"}
 			output, err := cmd.CombinedOutput()
 			if (err != nil) != c.fails || string(output) != c.output {

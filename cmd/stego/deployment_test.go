@@ -401,8 +401,8 @@ func TestKubernetesBaseApply(t *testing.T) {
 		if !slices.Contains(stages[0], "COPY go.mod go.sum ./") || !slices.Contains(stages[0], "COPY out/ ./out/") {
 			t.Errorf("the build stage does not copy the module files and the generated output: %v", stages[0])
 		}
-		if len(runs) != 1 {
-			t.Fatalf("the build stage runs %v, not the one build", runs)
+		if len(runs) != 2 || !strings.Contains(runs[1], "timeout 60 env -i "+delivery.ImageExecutable+" check;") || !slices.Contains(stages[0], "USER "+delivery.ImageUser) {
+			t.Fatalf("the build stage is %v, not the build and then the start check as another user", stages[0])
 		}
 		run := runs[0]
 		if !strings.HasPrefix(run, "env -i ") {
@@ -419,8 +419,7 @@ func TestKubernetesBaseApply(t *testing.T) {
 			t.Errorf("the application build settings are not offline: %v", settings)
 		}
 		build := "go " + strings.Join(appbuild.BuildFlags(delivery.ImageExecutable, "out"), " ")
-		for _, part := range []string{"test \"$(go env GOVERSION)\" = " + appbuild.GoVersion + " ", "go mod verify && " + build + " && ",
-			"timeout 60 env -i " + delivery.ImageExecutable + " check;"} {
+		for _, part := range []string{"test \"$(go env GOVERSION)\" = " + appbuild.GoVersion + " ", "go mod verify && " + build + "'"} {
 			if !strings.Contains(run, part) {
 				t.Errorf("the build does not run %q: %s", part, run)
 			}

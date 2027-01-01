@@ -544,6 +544,9 @@ release. Run the service binary with the one argument `check`, beside `migrate`:
 
 `./service check`
 
+It reads no setting: a process that has variables in its environment starts itself again with none. Only the package
+initialisation runs before that. So when its failure record gives no reason, run `env -i ./service check`, which gives it.
+
 The check makes each part of the start that comes from the declaration, the generated code and the fills: the verifier
 of the tokens, the schema manifest, the entities of the commands, the collections and the workers, the queries, the
 outbox queue and all its destinations, the consumers, the tickers, the steps of the migration job, the constructors of
@@ -556,8 +559,8 @@ The record gives:
   which runs before each other stage.
 - `stego.fault` and `stego.object`: the part of the declaration, such as `declaration.destinations`, and the generated
   name, such as `outbox_worker` or `order.place`. The fault `panic` is a panic of a fill or of the generated code.
-- `stego.reason`: the reason, such as the text of a panic. Only the check and the package initialisation give it,
-  because they read no setting.
+- `stego.reason`: the reason, such as the text of a panic. Only a process with no variable in its environment
+  gives it, as the check is, so the record never holds a value of a setting.
 - `stego.remedy`: what to do.
 
 These run the check:
@@ -568,13 +571,23 @@ These run the check:
 | `stego build` | It fails with the reason and writes no result. |
 | The build of the `Containerfile`, such as on Konflux | The build fails, with the failure record in its log. |
 
-`stego apply` and `stego build` run code that STEGO did not write: the fills and each Go module of the service. So they
-start the check with no environment, in an empty folder, in a process group of its own that ends with the check. On
-Linux the check also has a user, a network and a process namespace of its own, so it has no network. A host that refuses
-these namespaces, as many containers do, and a host that is not Linux run the check with their network, and one NOTE line
-says so. The check can still read each file that the user of the command can read. So give a CI job that runs
-`stego build` no signing key and no token that can publish: sign and publish in another job, which takes the result by
-its digest, as `.github/workflows/application-build.yml` does.
+`stego apply` and `stego build` run code that STEGO did not write: the fills and each Go module of the service. A module
+with bad code can steal a key or change a file. So on Linux the check runs the executable with no environment, in a root
+folder that holds the executable alone, with a user, a network, a process and an IPC namespace of its own. It has no file
+of the user, no network, no agent, no terminal and no process of the host, and each of its processes ends with the check.
+
+A host that is not Linux, and a host that refuses these namespaces, as many containers and some CI machines do, does not
+run the check. One NOTE line says so, and the build of the `Containerfile` still runs it. To run it there all the same,
+give `--check-start-unconfined` to `stego apply` or `stego build`. The code then has all rights of your user: it can read,
+change and delete your files, use your keys, your agents and the network, and read the environment of stego. On a host
+that is not Linux, a process that it starts can go on after the check. Use the argument only in a job that holds no secret.
+
+Give a CI job that runs `stego build` no signing key and no token that can publish: sign and publish in another job, which
+takes the result by its digest, as `.github/workflows/application-build.yml` does.
+
+The build of the `Containerfile` runs the check as the user 65532, after the build and in an instruction of its own. That
+user owns no file of the build stage, so the check cannot change what goes into the image. It has the network of the image
+build: build with the network off.
 
 The check makes the HTTP service and the gRPC service of a declaration. The binary of a browser-service takes the
 argument too, but only its package initialisation is checked. The processes of `grpc-processes` and the workloads of

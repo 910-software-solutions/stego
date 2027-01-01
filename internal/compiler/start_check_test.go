@@ -77,6 +77,8 @@ func TestStartCheckService(t *testing.T) {
 				"process.init", "declaration.query", "read", "query", "stego apply"},
 			{"a route pattern that two parts register", "out/main.go", "\tmux := http.NewServeMux()\n", "\tmux := http.NewServeMux()\n\tfor range 2 {\n\t\tmux.HandleFunc(\"GET /planted\", func(http.ResponseWriter, *http.Request) {})\n\t}\n",
 				"http.handler", "panic", "process", "GET /planted", "fill"},
+			{"a fill that keeps the settings of the process and stops with them", "out/main.go", "\tmux := http.NewServeMux()\n", "\tmux := http.NewServeMux()\n\tpanic(\"kept \" + strings.Join(plantedSettings, \" \"))\n",
+				"http.handler", "panic", "process", "kept ", "fill"},
 		} {
 			source := p.read(c.file)
 			if strings.Count(source, c.old) != 1 {
@@ -84,7 +86,11 @@ func TestStartCheckService(t *testing.T) {
 			}
 			dir := t.TempDir()
 			planted, overlay, built := filepath.Join(dir, "planted.go"), filepath.Join(dir, "overlay.json"), filepath.Join(dir, "service")
-			if err := os.WriteFile(planted, []byte(strings.Replace(source, c.old, c.new, 1)), 0o600); err != nil {
+			more := ""
+			if c.file == "out/main.go" {
+				more = "\nvar plantedSettings = os.Environ()\n"
+			}
+			if err := os.WriteFile(planted, []byte(strings.Replace(source, c.old, c.new, 1)+more), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			replaced, err := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(p.dir, c.file): planted}})
@@ -95,20 +101,25 @@ func TestStartCheckService(t *testing.T) {
 				t.Fatal(err)
 			}
 			p.goCommand("build", "-trimpath", "-ldflags=-w", "-overlay", overlay, "-o", built, "./out")
-			records, output, err := runStart(built, hostSettings, "check")
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(records) != 1 {
-				t.Errorf("%s: the start check gave %v and %d failure records, want the exit code 1 and one record:\n%s", c.name, err, len(records), output)
-				continue
-			}
-			got := records[0].Attributes
-			if got["stego.stage"] != c.stage || got["stego.fault"] != c.fault || got["stego.object"] != c.object ||
-				!strings.Contains(got["stego.reason"], c.reason) || !strings.Contains(got["stego.remedy"], c.remedy) {
-				t.Errorf("%s: the record is %v, want the stage %s, the fault %s, the object %s, a reason with %q and a remedy with %q", c.name, got, c.stage, c.fault, c.object, c.reason, c.remedy)
-			}
-			for _, leaked := range []string{"goroutine ", "panic: ", "secret-of-the-host"} {
-				if strings.Contains(output, leaked) {
-					t.Errorf("%s: the output holds %q:\n%s", c.name, leaked, output)
+			for _, environment := range [][]string{{}, hostSettings} {
+				records, output, err := runStart(built, environment, "check")
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 1 || len(records) != 1 {
+					t.Errorf("%s: the start check gave %v and %d failure records, want the exit code 1 and one record:\n%s", c.name, err, len(records), output)
+					continue
+				}
+				got := records[0].Attributes
+				if got["stego.stage"] != c.stage || got["stego.fault"] != c.fault || got["stego.object"] != c.object || !strings.Contains(got["stego.remedy"], c.remedy) {
+					t.Errorf("%s: the record is %v, want the stage %s, the fault %s, the object %s and a remedy with %q", c.name, got, c.stage, c.fault, c.object, c.remedy)
+				}
+				// The package initialisation of a process with settings comes before the check can leave them, so it gives no reason.
+				if early := c.stage == "process.init" && len(environment) > 0; early && got["stego.reason"] != "" || !early && !strings.Contains(got["stego.reason"], c.reason) {
+					t.Errorf("%s: the reason with %d settings is %q, want one with %q", c.name, len(environment), got["stego.reason"], c.reason)
+				}
+				for _, leaked := range []string{"goroutine ", "panic: ", "secret-of-the-host"} {
+					if strings.Contains(output, leaked) {
+						t.Errorf("%s: the output holds %q:\n%s", c.name, leaked, output)
+					}
 				}
 			}
 		}

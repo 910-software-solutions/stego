@@ -12,10 +12,8 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
-	"math"
 	"net/http"
 	"os"
-	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -452,12 +450,10 @@ var checking bool
 
 // BeginCheck makes this process the check of the start, the one argument check: NewService then makes every part of the
 // start that needs no setting, on stand-ins that open nothing, and the process ends before it listens. The check reads no
-// setting of the machine: BeginCheck removes the process environment and the memory limit that the Go runtime took from it,
-// which the places of the file transfers depend on, and sets the stand-ins that the library gives. main.go calls it before
-// anything else, and only in the process of the check.
+// setting of the machine: a process that has a variable starts itself again with none (service.CheckApart), and BeginCheck
+// then sets the stand-ins that the library gives. main.go calls it before anything else, and only in the process of the check.
 func BeginCheck() {
-	os.Clearenv()
-	debug.SetMemoryLimit(math.MaxInt64)
+	service.CheckApart()
 	settings := service.CheckEnvironment()
 	for name, value := range settings {
 		// Setenv refuses only a name or a value that no process environment can hold.

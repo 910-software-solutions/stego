@@ -4,10 +4,10 @@
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/process_linux.go"}
 {"record_id":"ST-BLD-CMD03-H","file":"internal/appbuild/process_other.go"}
 {"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/startcheck.go"}
-{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/apart_linux.go"}
-{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/apart_other.go"}
-{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/group_unix.go"}
-{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/group_other.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/confined_linux.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/confined_other.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/session_unix.go"}
+{"record_id":"ST-BLD-CMD03-H","file":"internal/startcheck/session_other.go"}
 {"record_id":"ST-BLD-TOOL10","file":"internal/appbuild/testdata/notatest/main.go"}
 {"record_id":"ST-DECL-INV116-RL","file":"internal/types/file.go"}
 {"record_id":"ST-DECL-INV22-RL","file":"internal/declaration/granted.go"}

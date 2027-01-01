@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"os/exec"
 	"slices"
 
 	"google.golang.org/grpc"
@@ -51,9 +53,34 @@ const (
 	checkTopic       = "check"
 )
 
+// CheckApart makes the process of the argument check one that has no setting of the machine: a process with a variable of its
+// environment starts its own executable again with none, gives the output and the exit code of that process as its own,
+// and ends. A process with no variable goes on. The package initialisation ran before main and can keep a value of a
+// variable, such as a connection string, so a process that had one can write no panic value. The generated main calls it
+// first.
+func CheckApart() {
+	if fault.Bare() {
+		return
+	}
+	name, err := os.Executable()
+	if err != nil {
+		name = os.Args[0]
+	}
+	cmd := exec.Command(name, CheckArgument)
+	cmd.Env = []string{}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+		fmt.Fprintln(os.Stderr, "the check cannot start its own executable again with no environment: run it with env -i")
+	}
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 0 {
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
 // CheckEnvironment gives the whole process environment of the argument check: a stand-in for each of the few settings that
 // the constructors of the service read there, those of the Kafka connection and the topic of each subscription of
-// subscriptions. The generated main removes every variable of the process, sets these, and only then calls Check. So the
+// subscriptions. The generated main gives the check a process with no variable (CheckApart), sets these, and only then calls Check. So the
 // check reads no setting of the machine that runs it, gives the same result on each machine, and no text that it writes can
 // hold a value of a setting. The library changes nothing of the process itself (ST-STD-RUNTIME-R01).
 func CheckEnvironment(subscriptions ...string) map[string]string {

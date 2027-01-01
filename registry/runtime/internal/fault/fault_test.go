@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -17,10 +18,15 @@ import (
 const plantedVariable = "STEGO_TEST_PLANTED_FAULT"
 
 func plantedFault() error {
-	if os.Getenv(plantedVariable) == "" {
+	// A process with no variable takes the name of its executable in place of the variable.
+	planted := os.Getenv(plantedVariable)
+	if name := filepath.Base(os.Args[0]); planted == "" && (name == "foreign" || name == "declared") {
+		planted = name
+	}
+	if planted == "" {
 		return nil
 	}
-	if os.Getenv(plantedVariable) == "foreign" {
+	if planted == "foreign" {
 		return errors.New("the error of another package with a planted-secret")
 	}
 	return Refused("entity", "AuditEvent", errors.New("command: the entity Value: the statement holds VALUES\nand a second line"))
@@ -55,9 +61,13 @@ func TestMust(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := func(planted string) map[string]string {
-			child := exec.Command(self, "-test.run", "^$")
-			child.Env = append(os.Environ(), plantedVariable+"="+planted)
+		run := func(planted string, environment ...string) map[string]string {
+			name := filepath.Join(t.TempDir(), planted)
+			if err := os.Symlink(self, name); err != nil {
+				t.Fatal(err)
+			}
+			child := exec.Command(name, "-test.run", "^$")
+			child.Env = append([]string{}, environment...)
 			var stdout, stderr bytes.Buffer
 			child.Stdout, child.Stderr = &stdout, &stderr
 			err := child.Run()
@@ -80,6 +90,11 @@ func TestMust(t *testing.T) {
 			if got[name] != value {
 				t.Errorf("%s is %q, want %q", name, got[name], value)
 			}
+		}
+		// A process with a variable can have a value of it in the error, so its record gives no reason.
+		got = run("declared", plantedVariable+"=declared")
+		if _, given := got["stego.reason"]; given || got["stego.fault"] != "declaration.entity" || got["stego.object"] != "audit_event" || !strings.Contains(got["stego.remedy"], "env -i ./service check") {
+			t.Errorf("a process with a variable gives the record %v, want no reason and the remedy with the check", got)
 		}
 	})
 	t.Run("ST-SUP-RP14-LC27-T05 After the package initialisation a refused declaration gives its fault, and Must panics and ends no process", func(t *testing.T) {

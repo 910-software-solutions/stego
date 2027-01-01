@@ -56,9 +56,12 @@ func (r *Refused) Error() string {
 }
 
 // Answer is what a caller tells its user of a check that gave no error. Skipped is the reason of a check that did not run,
-// else empty. Unconfined tells that the program ran with all rights of the user, as the caller allowed it.
+// else empty, and NeedsLeave tells that it did not run because this host cannot shut the program in and the user did not
+// allow it to run there all the same. Unconfined tells that the program ran with all rights of the user, as the user
+// allowed it.
 type Answer struct {
 	Skipped    string
+	NeedsLeave bool
 	Unconfined bool
 }
 
@@ -131,6 +134,7 @@ func check(ctx context.Context, name string, limit time.Duration, unconfined boo
 	started, err := start(true)
 	if !started && refusedByHost(err) && ctx.Err() == nil {
 		if !unconfined {
+			answer.NeedsLeave = true
 			answer.Skipped = "this host cannot shut the program of the service in, and the program holds the code of each module of the service: " + printable(err.Error())
 			return answer, nil
 		}

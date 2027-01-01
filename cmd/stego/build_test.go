@@ -1482,7 +1482,7 @@ func TestBuildChecksTheStart(t *testing.T) {
 				}
 				t.Fatal(err)
 			}
-			_, err := capture(t, runBuild, buildArgs(source, revision, goTool, filepath.Join(root, name, "work"), result, cache)...)
+			_, err := capture(t, runBuild, append(buildArgs(source, revision, goTool, filepath.Join(root, name, "work"), result, cache), "--check-start-unconfined")...)
 			_, missing := os.Lstat(result)
 			if stops == "" {
 				if err != nil || missing != nil {

@@ -123,10 +123,7 @@ func checkBuiltStart(ctx context.Context, target, binary string, unconfined bool
 			return fmt.Errorf("build: %w", err)
 		}
 	}
-	if answer.Skipped != "" {
-		fmt.Fprintf(os.Stderr, "NOTE: the check of the start of the built executable did not run: %s. The build of the Containerfile runs it. --%s runs it here, where the platform is the one of the executable, with all rights of your user.\n", answer.Skipped, unconfinedFlag)
-	}
-	noteUnconfinedCheck(os.Stderr, answer)
+	noteCheck(os.Stderr, "built executable", answer)
 	return nil
 }
 
