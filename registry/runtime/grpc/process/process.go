@@ -119,7 +119,7 @@ func superviseWork(parent context.Context, startup, shutdown time.Duration, work
 	ready, stopping := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	limit := &startLimit{timer: time.NewTimer(startup), each: startup}
-	limit.begin(stageOpen, startup)
+	limit.begin(stageMonitor, startup)
 	defer limit.end()
 	go func() {
 		returned := false
@@ -199,6 +199,7 @@ func run(ctx context.Context, open Open, options Options, limit *startLimit, rea
 			}()
 		}
 	}()
+	limit.begin(stageTelemetry, limit.each)
 	telemetry, err := tracing.NewTracingRuntime(options.Service)
 	if err != nil {
 		return failure.At(stageTelemetry, err)
@@ -207,6 +208,7 @@ func run(ctx context.Context, open Open, options Options, limit *startLimit, rea
 	if options.Authenticate == nil {
 		return failure.At(stageAuthenticator, errNoVerifier)
 	}
+	limit.begin(stageAuthenticator, limit.each)
 	authenticate, err := options.Authenticate()
 	if err == nil && authenticate == nil {
 		err = errNoVerifier

@@ -178,6 +178,23 @@ func TestOpenWaits(t *testing.T) {
 			t.Fatal("wrong end", err, try.Load(), line)
 		}
 	})
+	t.Run("ST-SUP-RC08-OC04-T06 The record of a callback that never returns names the callback that runs", func(t *testing.T) {
+		for stage, c := range map[string]struct {
+			open    Open
+			options Options
+		}{
+			"process.authenticator": {func(context.Context) (Application, error) { return stubApplication{}, nil }, Options{Service: "records", Authenticate: func() (transport.Authenticate, error) { select {} }}},
+			"process.open":          {func(context.Context) (Application, error) { select {} }, options},
+			"process.register":      {func(context.Context) (Application, error) { return stuckApplication{}, nil }, options},
+		} {
+			err := superviseWork(context.Background(), 100*time.Millisecond, 20*time.Millisecond, func(ctx context.Context, limit *startLimit, ready, stopping chan struct{}) error {
+				return run(ctx, c.open, c.options, limit, ready, stopping)
+			})
+			if line := string(failure.Line(failure.Record{}, err)); !strings.Contains(line, `"stego.stage":"`+stage+`"`) {
+				t.Error("want the stage", stage, "in", line)
+			}
+		}
+	})
 	t.Run("ST-SUP-RC08-OC02-T07 An application that Open gives after its time is closed, and Open runs again", func(t *testing.T) {
 		timer := time.NewTimer(time.Hour)
 		defer timer.Stop()
@@ -196,6 +213,10 @@ func TestOpenWaits(t *testing.T) {
 		}
 	})
 }
+
+type stuckApplication struct{ stubApplication }
+
+func (stuckApplication) Register(grpc.ServiceRegistrar) error { select {} }
 
 type countedApplication struct {
 	stubApplication
