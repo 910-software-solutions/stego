@@ -143,12 +143,12 @@ reasons are:
 
 | `stego.reason` | What to look at |
 |---|---|
-| `issuer` | The `iss` of the token is not the issuer of the service (the `issuer` of the declaration, `STEGO_AUTHN_ISSUER`, or an entry of [the list of providers](#let-one-service-trust-several-sign-in-providers-oidc-auth)), character for character. From the next stego release this is the first check after the form of the token. |
+| `issuer` | The `iss` of the token is not the issuer of the service (the `issuer` of the declaration, `STEGO_AUTHN_ISSUER`, or an entry of [the list of providers](#let-one-service-trust-several-sign-in-providers-oidc-auth)), character for character. From rest-crud 3.364.0 (rpc-service and browser-service 1.364.0) this is the first check after the form of the token. |
 | `audience` | The `aud` of the token does not hold the audience of the service; or, for an ID token, it holds another one too, or `azp` is not the audience. |
 | `id token` | The token is marked as an ID token and `accept_id_token` is off, or it is a logout token or another kind of token. See [Accept an ID token as the bearer](#accept-an-id-token-as-the-bearer-oidc-auth). |
 | `type` | The header `typ` is not `JWT`, `at+jwt` or `application/at+jwt`. |
 | `algorithm` | The algorithm is not a declared one, or it is not the one of the key. |
-| `the key set has no keys yet`, `the key set is out of date` | The service cannot load the keys of the provider, for the whole time since the start or for 15 minutes. From the next stego release the answer is 503 with `Retry-After`, or `UNAVAILABLE` over gRPC, and not 401, so nobody is signed out. |
+| `the key set has no keys yet`, `the key set is out of date` | The service cannot load the keys of the provider, for the whole time since the start or for 15 minutes. From rest-crud 3.364.0 (rpc-service and browser-service 1.364.0) the answer is 503 with `Retry-After`, or `UNAVAILABLE` over gRPC, and not 401, so nobody is signed out. |
 | `unknown key`, `signature` | The key set does not hold the key of the token. See [Rotate the OIDC signing key](#rotate-the-oidc-signing-key). |
 | `expiry`, `issue time`, `not before` | The token expired, or the clock of the provider or of the pod is wrong. |
 | `subject`, `role claim`, `profile claim` | The claim is missing or does not have the form that the service reads. |
@@ -645,8 +645,8 @@ reads the file only at start. Restart the pods after step 1 and after step 5.
 
 ## Name the sign-in provider in the deployment (oidc-auth)
 
-From the next stego release, `oidc-auth` does not need the issuer and the
-audience in `service.yaml`. State neither when the repository is public, or
+From rest-crud 3.364.0 (rpc-service and browser-service 1.364.0),
+`oidc-auth` does not need the issuer and the audience in `service.yaml`. State neither when the repository is public, or
 when one release runs in more than one environment:
 
 ```yaml
@@ -696,7 +696,8 @@ reach the discovery document at `<issuer>/.well-known/openid-configuration`.
 
 ## Let one service trust several sign-in providers (oidc-auth)
 
-From the next stego release, one service can let in the people of 1 to 10
+From rest-crud 3.364.0 (rpc-service and browser-service 1.364.0),
+one service can let in the people of 1 to 10
 OpenID Connect providers, such as a company's directory and a public one. Say in
 `service.yaml` that the deployment gives the list:
 
@@ -773,7 +774,8 @@ lets in, so give that right only to those who may deploy the service.
 ## Tell apps where to sign in
 
 An installed app needs the address of the sign-in provider before it has a
-token. From the next stego release, a service can give it in a public
+token. From rest-crud 3.364.0 (rpc-service and browser-service 1.364.0),
+a service can give it in a public
 document, the protected resource metadata of
 [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html). So the app needs only
 the address of the service.

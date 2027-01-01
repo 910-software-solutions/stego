@@ -129,7 +129,7 @@ func (w *runtimeHandlerWriter) fileDeclarations() {
 	if command.ReadsPII(w.ctx.Entities, names) {
 		w.f("\tAnswerHolds: %s,\n", writes[0])
 	}
-	token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR SHARE", commandTableName(e.Name))
+	token := fmt.Sprintf("SELECT authz_token FROM public.%s WHERE tenant_id = $1 AND id = $2::uuid FOR NO KEY UPDATE", commandTableName(e.Name))
 	w.f("\tRetryOnConflict: command.UploadReruns,\n")
 	w.f("\tPermission: %q,\n\tResource: &command.Resource{Type: %q, Token: %q, %sValidID: command.ValidUUID},\n}))\n\n", e.Permissions[types.OpUpload], e.ResourceType, token, command.LiveSpec(w.ctx.Entities, e.Name, "tenant_id"))
 }

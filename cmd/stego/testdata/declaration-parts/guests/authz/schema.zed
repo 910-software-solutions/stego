@@ -1,0 +1,24 @@
+definition user {}
+
+definition guest {}
+
+definition service {
+	relation operator: user
+	relation admin: user
+	permission provision = operator
+	permission retire = operator
+	permission see_guests = admin
+}
+
+definition outbox_destination {
+	relation operator: user
+	permission resolve = operator
+}
+
+definition engagement {
+	relation owner: user
+	relation partner: user | guest
+	relation reader: user | guest
+	permission manage = owner
+	permission view = owner + partner + reader
+}

@@ -107,6 +107,36 @@ func TestTreeFiles(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC33-OC02-T06 A built service with a tree, kept versions of a file and a query serves the query on a row of the tree to who may read the row, and on no row below a deleted folder", func(t *testing.T) {
+		n := trees.newSpace(t, "queries")
+		folder := n.add("", "folder", "plans")
+		plan := n.add(folder, "leaf", "plan.pdf")
+		tag := ""
+		for _, data := range []string{"one", "the second"} {
+			r := n.put(plan, tag, []byte(data))
+			if r.status != http.StatusCreated {
+				t.Fatalf("the upload of %q gave %s", data, r)
+			}
+			tag = r.header.Get("Etag")
+		}
+		n.share(friend, folder, "viewer")
+		note := func(who caller) reply { return n.by(who).request(http.MethodGet, "/nodes/"+plan+"/note", "") }
+		for who, c := range map[string]caller{"the owner": owner, "a friend who may view the folder": friend} {
+			var got map[string]any
+			r := note(c)
+			if r.status != http.StatusOK || json.Unmarshal(r.body, &got) != nil || got["name"] != "plan.pdf" || got["bytes"] != float64(len("the second")) {
+				t.Errorf("the query of %s gave %s, want the name and the 10 bytes of the last version", who, r)
+			}
+		}
+		n.wants("the query of a stranger", note(stranger), http.StatusNotFound, "")
+		if r := n.call(http.MethodDelete, "/"+folder, ""); r.status != http.StatusNoContent {
+			t.Fatalf("the delete of the folder gave %s", r)
+		}
+		for who, c := range map[string]caller{"the owner": owner, "the friend": friend} {
+			n.wants("the query of "+who+" below the deleted folder", note(c), http.StatusNotFound, "")
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC68-T27 A built service gives the size of the files below each folder and orders a level by the size and the type of a file, and a delete of a folder takes the files with it", func(t *testing.T) {
 		n := trees.newSpace(t, "sizes")
 		folder := n.add("", "folder", "folder")

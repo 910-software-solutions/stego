@@ -65,7 +65,7 @@ invariants:
 collections:
   day-calls: {id: day-visits, entity: Visit, path_prefix: /day-visits, implicit: {origin: day}, operations: [create, read, list]}
   shelves: {entity: Shelf, operations: [create, read, list, update]}
-  boxes: {entity: Box, scope: {shelf_id: Shelf}, operations: [create, read, list, update, patch, upsert], patchable: [room, state], upsert_key: [shelf_id, label], concurrency: optimistic}
+  boxes: {entity: Box, scope: {shelf_id: Shelf}, operations: [create, read, list, update, patch, upsert], patchable: [room, state], upsert_key: [shelf_id, label]}
 slots:
   - collection: day-calls
     slot: before_create
