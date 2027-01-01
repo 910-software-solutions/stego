@@ -558,6 +558,7 @@ var partRules = map[string]string{
 	"entities.references":                          "[entity-references]",
 	"entities.references.relation":                 "[entity-references]",
 	"entities.dropped_by":                          "[schema-change-entity]",
+	"collections.id":                               "[fill-collection]",
 	"collections.entity":                           "[collection-entity]",
 	"mixins":                                       "[event-fields]",
 	"overrides":                                    "[generator-input]",

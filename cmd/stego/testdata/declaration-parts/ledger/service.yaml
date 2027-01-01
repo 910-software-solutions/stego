@@ -22,12 +22,12 @@ entities:
     fields: []
     ledger:
       currency: EUR
-      transfer_codes: [topup, purchase, refund]
+      transfer_codes: [{name: refill, id: topup}, purchase, refund]
       two_phase: true
       pending_timeout: 15m
       snapshot_every: 3
       accounts:
-        - {name: customer_wallet, normal: credit, min_balance: {amount: 0, currency: EUR}, owner: customer, hot: false}
+        - {name: member_wallet, id: customer_wallet, normal: credit, min_balance: {amount: 0, currency: EUR}, owner: customer, hot: false}
         - {name: settlement, normal: debit, hot: true}
   - name: Customer
     resource_type: customer
