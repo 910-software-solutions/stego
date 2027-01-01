@@ -125,9 +125,9 @@ func TestRuntimeExample(t *testing.T) {
 // startWaitChecks are the checks of TestStartWait in the module of the example, each with the ID of the test record it
 // proves.
 var startWaitChecks = []string{
-	"ST-SUP-RP14-LC05-T09 The service binary waits, alive and not ready, for each part that is away, and serves when it is back",
-	"ST-SUP-RP14-LC05-T10 A service binary that is told to stop while it waits ends at once with the exit code 0",
-	"ST-SUP-RP14-LC05-T11 The service binary stops at once for each setting that only a person can repair and names the class, the object and the remedy",
+	"ST-SUP-RP14-LC26-T01 The service binary waits, alive and not ready, for each part that is away, and serves when it is back",
+	"ST-SUP-RP14-LC26-T02 A service binary that is told to stop while it waits ends at once with the exit code 0",
+	"ST-SUP-RP14-LC05-T09 The service binary stops at once for each setting that only a person can repair and names the class, the object and the remedy",
 }
 
 // nilTelemetryCheck is the check of TestExample that the generated NewService refuses a nil telemetry runtime with an

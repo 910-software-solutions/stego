@@ -114,7 +114,7 @@ INSERT INTO stego_schema.migrations (version, digest) VALUES ('001_initial', 'd1
 
 // TestStartRefusals walks each refusal of the start of the service runtime.
 func TestStartRefusals(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC05-T21 Each refusal of the start names its fault class, its object and a remedy that tells whether the service waits, with no value", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T10 Each refusal of the start names its fault class, its object and a remedy that tells whether the service waits, with no value", func(t *testing.T) {
 		ctx := context.Background()
 		endpoint, key := startSpiceDB(t)
 		f := newFixture(t)

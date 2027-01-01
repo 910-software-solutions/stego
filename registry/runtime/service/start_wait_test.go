@@ -150,7 +150,7 @@ func TestStartWaits(t *testing.T) {
 		}
 	}
 
-	t.Run("ST-SUP-RP14-LC05-T19 An outage of SpiceDB over many tries leaves no session, no goroutine and no release report, and asks the database once", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T09 An outage of SpiceDB over many tries leaves no session, no goroutine and no release report, and asks the database once", func(t *testing.T) {
 		capture()
 		dbLink := newPartLink(t, hostOfDSN(t, settings.DatabaseURL))
 		dbLink.join(t)
@@ -210,7 +210,7 @@ func TestStartWaits(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC05-T20 The worker database that goes away between the start and the workers makes Start wait and not fail, and Start names the login that stays refused", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T10 The worker database that goes away between the start and the workers makes Start wait and not fail, and Start names the login that stays refused", func(t *testing.T) {
 		capture()
 		spiceLink := newPartLink(t, endpoint)
 		spiceLink.join(t)

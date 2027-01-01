@@ -164,7 +164,7 @@ func waitLines(log string) []map[string]any {
 const outage = 4 * time.Second
 
 func TestStartWait(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC05-T09 The service binary waits, alive and not ready, for each part that is away, and serves when it is back", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T01 The service binary waits, alive and not ready, for each part that is away, and serves when it is back", func(t *testing.T) {
 		s := migrated(t)
 		fresh := func(t *testing.T) []string { return s.processEnv(freePort(t)) }
 		pool := func(name string) func(*testing.T) ([]string, func()) {
@@ -271,7 +271,7 @@ func TestStartWait(t *testing.T) {
 		})
 	})
 
-	t.Run("ST-SUP-RP14-LC05-T10 A service binary that is told to stop while it waits ends at once with the exit code 0", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T02 A service binary that is told to stop while it waits ends at once with the exit code 0", func(t *testing.T) {
 		s := migrated(t)
 		env := s.processEnv(freePort(t))
 		l := newLink(t, hostOf(t, envValue(env, "DATABASE_URL")))
@@ -293,7 +293,7 @@ func TestStartWait(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC05-T11 The service binary stops at once for each setting that only a person can repair and names the class, the object and the remedy", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC05-T09 The service binary stops at once for each setting that only a person can repair and names the class, the object and the remedy", func(t *testing.T) {
 		s := migrated(t)
 		secret := func(content string) func(*testing.T) string {
 			return func(t *testing.T) string { return writeFile(t, "value", []byte(content)) }

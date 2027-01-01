@@ -54,7 +54,7 @@ func dialError(cause error) error {
 }
 
 func TestTransient(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC05-T12 Only an outage of the list ends by itself, and an error that the classification does not know stops the start", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T03 Only an outage of the list ends by itself, and an error that the classification does not know stops the start", func(t *testing.T) {
 		for _, c := range []struct {
 			name      string
 			err       error
@@ -148,7 +148,7 @@ func TestAwait(t *testing.T) {
 	refusedPart := &fault{class: "spicedb.connection", object: "spicedb", err: syscall.ECONNREFUSED}
 	none := func(int) {}
 
-	t.Run("ST-SUP-RP14-LC05-T13 A start tries again without end after a wait that grows with full jitter to 5 s, and stops at once for an error that stays", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T04 A start tries again without end after a wait that grows with full jitter to 5 s, and stops at once for an error that stays", func(t *testing.T) {
 		var limits []time.Duration
 		tries := 0
 		value, err := await(context.Background(), waited(&limits), nil, none, func(context.Context) (int, error) {
@@ -187,7 +187,7 @@ func TestAwait(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC05-T14 A wait logs the first try that failed, a new fault class, and then one line a minute for each", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T05 A wait logs the first try that failed, a new fault class, and then one line a minute for each", func(t *testing.T) {
 		var limits []time.Duration
 		w := waited(&limits)
 		other := &fault{class: "database.connection", object: "database", err: state("57P03")}
@@ -217,7 +217,7 @@ func TestAwait(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC05-T15 A wait ends at once with ErrStopped when the process stops, also in a try and for an error that stays", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T06 A wait ends at once with ErrStopped when the process stops, also in a try and for an error that stays", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		began := time.Now()
 		go func() { time.Sleep(50 * time.Millisecond); cancel() }()
@@ -235,7 +235,7 @@ func TestAwait(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC05-T16 A try that does not end in time is an outage, its late value is released, and a value keeps its context", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T07 A try that does not end in time is an outage, its late value is released, and a value keeps its context", func(t *testing.T) {
 		w := newWaiter()
 		w.try = 20 * time.Millisecond
 		w.jitter = func(time.Duration) time.Duration { return 0 }
@@ -270,7 +270,7 @@ func TestAwait(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP14-LC05-T17 A thousand tries leave no goroutine and no timer", func(t *testing.T) {
+	t.Run("ST-SUP-RP14-LC26-T08 A thousand tries leave no goroutine and no timer", func(t *testing.T) {
 		before := runtime.NumGoroutine()
 		var limits []time.Duration
 		tries := 0
@@ -287,7 +287,7 @@ func TestAwait(t *testing.T) {
 }
 
 func TestGate(t *testing.T) {
-	t.Run("ST-SUP-RP14-LC05-T18 The gate answers the probes and holds back each route until the service is built", func(t *testing.T) {
+	t.Run("ST-SUP-RP30-LC01-T01 The gate answers the probes and holds back each route until the service is built", func(t *testing.T) {
 		gate := &Gate{}
 		ask := func(method, path string) *httptest.ResponseRecorder {
 			w := httptest.NewRecorder()

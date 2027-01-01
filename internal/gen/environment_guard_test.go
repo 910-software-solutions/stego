@@ -76,6 +76,18 @@ func TestEnvironmentGuard(t *testing.T) {
 		}
 		guardRun = run
 	})
+	t.Run("ST-GEN-INV47-T A refused variable of a library gives one failure record with the variable as its object, no value, and the exit code 2", func(t *testing.T) {
+		output, err := guardRun("PGHOST=CANARY")
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 2 || strings.Count(output, "\n") != 1 || strings.Contains(output, "CANARY") {
+			t.Errorf("the process ended with %v, want the exit code 2 and one line with no value: %s", err, output)
+		}
+		for _, want := range []string{`"stego.stage":"environment"`, `"stego.fault":"setting"`, `"stego.object":"pghost"`, `"stego.remedy":"`} {
+			if !strings.Contains(output, want) {
+				t.Errorf("the record does not hold %s: %s", want, output)
+			}
+		}
+	})
 	t.Run("ST-SUP-UC01-R10-T05 The guard refuses each name that pgx reads and starts a process with another name that starts with PG, such as PG_IMAGE", func(t *testing.T) {
 		if guardRun == nil {
 			t.Fatal("the guard binary of ST-SUP-UC01-R10-T04 is not built: a missing result is not a pass")
