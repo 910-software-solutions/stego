@@ -3553,7 +3553,7 @@ func (r *Repository[T]) Delete(ctx context.Context, from Loaded[T], parent ...Re
 		return err
 	}
 	if e.spec.Tree != nil {
-		if done, err := r.deleteTree(ctx, from2); err != nil || done {
+		if done, err := r.deleteTree(ctx, from2, marks); err != nil || done {
 			return err
 		}
 	}

@@ -210,6 +210,38 @@ func TestMarkWarnings(t *testing.T) {
 			t.Errorf("an entity with no setting is warned about: %+v", warnings)
 		}
 	})
+	t.Run("ST-DECL-INV128-T S: the rows of a child entity that something writes do not hold a row in the trash, and those of any other entity that refers to it do", func(t *testing.T) {
+		both := readTD03(t, marksOf(t, treeService))
+		schema, node := compileTD03(t, treeSchema), both.Entities[1]
+		ref := []types.Field{{Name: "node_id", Type: types.FieldTypeRef, To: "Node"}}
+		line := types.Entity{Name: "Line", Fields: ref}
+		typed := line
+		typed.ResourceType = "line"
+		writes := []types.Command{{Name: "write", Writes: []string{"Line"}}}
+		for _, c := range []struct {
+			name             string
+			entity           types.Entity
+			commands         []types.Command
+			deletes, leaving bool
+		}{
+			{"no other entity", types.Entity{Name: "Other"}, nil, true, true},
+			{"a written child entity", line, writes, false, true},
+			{"a child entity that only a command reads", line, []types.Command{{Name: "read", Reads: []string{"Line"}}}, false, false},
+			{"an entity with a resource type", typed, writes, false, false},
+		} {
+			service := *both
+			service.Entities, service.Commands = append(slices.Clone(both.Entities), c.entity), c.commands
+			if deletes, _ := TreeRemovable(&service, schema, node); deletes != c.deletes {
+				t.Errorf("%s: a live folder is removable: %t, want %t", c.name, deletes, c.deletes)
+			}
+			if got := TreeLeavesTrash(&service, schema, node); got != c.leaving {
+				t.Errorf("%s: a folder in the trash is removable: %t, want %t", c.name, got, c.leaving)
+			}
+			if warned := len(MarkWarnings(&service)) != 0; warned == c.leaving {
+				t.Errorf("%s: keep_for is warned about: %t", c.name, warned)
+			}
+		}
+	})
 	t.Run("ST-DECL-INV128-T F: keep_for on an entity to which another reference refers is warned about, naming each field", func(t *testing.T) {
 		both := marksOf(t, treeService)
 		note := func(kept string) string {

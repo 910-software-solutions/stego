@@ -6,20 +6,87 @@ import (
 )
 
 // trashService is treeClientsService whose nodes have a trash, an archive and a unique code (ST-DECL-INV128). The code is
-// unique in the tenant, so the trash of a folder also frees the codes of the rows in it.
+// unique in the tenant, so the trash of a folder also frees the codes of the rows in it. A node has lines, a child entity,
+// and the command add-line makes one.
 var trashService = strings.NewReplacer(
 	"    tree: {parent: parent_id", "    trash: {keep_for: 30d}\n    archive: true\n    tree: {parent: parent_id",
 	"upload: edit, delete: remove}", "upload: edit, delete: remove, trash: edit, restore: edit, archive: remove, unarchive: remove}",
 	"      - {name: made_by,", "      - {name: code, type: string, optional: true, unique: true, max_length: 20}\n      - {name: made_by,",
 	"children, path, size, shared]", "children, path, size, shared, trash, restore, list_trash, archive, unarchive, list_archive]",
 	"error_codes: [", "error_codes: [row.archived, row.not_archived, row.not_in_trash, row.taken, resource.conflict, ",
-).Replace(treeClientsService)
+	"schema_changes:\n", `  - name: Line
+    references:
+      node_id: {permission: edit}
+    fields:
+      - {name: node_id, type: ref, to: Node}
+      - {name: text, type: string, min_length: 1, max_length: 255}
+schema_changes:
+`,
+).Replace(treeClientsService) + `commands:
+  - name: add-line
+    writes: [Line]
+    reads: [Node]
+    resource_type: node
+    permission: view
+    resource_member: node_id
+    fill: add-line
+    route: POST /nodes/{node_id}/lines
+`
+
+const lineProto = `syntax = "proto3";
+
+package todo.v1;
+
+option go_package = "todo/v1;todov1";
+
+// AddLineRequest names the node of the path and the text of the line.
+message AddLineRequest {
+  string node_id = 1;
+  string text = 2;
+}
+
+message AddLineResponse {
+  string line_id = 1;
+}
+`
+
+const addLineFill = `package add_line
+
+import (
+	"context"
+
+	commands "example.com/fills/out/commands"
+)
+
+// New gives the fill of the command add-line.
+func New() commands.AddLineFill {
+	return func(ctx context.Context, request *commands.AddLineRequest, h *commands.AddLineHandle) (*commands.AddLineResponse, error) {
+		nodes, err := commands.NodeReader(h)
+		if err != nil {
+			return nil, err
+		}
+		lines, err := commands.LineRepository(h)
+		if err != nil {
+			return nil, err
+		}
+		node, err := nodes.Get(ctx, request.NodeId)
+		if err != nil {
+			return nil, err
+		}
+		line, err := lines.Create(ctx, commands.Line{NodeID: node.ID(), Text: request.Text}, node)
+		if err != nil {
+			return nil, err
+		}
+		return &commands.AddLineResponse{LineId: line.ID()}, nil
+	}
+}
+`
 
 // The checks of testdata/generated_service/check, of trash_test.go and then of trash_clients_test.go.
 const (
 	trashFolder           = "ST-SUP-RC20-OC75-T53 A built service takes a folder to the trash with its rows, files and shares, gives its unique values to others, and brings all of it back with a new value for a taken one"
-	trashArchive          = "ST-SUP-RC20-OC75-T54 A built service gives an archived folder and its rows to who may read them, leaves them out of the lists, and refuses each change of them until the folder is unarchived"
-	trashEnd              = "ST-SUP-RC20-OC75-T55 The controller of a built service deletes a folder whose time in the trash has ended, with its rows and files, and keeps one whose time has not"
+	trashArchive          = "ST-SUP-RC20-OC75-T54 A built service gives an archived folder and its rows to who may read them, leaves them out of the lists, and refuses each change of them, and a row of a child entity in them, until the folder is unarchived"
+	trashEnd              = "ST-SUP-RC20-OC75-T55 The controller of a built service deletes a folder whose time in the trash has ended, with its rows, their files and the rows of a child entity in them, and keeps one whose time has not"
 	trashGoClient         = "ST-SUP-RC20-OC75-T56 The Go client of a built service takes a row to the trash and to the archive, lists both, brings the row back with new values, and gets the codes of the refusals"
 	trashTypeScriptClient = "ST-SUP-RC20-OC75-T57 The TypeScript client of a built service takes the row that was read to the trash and to the archive and back, and gives the listed codes of the refusals"
 	trashCLI              = "ST-SUP-RC20-OC75-T58 The CLI of a built service has a command for each request of the trash and the archive, and each change of them names the version"
@@ -33,11 +100,7 @@ func TestTrash(t *testing.T) {
 		t.Skip("builds and runs a generated service")
 	}
 	t.Parallel()
-	project := td02Project(t, trashService)
-	putFile(t, project, "authz/schema.zed", treeSchema)
-	if run := stegoIn(t, project, []string{"STEGO_MODULE=example.com/fills"}, "apply"); run.code != 0 {
-		t.Fatalf("stego apply exited %d:\n%s%s", run.code, run.stdout, run.stderr)
-	}
+	project := filledProject(t, trashService, treeSchema, lineProto, map[string]string{"add-line": addLineFill})
 	// The helpers of the checks are in the files of the checks of a tree, which the check of the trash takes too.
 	output, runErr := runServiceCheck(t, project, "(TestTrash|TestTrashEnd|TestTrashClients)", "fingerprint_test.go", "list_test.go", "tree_test.go", "tree_files_test.go", "tree_clients_test.go",
 		"trash_test.go", "trash_clients_test.go", "trash_clients.mjs")

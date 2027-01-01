@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // shelf is a folder a with the folder b in it, and below b the leaf c with a file and a code, which is unique in the
@@ -45,6 +47,12 @@ func (n tree) coded(parent, name, code string) string {
 func (n tree) mark(id, action, version, body string) reply {
 	n.t.Helper()
 	return n.transfer(http.MethodPost, id, "/"+action, []byte(body), "If-Match", version, "Content-Type", "application/json")
+}
+
+// line asks for a line, a row of a child entity, in the row.
+func (n tree) line(id string) reply {
+	n.t.Helper()
+	return n.send(n.who, http.MethodPost, "/nodes/"+id+"/lines", uuid.NewString(), text(map[string]any{"text": "a line"}))
 }
 
 // version reads the version of a row that is there.
@@ -143,7 +151,7 @@ func TestTrash(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RC20-OC75-T54 A built service gives an archived folder and its rows to who may read them, leaves them out of the lists, and refuses each change of them until the folder is unarchived", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC75-T54 A built service gives an archived folder and its rows to who may read them, leaves them out of the lists, and refuses each change of them, and a row of a child entity in them, until the folder is unarchived", func(t *testing.T) {
 		n := newShelf(t, trees, friend, "A-1")
 		n.wants("an archive by the friend, who may only read", n.by(friend).mark(n.a, "archive", n.version(n.a), "{}"), http.StatusNotFound, "")
 		if row := n.object("the archive", n.mark(n.a, "archive", n.version(n.a), "{}")); at(row, "archive_time").IsZero() || row["archive_inherited"] != nil {
@@ -165,6 +173,7 @@ func TestTrash(t *testing.T) {
 			"a patch":                n.transfer(http.MethodPatch, n.c, "", []byte(`{"name":"new"}`), "If-Match", tag, "Content-Type", "application/json"),
 			"an upload":              n.put(n.c, n.transfer(http.MethodGet, n.c, "/content", nil).header.Get("Etag"), []byte("more")),
 			"a create in the folder": n.call(http.MethodPost, "", node(n.b, "leaf", "late")),
+			"a line of the row":      n.line(n.c),
 		} {
 			n.wants(what, r, http.StatusConflict, "row.archived")
 		}
@@ -198,9 +207,19 @@ func TestTrashEnd(t *testing.T) {
 	owner, friend := s.as("owner", "tenant-trash-end"), s.as("friend", "tenant-trash-end")
 	trees := tree{service: s, who: owner, after: new(string)}
 
-	t.Run("ST-SUP-RC20-OC75-T55 The controller of a built service deletes a folder whose time in the trash has ended, with its rows and files, and keeps one whose time has not", func(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC75-T55 The controller of a built service deletes a folder whose time in the trash has ended, with its rows, their files and the rows of a child entity in them, and keeps one whose time has not", func(t *testing.T) {
 		n := newShelf(t, trees, friend, "E-1")
 		kept := n.add("", "folder", "kept")
+		n.add(kept, "leaf", "in it")
+		for _, id := range []string{n.a, n.c, n.c} {
+			n.wants("a line", n.line(id), http.StatusCreated, "")
+		}
+		// A command names no position of the permissions, so a line of a new row can wait for its relationships.
+		for end := time.Now().Add(20 * time.Second); n.line(kept).status != http.StatusCreated; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("the new row gets no line")
+			}
+		}
 		for _, id := range []string{n.a, kept} {
 			n.object("the trash", n.mark(id, "trash", n.version(id), "{}"))
 		}
@@ -217,6 +236,10 @@ func TestTrashEnd(t *testing.T) {
 			if time.Now().After(end) {
 				t.Fatalf("%d of the three rows are there a minute after the start of the controller", left())
 			}
+		}
+		n.wants("a line in the trash", n.line(kept), http.StatusNotFound, "")
+		if got := count(`SELECT count(*) FROM lines WHERE node_id = $1`, kept); got != 1 || count(`SELECT count(*) FROM lines WHERE node_id <> $1`, kept) != 0 {
+			t.Errorf("the row with time left has %d lines, and %d other lines are there", got, count(`SELECT count(*) FROM lines WHERE node_id <> $1`, kept))
 		}
 		if got := count(`SELECT count(*) FROM nodes WHERE id = $1`, kept); got != 1 || names(n.page("/trash")) != "kept" {
 			t.Errorf("the row with time left is there %d times, and the trash holds %q", got, names(n.page("/trash")))

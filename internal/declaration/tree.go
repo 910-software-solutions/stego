@@ -307,6 +307,17 @@ func TreeCounts(service *types.ServiceDeclaration, schema *AuthzSchema, entity t
 // decision on each (ST-DECL-INV118): the schema proves that the delete permission of a row holds for each row below
 // it, and no other reference of the declaration refers to the entity. The reason of a no names what to change.
 func TreeRemovable(service *types.ServiceDeclaration, schema *AuthzSchema, entity types.Entity) (bool, string) {
+	return treeRemovable(service, schema, entity, false)
+}
+
+// TreeLeavesTrash is TreeRemovable for the delete of a row in the trash, whose child entities go with it
+// (ST-SUP-RP10-LC76).
+func TreeLeavesTrash(service *types.ServiceDeclaration, schema *AuthzSchema, entity types.Entity) bool {
+	ok, _ := treeRemovable(service, schema, entity, true)
+	return ok && entity.Trash != nil
+}
+
+func treeRemovable(service *types.ServiceDeclaration, schema *AuthzSchema, entity types.Entity, inTrash bool) (bool, string) {
 	if service == nil || schema == nil || entity.Tree == nil {
 		return false, "the entity declares no tree, or no schema is known"
 	}
@@ -315,6 +326,9 @@ func TreeRemovable(service *types.ServiceDeclaration, schema *AuthzSchema, entit
 	}
 	// The table of an entity with dropped_by still holds its references until its contract step.
 	for _, e := range service.AllEntities() {
+		if inTrash && service.LeavesWithTrash(e) {
+			continue
+		}
 		for _, f := range e.Fields {
 			if f.Type == types.FieldTypeRef && f.To == entity.Name && (e.Name != entity.Name || f.Name != entity.Tree.Parent) {
 				return false, fmt.Sprintf("the field %q of %s refers to %s, and its rows would keep the row; delete them first in a command, or remove the field", f.Name, e.Name, entity.Name)

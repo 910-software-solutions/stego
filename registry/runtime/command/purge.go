@@ -162,8 +162,8 @@ type dueRow struct {
 // The audit row names the service account TrashPurgeWorker as the actor, and on whose behalf it acts: the subject ID of
 // who put the row in the trash, which its state holds too.
 //
-// The rows of a child entity (Config.Children) go with the row that they name. A row that another row refers to, and a row of a tree with rows below it that no delete may take, stays in the trash
-// and is tried again in the next run. So is one that another transaction holds. A fault with one row does not keep the
+// The rows of a child entity (Config.Children) go with the row that they name. A row that another row refers to, and a
+// row of a tree with rows below it that no delete may take, stays in the trash and is tried again in the next run. So is one that another transaction holds. A fault with one row does not keep the
 // others: the error names each entity with one, and no value.
 func PurgeTrash(ctx context.Context, rt *Runtime, schema string, purges ...TrashPurge) (TrashReport, error) {
 	var report TrashReport
@@ -391,7 +391,7 @@ func (e *Entity[T]) purgeRow(ctx context.Context, s *state, id string, before ti
 	}
 	from := view[T]{value: value, meta: meta, entity: e, st: s, lock: lockDelete, ok: true}
 	if e.spec.Tree != nil {
-		if done, err := r.deleteTree(ctx, from); err != nil || done {
+		if done, err := r.deleteTree(ctx, from, meta.Marks); err != nil || done {
 			return done, err
 		}
 	}

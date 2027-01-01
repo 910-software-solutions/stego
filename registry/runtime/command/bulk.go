@@ -134,7 +134,7 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 		// A row with rows below it goes with them, as in Delete, and the others in one statement (ST-SUP-RP10-LC67).
 		single := rows[:0:0]
 		for _, row := range rows {
-			done, err := r.deleteTree(ctx, view[T]{value: row.value, meta: row.meta})
+			done, err := r.deleteTree(ctx, view[T]{value: row.value, meta: row.meta}, row.meta.Marks)
 			if err != nil {
 				return 0, false, err
 			}

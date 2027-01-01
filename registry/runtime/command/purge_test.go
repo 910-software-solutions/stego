@@ -82,8 +82,9 @@ func TestPurgeTrash(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP10-LC76-T09 The rows of a child entity go with the row in the trash that they are in: at its end, by a delete of a person, and below a folder, each with its audit row and its event", func(t *testing.T) {
-		e := newMarkEnv(t, nil)
-		e.seed("due", "f", "f1<f", "f2<f1", "gone", "live", "listed")
+		// The notes refer to the nodes, so the tree is not Removable.
+		e := newMarkEnv(t, func(spec *EntitySpec[markNode]) { spec.Tree.Removable, spec.Tree.LeavesTrash = false, true })
+		e.seed("due", "f", "f1<f", "f2<f1", "gone", "live", "listed", "top", "top1<top")
 		e.exec(`INSERT INTO mark_notes (tenant_id, id, node_id, text) SELECT 't1', n || '-' || i, n, 'x' FROM unnest(ARRAY['f', 'f2', 'gone', 'live', 'listed']) n, generate_series(1, 2) i`,
 			`INSERT INTO mark_notes (tenant_id, id, node_id, text) SELECT 't1', 'due-' || i, 'due', 'x' FROM generate_series(1, 250) i`,
 			old("mark_nodes", "due", "31 days"), old("mark_nodes", "f", "31 days"), old("mark_nodes", "gone", "1 day"), old("mark_nodes", "listed", "1 day"))
@@ -101,7 +102,7 @@ func TestPurgeTrash(t *testing.T) {
 		te := &treeEnv{env: e.env}
 		e.removeBelow(rt, te.removal())
 		left("gone:2 listed:2 live:2")
-		e.wantState("gone- listed- live")
+		e.wantState("gone- listed- live top top1<top")
 		if got := e.text(`SELECT count(*)::text FROM audit_event WHERE before::jsonb ? 'node_id' AND action = 'trash-purge' AND after IS NULL`); got != "254" {
 			t.Errorf("%s deletes of a note are audited, want 254", got)
 		}
@@ -113,7 +114,10 @@ func TestPurgeTrash(t *testing.T) {
 		if err := e.do(e.remove("live", 0)); !errors.Is(err, ErrInUse) {
 			t.Errorf("the delete of a live row with a note gave %v", err)
 		}
-		e.exec(`DELETE FROM mark_notes WHERE node_id = 'live'`)
+		if err := e.do(e.remove("top", 0)); !errors.Is(err, ErrTreeNotEmpty) {
+			t.Errorf("the delete of a live folder gave %v", err)
+		}
+		e.exec(`DELETE FROM mark_notes WHERE node_id = 'live'`, `DELETE FROM mark_nodes WHERE id = 'top1'`, `DELETE FROM mark_nodes WHERE id = 'top'`)
 		e.must(func(ctx context.Context, h *Handle[testProbe]) error {
 			n, err := e.repo(h, Trashed).DeleteAll(ctx, e.all, nil)
 			if err == nil && n != 2 {

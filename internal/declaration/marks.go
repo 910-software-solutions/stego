@@ -244,7 +244,7 @@ func MarkWarnings(service *types.ServiceDeclaration) []ValidationError {
 		}
 		if e.Trash != nil && e.Trash.KeepFor != "" {
 			if held := referredBy(service, e); len(held) > 0 {
-				warn(".trash.keep_for", e.Trash.KeepFor, fmt.Sprintf("deletes a row for good %s after it went to the trash, but %s; while such a row refers to it, the row stays in the trash, is tried again each hour, and after 24 hours a health signal names the entity. Delete or change the rows that refer to it in the command that takes the row to the trash, or leave keep_for out", e.Trash.KeepFor, strings.Join(held, ", and ")))
+				warn(".trash.keep_for", e.Trash.KeepFor, fmt.Sprintf("deletes a row for good %s after it went to the trash, but %s; while such a row refers to it, the row stays in the trash, is tried again every 15 minutes, and after 24 hours a health signal names the entity. Delete or change the rows that refer to it in the command that takes the row to the trash, or leave keep_for out", e.Trash.KeepFor, strings.Join(held, ", and ")))
 			}
 		}
 		if rule, reaches := e.TrashReachesBelow(service.Invariants, service.Collections...); reaches {
@@ -258,11 +258,15 @@ func MarkWarnings(service *types.ServiceDeclaration) []ValidationError {
 	return warnings
 }
 
-// referredBy gives each reference of the declaration to the entity but the parent of its tree, as a part of a sentence.
+// referredBy gives each reference of the declaration that keeps a row of the entity in the trash, as a part of a sentence:
+// each one but the parent of its tree and those of the child entities whose rows go with it.
 // The table of an entity with dropped_by still holds its references until its contract step.
 func referredBy(service *types.ServiceDeclaration, entity types.Entity) []string {
 	var held []string
 	for _, e := range service.AllEntities() {
+		if service.LeavesWithTrash(e) {
+			continue
+		}
 		for _, f := range e.Fields {
 			if f.Type == types.FieldTypeRef && f.To == entity.Name && (e.Name != entity.Name || entity.Tree == nil || f.Name != entity.Tree.Parent) {
 				held = append(held, fmt.Sprintf("the field %q of %s refers to it", f.Name, e.Name))

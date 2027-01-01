@@ -145,6 +145,9 @@ type entity struct {
 	// removable is true for an entity with a tree whose schema proves that a delete of a row may delete the rows below
 	// it (ST-DECL-INV118).
 	removable bool
+	// leavesTrash is true when the delete of a row in the trash deletes the rows below it and removable is false: only
+	// child entities refer to the entity, and their rows go with it (ST-SUP-RP10-LC76).
+	leavesTrash bool
 	// witnessFields is true in a service that declares creates_with_children: each reference gives its field and
 	// whether it is required, which the runtime checks the witnesses of a bind against (ST-SUP-RP10-LC59).
 	witnessFields bool
@@ -233,6 +236,8 @@ type Relations struct {
 	entities []types.Entity
 	// removable holds the names of the entities with a tree in which a delete of a row deletes the rows below it.
 	removable map[string]bool
+	// leavesTrash holds the others of them in which the delete of a row in the trash deletes the rows below it.
+	leavesTrash map[string]bool
 	// marks holds each entity whose rows can go to the trash or the archive.
 	marks map[string]*marking
 }
@@ -268,7 +273,13 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 	if err != nil {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
-	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities}
+	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities, Collections: ctx.Collections}
+	for _, c := range ctx.Commands {
+		service.Commands = append(service.Commands, c.Command)
+	}
+	for _, w := range ctx.Workers {
+		service.Workers = append(service.Workers, w.Worker)
+	}
 	marks, err := markings(ctx, schema)
 	if err != nil {
 		return Relations{}, err
@@ -277,9 +288,10 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 	for _, e := range ctx.Entities {
 		if e.Tree != nil {
 			if relations.removable == nil {
-				relations.removable = map[string]bool{}
+				relations.removable, relations.leavesTrash = map[string]bool{}, map[string]bool{}
 			}
 			relations.removable[e.Name], _ = authzschema.TreeRemovable(service, schema, e)
+			relations.leavesTrash[e.Name] = !relations.removable[e.Name] && authzschema.TreeLeavesTrash(service, schema, e)
 		}
 		if e.ResourceType != "" {
 			relations.names[e.ResourceType] = schema.Relations(e.ResourceType)
@@ -356,7 +368,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	p := &entity{decl: e, goName: e.Name, table: tableName(e.Name), resourceType: e.ResourceType,
 		schemaRelations: relations.Of(e.ResourceType), tenant: e.ResourceType != "" && relations.Tenant(e.ResourceType),
-		witnessFields: relations.children, removable: relations.removable[e.Name], marks: relations.marks[e.Name], invariants: relations.invariants, entities: relations.entities}
+		witnessFields: relations.children, removable: relations.removable[e.Name], leavesTrash: relations.leavesTrash[e.Name], marks: relations.marks[e.Name], invariants: relations.invariants, entities: relations.entities}
 	if !sqlName.MatchString(p.table) || !token.IsIdentifier(e.Name) || !token.IsExported(e.Name) {
 		return nil, fmt.Errorf("the entity name %s does not give a plain table name and an exported Go name", e.Name)
 	}
@@ -615,6 +627,9 @@ func renderTree(w *writer, e *entity, tenantKey string) {
 		return
 	}
 	w.f("\t\tMaxDepth: %d,\n\t\tRemovable: %t,\n", e.decl.Tree.Depth(), e.removable)
+	if e.leavesTrash {
+		w.f("\t\tLeavesTrash: true,\n")
+	}
 	w.f("\t\tHeight: %q,\n", fmt.Sprintf(`WITH RECURSIVE down (id, level) AS (%s AND n.%s = $2::uuid UNION ALL SELECT n."id", down.level + 1 FROM down JOIN %s AS n ON n.%s = $1 AND n.%s = down.id WHERE down.level < $3) `+
 		`SELECT coalesce(max(level), 0) FROM down`, of(`n."id", 1`), column, table, tenant, column))
 	w.f("\t\tHasBelow: %q,\n", fmt.Sprintf(`SELECT EXISTS (%s AND n.%s = $2::uuid)`, of("1"), column))

@@ -88,6 +88,9 @@ type Tree struct {
 	// other entity refers to this one, so the delete of a row deletes the rows below it. Otherwise it is refused with
 	// ErrTreeNotEmpty.
 	Removable bool
+	// LeavesTrash is true when only child entities (Config.Children) keep it from being Removable: their rows go with a
+	// row in the trash, so the delete of such a row deletes the rows below it too (ST-SUP-RP10-LC76).
+	LeavesTrash bool
 
 	// Above reads the row $2 and its ancestors, from the row upwards and at most $3 rows: the ID, the parent's ID or
 	// NULL, whether tree_removed_at is set, and the times of the marks of EntitySpec.Marks.
@@ -527,7 +530,7 @@ func (s *state) stageRemoval(removal treeRemoval, by, origin string) error {
 // decisions, and reports false for a row that has none, which Delete deletes itself. The row leaves its tree and gets
 // the mark, so from the commit no read by ID, no create and no move finds it or a row below it; its relationships, its
 // audit row and its change event are those of a delete, and the message for the rows below commits with them.
-func (r *Repository[T]) deleteTree(ctx context.Context, from view[T]) (bool, error) {
+func (r *Repository[T]) deleteTree(ctx context.Context, from view[T], marks RowMarks) (bool, error) {
 	s, e := r.st, r.entity
 	step := "delete the tree of " + e.spec.Name
 	var below bool
@@ -537,7 +540,7 @@ func (r *Repository[T]) deleteTree(ctx context.Context, from view[T]) (bool, err
 	if !below {
 		return false, nil
 	}
-	if !e.spec.Tree.Removable {
+	if !e.spec.Tree.Removable && (!e.spec.Tree.LeavesTrash || !marks.InTrash()) {
 		return false, s.breakWith(fmt.Errorf("%w: %s", ErrTreeNotEmpty, e.spec.Name))
 	}
 	if err := r.changeOne(ctx, step, e.spec.Tree.Mark, from.meta); err != nil {

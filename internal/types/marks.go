@@ -138,3 +138,13 @@ func uniqueKeyOf(f Field) []string {
 	}
 	return append([]string{f.Name}, f.UniqueComposite...)
 }
+
+// LeavesWithTrash tells whether the rows of e go with the row that they name when that one leaves the trash for good
+// (ST-SUP-RP10-LC76): e is a child entity, with no resource type, that a collection, a command or a worker writes, so the
+// runtime has its declaration. The rows of any other entity hold the row that they name.
+func (sd *ServiceDeclaration) LeavesWithTrash(e Entity) bool {
+	return e.ResourceType == "" && e.DroppedBy == "" &&
+		(slices.ContainsFunc(sd.Collections, func(c Collection) bool { return c.Entity == e.Name }) ||
+			slices.ContainsFunc(sd.Commands, func(c Command) bool { return slices.Contains(c.Writes, e.Name) }) ||
+			slices.ContainsFunc(sd.Workers, func(w Worker) bool { return slices.Contains(w.Writes, e.Name) }))
+}
