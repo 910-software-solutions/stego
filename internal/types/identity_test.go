@@ -590,6 +590,14 @@ func testPartsHoldTheirIDs(t *testing.T) {
 	}
 }
 
+// A component never sees an id, also one that is the name.
+func testComponentSeesNoID(t *testing.T) {
+	sd := readRenamed(t, "kind: service\nname: shop\noverrides:\n  https-destination: {destinations: [{name: partner, id: partner}]}\n")
+	if item := settingDestinations(sd.Overrides["https-destination"])[0]; len(item) != 1 || item["name"] != "partner" || len(sd.IdentityFaults) != 0 {
+		t.Errorf("the component gets the destination %v, with the faults %v", item, sd.IdentityFaults)
+	}
+}
+
 // One text never stands for two parts of one scope.
 func testPartIDsStandForOneThing(t *testing.T) {
 	for _, c := range []struct{ name, old, new, path, says string }{
@@ -613,6 +621,7 @@ func testPartIDsStandForOneThing(t *testing.T) {
 
 func TestPermanentIDs(t *testing.T) {
 	t.Run("ST-DECL-INV125-T Each part has its ID after reading, and its name beside it", testPartsHoldTheirIDs)
+	t.Run("ST-DECL-INV125-T A component never sees an id, also one that is the name", testComponentSeesNoID)
 	t.Run("ST-DECL-INV126-T One text never stands for two parts of one scope", testPartIDsStandForOneThing)
 	t.Run("ST-DECL-INV125-T Reading puts the ID in each reference by name, and every key of the declaration is marked", testEachReferenceOfTheDeclarationIsResolved)
 	t.Run("ST-DECL-INV125-T A declaration is written back with its names, its ids and its references as the author wrote them", testDeclarationIsWrittenBackByItsNames)

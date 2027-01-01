@@ -482,6 +482,13 @@ func (sd *ServiceDeclaration) identify() {
 			fault(IdentityFault{Kind: PartWorker, Rule: "identity", Path: path, Found: w.DestinationID, Message: fmt.Sprintf(message, w.Name)})
 		}
 	}
+	for _, override := range sd.Overrides {
+		for _, item := range settingDestinations(override) {
+			if item["id"] != nil && item["id"] == item["name"] {
+				delete(item, "id") // it says nothing, and the component knows no id
+			}
+		}
+	}
 	if !renamed && !partRenamed {
 		return
 	}

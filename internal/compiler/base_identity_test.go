@@ -291,7 +291,7 @@ overrides:
 				[]string{"no subscription with the id feed", "write id: feed on the line of its new name (the one new subscription is bills)", "its consumer group"}},
 			{"an effect", change(t, parts, "{name: tell,", "{name: greet,"), []string{"no effect with the id tell of the destination mail", "write id: tell", "the key that a partner knows"}},
 			{"an account", change(t, parts, "{name: member,", "{name: customer,"), []string{"no account with the id member of the ledger Wallet", "write id: member", "It cannot go"}},
-			{"an account that goes", change(t, parts, "{name: member, normal: credit}, ", ""), []string{"no account with the id member of the ledger Wallet", "no row of a ledger is ever deleted", "Keep its line"}},
+			{"an account that goes", change(t, parts, "{name: member, normal: credit}, ", ""), []string{"no account with the id member of the ledger Wallet", "its rows and its balances stay", "give it a new name if you want one, and stop using it"}},
 			{"a transfer code that goes", change(t, parts, "topup, ", ""), []string{"no transfer code with the id topup of the ledger Wallet", "It cannot go"}},
 		} {
 			got := check(t, parts, c.head)

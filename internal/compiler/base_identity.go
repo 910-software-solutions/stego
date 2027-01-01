@@ -221,7 +221,7 @@ func (d identities) partFaults() []BaseFault {
 		text += ", and nothing is lost: " + partHolds(b.Kind)
 		switch {
 		case ledger:
-			refuse("%s. It cannot go: no row of a ledger is ever deleted, and an account can hold a balance. Keep its line, and use it no more", text)
+			refuse("%s. It cannot go: its rows and its balances stay, because no row of a ledger is ever deleted. Keep its line, give it a new name if you want one, and stop using it", text)
 		case len(sending) > 0:
 			refused[destination] = true
 			own := ""
