@@ -1073,3 +1073,46 @@ func sentBy[T any](t *testing.T, e *env, port authz.Decision, entity *Entity[T],
 	}
 	return sent
 }
+
+// TestMarksGuest proves that the lists of the marked rows tell a guest no more than the other lists do.
+func TestMarksGuest(t *testing.T) {
+	t.Run("ST-SUP-RP11-LC31-T20 The lists of the trash and of the archive of a guest read only the rows that they may see, so their pages do not tell how many others the tenant has, and fail with no search", func(t *testing.T) {
+		e := newMarksEnv(t)
+		e.insert(t, `INSERT INTO app.nodes (tenant_id, id, space_id, name, kind, trashed_at, archived_at) SELECT 't1', gen_random_uuid(), gen_random_uuid(), 'hidden', 'file',
+			CASE WHEN g % 2 = 0 THEN now() END, CASE WHEN g % 2 = 1 THEN now() END FROM generate_series(1, 3000) AS g`)
+		for n, column := range map[int]string{1: "trashed_at", 2: "archived_at"} {
+			e.insert(t, "INSERT INTO app.nodes (tenant_id, id, space_id, name, kind, "+column+") VALUES ('t1', $1, gen_random_uuid(), 'mine', 'file', now() - interval '1 day')", nid(n))
+		}
+		port := &fakeDecision{decide: func(r authz.EvaluationRequest) bool {
+			return keyOf(r.Resource) == nid(1) || keyOf(r.Resource) == nid(2)
+		}}
+		nodes := markedNodes(t, nil)
+		pages := func(subject string, read func(context.Context, *Repository[Node], ListRequest) (ListResult[Node], error)) (rows, calls int, err error) {
+			_, err = onNodes(t, e.runtimeOf(t, port), nodes, "t1", subject, func(ctx context.Context, r *Repository[Node]) (string, error) {
+				var request ListRequest
+				for more := true; more && calls < 40; calls++ {
+					page, err := read(ctx, r, request)
+					if err != nil {
+						return "", err
+					}
+					rows, more, request.After = rows+len(page.Items), page.More, page.Next
+				}
+				return "", nil
+			})
+			return rows, calls, err
+		}
+		for name, read := range map[string]func(context.Context, *Repository[Node], ListRequest) (ListResult[Node], error){"trash": trash, "archive": archive} {
+			port.search = nil
+			if _, calls, err := pages("user:g-1", read); err != nil || calls < 2 {
+				t.Errorf("the %s gives a member with no search %d pages and %v, want more than one, so the test has enough rows", name, calls, err)
+			}
+			if _, _, err := pages("guest:g-1", read); !errors.Is(err, authz.ErrNoSearch) {
+				t.Errorf("the %s gives a guest with no search %v, want the refusal of a list of a guest", name, err)
+			}
+			grantsAll(t, port, 1, 2)
+			if rows, calls, err := pages("guest:g-1", read); rows != 1 || calls != 1 || err != nil {
+				t.Errorf("the %s gives a guest %d rows in %d pages and %v, want the one row in one page", name, rows, calls, err)
+			}
+		}
+	})
+}

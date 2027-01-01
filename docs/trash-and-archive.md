@@ -283,3 +283,5 @@ trash.
 
 **Shares.** A share does not open a row in the trash. It works again after a restore.
 A share of an archived row stays; a new one is refused, and a person can end one.
+An open [invitation](guests.md) to a row in the trash gets the answer of an invalid one,
+and one to an archived row 409 `row.archived`. Each works again when the row is back.

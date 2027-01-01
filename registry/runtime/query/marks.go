@@ -139,6 +139,7 @@ func (r *Repository[T]) listMarked(ctx context.Context, request ListRequest, mar
 		return ListResult[T]{}, err
 	}
 	result, _, err := r.With(mark).tablePage(ctx, read)
+	c.decide(err == nil)
 	return result, err
 }
 

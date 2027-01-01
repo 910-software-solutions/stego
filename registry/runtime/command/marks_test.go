@@ -1827,3 +1827,25 @@ func TestSameValue(t *testing.T) {
 		}
 	})
 }
+
+// TestMarksGuest proves that a guest changes no mark by a command that decides nothing. A member does each change.
+func TestMarksGuest(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC78-T20 A command that declares no permission changes the mark of no row for a guest, and gives no new value to a row below one that it restores", func(t *testing.T) {
+		e := newMarkEnv(t, nil)
+		open := e.command("change-marks-openly", e.specOf, e.nodes, e.notes, e.links, e.projects)
+		e.seed("n1", "n2", "n3#7", "n4", "n5<n3#8")
+		e.must(e.trash("n3"))
+		e.must(e.archive("n4"))
+		e.decision.setAllow(func(string, string, string) bool { return true })
+		guest, member := person(t, "guest:g-1"), person(t, "user:g-1")
+		for name, fill := range map[string]markFill{"trash": e.trash("n1"), "archive": e.archive("n2"), "restore": e.restore("n3", "9", "n5#10"), "unarchive": e.unarchive("n4")} {
+			before := e.state()
+			if _, err := e.run(open, e.request("t1", guest, name+"-guest", `{}`), fillOf(fill)); !errors.Is(err, ErrNotFound) || e.state() != before {
+				t.Errorf("the %s by the guest gives %v and the rows %s, want not found and %s", name, err, e.state(), before)
+			}
+			if _, err := e.run(open, e.request("t1", member, name+"-member", `{}`), fillOf(fill)); err != nil || e.state() == before {
+				t.Errorf("the %s by a member gives %v and the rows %s", name, err, e.state())
+			}
+		}
+	})
+}

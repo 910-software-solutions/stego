@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -223,6 +224,40 @@ func TestShareRoutes(t *testing.T) {
 		if got := f.viewers(t, orderOne); got != "guest:bob guest:dan" {
 			t.Errorf("the viewers are %q", got)
 		}
+	})
+
+	t.Run("ST-SUP-RC27-OC39-T20 A row in the trash gets no invitation and no share, as one that is not there, and an archived one neither, by its own mark or one above it, until it is back", func(t *testing.T) {
+		f := newShareFixture(t, func(spec *ShareRoutesSpec) {
+			order := spec.Shares.Entities["ent-order"]
+			order.Marks = `WITH RECURSIVE up AS (SELECT * FROM order_marks WHERE tenant_id = $1 AND id = ANY($2::text[])
+				UNION SELECT m.* FROM up JOIN order_marks m ON m.tenant_id = $1 AND m.id = up.above) SELECT id, above, false, trashed_at, archived_at FROM up`
+			spec.Shares.Entities["ent-order"] = order
+		})
+		f.exec("CREATE TABLE order_marks (tenant_id text, id text, above text, trashed_at timestamptz, archived_at timestamptz)", "GRANT SELECT ON order_marks TO "+f.roles[0],
+			"INSERT INTO order_marks VALUES ('team', '"+orderOne+"', '"+orderTwo+"'), ('team', '"+orderTwo+"', NULL)")
+		_, secret := f.give(t, "i-0", orderOne)
+		made := f.count("SELECT count(*) FROM stego_share_invitations")
+		for i, c := range []struct {
+			row, column, invited, accepted string
+			status                         int
+		}{
+			{orderOne, "trashed_at", "", "invitation.not_valid", http.StatusNotFound},
+			{orderTwo, "trashed_at", "", "invitation.not_valid", http.StatusNotFound},
+			{orderOne, "archived_at", "row.archived", "row.archived", http.StatusConflict},
+			{orderTwo, "archived_at", "row.archived", "row.archived", http.StatusConflict},
+		} {
+			f.exec("UPDATE order_marks SET " + c.column + " = now() WHERE id = '" + c.row + "'")
+			f.must(t, c.status, c.invited, "ann", invite, "i-"+strconv.Itoa(i+1), shareBody(orderOne, ""))
+			f.must(t, c.status, c.accepted, "bob", accept, "", secret)
+			f.exec("UPDATE order_marks SET " + c.column + " = NULL")
+			if got, n := f.viewers(t, orderOne), f.count("SELECT count(*) FROM stego_share_invitations"); got != "" || n != made {
+				t.Errorf("with %s of %s the viewers are %q and there are %d invitations, want none and %d", c.column, c.row, got, n, made)
+			}
+		}
+		f.must(t, http.StatusOK, "", "bob", accept, "", secret)
+		// The end of a share takes access away only, so it runs in the archive and in the trash.
+		f.exec("UPDATE order_marks SET trashed_at = now(), archived_at = now()")
+		f.must(t, http.StatusOK, "", "ann", end, "e-1", shareBody(orderOne, ofPerson("bob")))
 	})
 
 	t.Run("ST-SUP-RC27-OC39-T06 An acceptance and a move of the sign-in of the person at one time leave a share that its person can open", func(t *testing.T) {
