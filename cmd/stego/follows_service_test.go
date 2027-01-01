@@ -58,6 +58,15 @@ base_path: /api/todo/v1
     fields:
       - {name: folder_id, type: ref, to: Folder}
       - {name: name, type: string, min_length: 1, max_length: 255}
+  - name: Invoice
+    resource_type: invoice
+    permissions: {create: public, read: view, list: view, patch: edit, delete: remove}
+    public_reasons: {create: a new invoice is decided on add of its project through the reference}
+    references:
+      project_id: {relation: project, permission: add}
+    fields:
+      - {name: project_id, type: ref, to: Project}
+      - {name: name, type: string, min_length: 1, max_length: 255}
 collections:
   projects:
     entity: Project
@@ -81,6 +90,10 @@ collections:
   papers:
     entity: Paper
     operations: [create, read, update, patch, delete, list]
+    patchable: [name]
+  invoices:
+    entity: Invoice
+    operations: [create, read, patch, delete, list]
     patchable: [name]
 overrides:
   postgres-adapter: {schema_generation: tables-v1}
@@ -142,12 +155,21 @@ definition paper {
 	permission edit = folder->edit
 	permission remove = folder->remove
 }
+
+definition invoice {
+	relation project: project
+	permission view = project->view
+	permission edit = project->edit
+	permission remove = project->remove
+}
 `
 
 // The checks of testdata/generated_service/check/follows_test.go.
 const (
 	followsHidden = "ST-SUP-RP10-LC79-T01 A built service answers each read, list and write of a removed row and of each row that follows it with 404 or leaves it out, also for a caller with a relationship on that row itself"
 	followsWrites = "ST-SUP-RP10-LC79-T02 A built service creates no row below a removed row and moves none there, also when the row is removed while the request runs"
+	followsDelete = "ST-SUP-RP10-LC79-T03 A built service deletes a row with every row that follows it: all are gone for each caller at once, and then from the tables and from SpiceDB, each with one record of its delete"
+	followsInUse  = "ST-SUP-RP10-LC79-T04 A built service refuses the delete of a row with rows that follow it while another row refers to it, and then changes nothing"
 )
 
 // TestFollows generates the service of followsService, builds it with the pinned Go SDK, and runs the checks of the rows
@@ -165,4 +187,6 @@ func TestFollows(t *testing.T) {
 	output, runErr := runServiceCheck(t, project, "TestFollows", "fingerprint_test.go", "list_test.go", "tree_test.go", "follows_test.go")
 	t.Run(followsHidden, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsHidden) })
 	t.Run(followsWrites, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsWrites) })
+	t.Run(followsDelete, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsDelete) })
+	t.Run(followsInUse, func(t *testing.T) { checkPassed(t, output, runErr, "TestFollows", followsInUse) })
 }

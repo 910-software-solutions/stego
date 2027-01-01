@@ -69,6 +69,20 @@ collections:
   comments:
     entity: Comment
     operations: [read, list, delete]
+  tasks:
+    entity: Task
+    operations: [read, delete]
+  pictures:
+    entity: Picture
+    operations: [read, delete]
+commands:
+  - name: check-task
+    resource_type: task
+    permission: add
+    writes: [Check]
+    resource_member: task_id
+    reads: [Task]
+    fill: check
 `
 
 const followsSchema = `definition user {}
@@ -150,6 +164,7 @@ func TestFollows(t *testing.T) {
 				[]string{`refers to Project by "customer_id"`, "no decision there", "add follows: true"}},
 			{"a row that keeps a follower", "collections:\n", "  - name: Note\n    fields:\n      - {name: picture_id, type: ref, to: Picture, optional: true}\ncollections:\n", picture,
 				[]string{`Note refers to Picture by "picture_id"`, "would keep a row of Picture"}},
+			{"a row that no part of the service writes", "  pictures:\n    entity: Picture\n    operations: [read, delete]\n", "", picture, []string{"no collection, command or worker of the service writes Picture", "add a collection over Picture"}},
 			{"a slot of the delete", "collections:\n", "slots:\n  - {collection: comments, slot: before_delete, gate: [x]}\ncollections:\n", comment, []string{"before_delete of comments", "deleted event"}},
 		} {
 			got := faults(t, change(t, followsService, c.from, c.to), followsSchema)
@@ -165,6 +180,21 @@ func TestFollows(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-DECL-INV130-T E: the drop of an entity whose rows follow another one is refused, and the drop of one that only refers to it is not", func(t *testing.T) {
+		dropped := func(name string) string {
+			service := change(t, followsService, "collections:\n", "  - name: Note\n    fields:\n      - {name: project_id, type: ref, to: Project, optional: true}\ncollections:\n  notes:\n    entity: Note\n    operations: [read]\n")
+			service = change(t, service, "  - name: "+name+"\n", "  - name: "+name+"\n    dropped_by: gone\n")
+			return service + "schema_changes:\n  - {id: gone, kind: drop, entity: " + name + "}\nschema_history:\n  - {change: gone, phase: expand}\n"
+		}
+		if got := faults(t, dropped("Note"), followsSchema); len(got) != 0 {
+			t.Errorf("the drop of Note gives %+v", got)
+		}
+		got := faults(t, dropped("Picture"), followsSchema)
+		if len(got) != 1 || got[0].Path != "entities.Picture.references.comment_id.follows" || !strings.Contains(got[0].Message, "no step takes such an entity away yet; keep Picture") {
+			t.Errorf("the drop of Picture gives %+v", got)
+		}
+	})
+
 	t.Run("ST-DECL-INV130-T C: a way of four references, a circle and a reference of an entity to itself are refused with the way", func(t *testing.T) {
 		four := change(t, followsService, "collections:\n", `  - name: Mark
     resource_type: mark
@@ -174,6 +204,9 @@ func TestFollows(t *testing.T) {
     fields:
       - {name: picture_id, type: ref, to: Picture}
 collections:
+  marks:
+    entity: Mark
+    operations: [read, delete]
 `)
 		got := faults(t, four, followsSchema+"definition mark {\n	relation picture: picture\n	permission view = picture->view\n	permission remove = picture->remove\n}\n")
 		if len(got) != 1 || !strings.Contains(got[0].Message, "Mark to Picture to Comment to Task to Project has 4 such references, and at most 3") {

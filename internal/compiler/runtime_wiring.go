@@ -230,7 +230,7 @@ func (d *runtimeWiringData) trees(svc *types.ServiceDeclaration, pkg func(compon
 		}},
 	}
 	for _, e := range svc.Entities {
-		if e.Tree == nil {
+		if !types.RemovedInSteps(svc.Entities, e) {
 			continue
 		}
 		for _, source := range sources {

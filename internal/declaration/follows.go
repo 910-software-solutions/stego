@@ -51,6 +51,14 @@ func (f follower) fault(category, format string, args ...any) ValidationError {
 func validateFollows(service *types.ServiceDeclaration) []ValidationError {
 	var faults []ValidationError
 	all := followers(service.Entities)
+	for _, e := range service.DroppedEntities {
+		for _, f := range e.Fields {
+			if f.Type == types.FieldTypeRef && e.References[f.Name].Follows {
+				faults = append(faults, ValidationError{Category: "reference", Rule: ruleFollows, Path: fmt.Sprintf("entities.%s.references.%s.follows", e.Name, f.Name), Found: "true",
+					Message: fmt.Sprintf("the drop %s removes %s, whose rows follow %s by the reference %q, and no step takes such an entity away yet; keep %s, and take it from the collections, the commands and the workers so that no caller uses it (ST-DECL-INV130)", e.DroppedBy, e.Name, f.To, f.Name, e.Name)})
+			}
+		}
+	}
 	bound := map[string][]string{}
 	for _, slot := range service.Slots {
 		if c, ok := collectionNamed(service.Collections, slot.Collection); ok && slices.Contains(followsSlots, slot.Slot) {
@@ -86,6 +94,9 @@ func validateFollows(service *types.ServiceDeclaration) []ValidationError {
 		} else if len(way) > types.MaxFollows+1 {
 			fault("the way %s has %d such references, and at most %d are allowed; remove follows from one of them, and delete these rows in a command", strings.Join(way, " to "), len(way)-1, types.MaxFollows)
 		}
+		if !writtenBy(service, f.From.Name) {
+			fault("no collection, command or worker of the service writes %s, so the delete of %s has no code that deletes its rows; add a collection over %s, or remove follows", f.From.Name, f.To.Name, f.From.Name)
+		}
 		if slots := bound[f.From.Name]; len(slots) > 0 {
 			fault("a delete of %s calls no slot of %s, and the declaration binds %s; do this work in the slot of %s or in a worker that takes the deleted event, or remove follows", f.To.Name, f.From.Name, strings.Join(slots, ", "), f.To.Name)
 		}
@@ -107,6 +118,14 @@ func validateFollows(service *types.ServiceDeclaration) []ValidationError {
 		}
 	}
 	return faults
+}
+
+// writtenBy tells whether a part of the service has the code that deletes a row of the entity: a collection over it, or a
+// command or a worker that writes it.
+func writtenBy(service *types.ServiceDeclaration, entity string) bool {
+	return slices.ContainsFunc(service.Collections, func(c types.Collection) bool { return c.Entity == entity }) ||
+		slices.ContainsFunc(service.Commands, func(c types.Command) bool { return slices.Contains(c.Writes, entity) }) ||
+		slices.ContainsFunc(service.Workers, func(w types.Worker) bool { return slices.Contains(w.Writes, entity) })
 }
 
 // followsWay gives the names of the entities on the longest way of references with follows from f upwards, and whether

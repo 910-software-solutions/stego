@@ -1,11 +1,17 @@
 package servicecheck
 
 import (
+	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	v1 "github.com/authzed/authzed-go/proto/authzed/api/v1"
+
+	"github.com/910-software-solutions/stego/registry/runtime/authz"
 )
 
 // made creates a row and gives its ID.
@@ -30,6 +36,25 @@ func (n tree) work(name string) work {
 	w.inner = n.made("/projects/"+w.project+"/folders", `{"name":"`+name+`","parent_id":"`+w.folder+`"}`)
 	w.paper = n.made("/papers", `{"name":"`+name+`","folder_id":"`+w.inner+`"}`)
 	return w
+}
+
+// tuples counts the relationships of a row in SpiceDB.
+func (n tree) tuples(kind, id string) (found int) {
+	n.t.Helper()
+	resourceID, err := authz.ResourceID(n.who.tenant, id)
+	must(n.t, err)
+	stream, err := v1.NewPermissionsServiceClient(n.spice).ReadRelationships(n.t.Context(), &v1.ReadRelationshipsRequest{
+		Consistency:        &v1.Consistency{Requirement: &v1.Consistency_FullyConsistent{FullyConsistent: true}},
+		RelationshipFilter: &v1.RelationshipFilter{ResourceType: kind, OptionalResourceId: resourceID}})
+	must(n.t, err)
+	for {
+		_, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return found
+		}
+		must(n.t, err)
+		found++
+	}
 }
 
 // lists gives each list that holds a row of the project, by its path, with the kind of the row.
@@ -159,5 +184,91 @@ func TestFollows(t *testing.T) {
 		if late != 0 {
 			t.Errorf("%d rows are below a removed project", late)
 		}
+	})
+
+	stored := func(w work) (rows int) {
+		t.Helper()
+		must(t, s.admin.QueryRow(`SELECT (SELECT count(*) FROM projects WHERE id = $1) + (SELECT count(*) FROM tasks WHERE project_id = $1) + (SELECT count(*) FROM folders WHERE project_id = $1)
+ + (SELECT count(*) FROM comments WHERE id = $2) + (SELECT count(*) FROM papers WHERE id = $3)`, w.project, w.comment, w.paper).Scan(&rows))
+		return rows
+	}
+
+	t.Run("ST-SUP-RP10-LC79-T03 A built service deletes a row with every row that follows it: all are gone for each caller at once, and then from the tables and from SpiceDB, each with one record of its delete", func(t *testing.T) {
+		n.t = t
+		gone, kept := n.work("deleted"), n.work("kept too")
+		for kind, id := range map[string]string{"task": gone.task, "comment": gone.comment, "paper": gone.paper} {
+			n.relate(friend, kind, id, "viewer")
+		}
+		// The folder is deleted first and waits for the worker with its rows, and then its project goes.
+		hold, err := s.admin.Begin()
+		must(t, err)
+		defer func() { _ = hold.Rollback() }()
+		_, err = hold.Exec(`SELECT 1 FROM papers WHERE id = $1 FOR UPDATE`, gone.paper)
+		must(t, err)
+		_, err = hold.Exec(`SELECT 1 FROM comments WHERE id = $1 FOR UPDATE`, gone.comment)
+		must(t, err)
+		n.wants("the delete of the folder", n.request(http.MethodDelete, "/projects/"+gone.project+"/folders/"+gone.folder, ""), http.StatusNoContent, "")
+		n.wants("the delete of the project", n.request(http.MethodDelete, "/projects/"+gone.project, ""), http.StatusNoContent, "")
+		if left := stored(gone); left != 6 {
+			t.Fatalf("%d rows are stored, and the check needs all 6 below the deleted project", left)
+		}
+		for _, path := range []string{"/projects/" + gone.project, "/projects/" + gone.project + "/tasks/" + gone.task, "/projects/" + gone.project + "/tasks/" + gone.task + "/comments/" + gone.comment,
+			"/projects/" + gone.project + "/folders/" + gone.inner, "/papers/" + gone.paper} {
+			n.wants("the read of "+path+" after the delete", n.request(http.MethodGet, path, ""), http.StatusNotFound, "")
+			n.by(friend).wants("the read of "+path+" by the friend after the delete", n.by(friend).request(http.MethodGet, path, ""), http.StatusNotFound, "")
+		}
+		for _, path := range []string{"/projects/" + gone.project, "/projects/" + gone.project + "/tasks/" + gone.task, "/projects/" + gone.project + "/folders/" + gone.inner} {
+			n.wants("the second delete of "+path, n.request(http.MethodDelete, path, ""), http.StatusNotFound, "")
+		}
+		if n.listed("/papers", "deleted") || n.listed("/projects", "deleted") {
+			t.Error("a list holds a row of the deleted project")
+		}
+		must(t, hold.Rollback())
+		for deadline := time.Now().Add(60 * time.Second); stored(gone) != 0; time.Sleep(100 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d rows are left 60 seconds after the delete", stored(gone))
+			}
+		}
+		if left := stored(kept); left != 6 {
+			t.Errorf("%d rows of the other project are left, want 6", left)
+		}
+		for kind, id := range map[string]string{"project": gone.project, "task": gone.task, "comment": gone.comment, "folder": gone.folder, "inner": gone.inner, "paper": gone.paper} {
+			var deletes int
+			must(t, s.admin.QueryRow(`SELECT count(*) FROM public.audit_event WHERE resource_id = $1 AND before IS NOT NULL AND after IS NULL`, id).Scan(&deletes))
+			if deletes != 1 {
+				t.Errorf("the audit holds %d deletes of the %s, want one", deletes, kind)
+			}
+		}
+		for deadline := time.Now().Add(60 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			var waiting int
+			must(t, s.admin.QueryRow(`SELECT count(*) FROM stego_outbox.messages WHERE state <> 'done'`).Scan(&waiting))
+			if waiting == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%d messages wait 60 seconds after the removal", waiting)
+			}
+		}
+		for kind, id := range map[string]string{"task": gone.task, "comment": gone.comment, "folder": gone.inner, "paper": gone.paper} {
+			if left := n.tuples(kind, id); left != 0 {
+				t.Errorf("SpiceDB holds %d relationships of the deleted %s", left, kind)
+			}
+		}
+		if n.tuples("paper", kept.paper) == 0 {
+			t.Error("the check finds no relationship of a paper that stays, so it proves nothing")
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC79-T04 A built service refuses the delete of a row with rows that follow it while another row refers to it, and then changes nothing", func(t *testing.T) {
+		n.t = t
+		w := n.work("billed")
+		invoice := n.made("/invoices", `{"name":"billed","project_id":"`+w.project+`"}`)
+		n.wants("the delete of the project with an invoice", n.request(http.MethodDelete, "/projects/"+w.project, ""), http.StatusConflict, "reference.in_use")
+		n.wants("the read of the paper after the refused delete", n.request(http.MethodGet, "/papers/"+w.paper, ""), http.StatusOK, "")
+		mark("projects", "removed_at", w.project, time.Now())
+		n.wants("the create of an invoice for a removed project", n.request(http.MethodPost, "/invoices", `{"name":"late","project_id":"`+w.project+`"}`), http.StatusNotFound, "")
+		mark("projects", "removed_at", w.project, nil)
+		n.wants("the delete of the invoice", n.request(http.MethodDelete, "/invoices/"+invoice, ""), http.StatusNoContent, "")
+		n.wants("the delete of the project", n.request(http.MethodDelete, "/projects/"+w.project, ""), http.StatusNoContent, "")
 	})
 }

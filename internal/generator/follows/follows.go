@@ -5,6 +5,7 @@ package follows
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/910-software-solutions/stego/internal/generator/postgresadapter"
@@ -57,14 +58,14 @@ func (r *Rows) Live(entity, row string) string {
 	return out + r.condition(e, row)
 }
 
-// Held gives the statement that counts the rows of the IDs $2, a text array, in the tenant $1 that a row can follow by
-// the field of the entity: a row with a mark, or below one, is not counted. ok is false for a field that is no reference
-// with follows.
+// Held gives the statement that counts the rows of the IDs $2, a text array, in the tenant $1 that a row can name by the
+// field of the entity: a row with a mark, or below one, is not counted. ok is false for a field that is no reference to an
+// entity that rows follow: the row of another reference, with no follows, would keep the marked row in its table.
 func (r *Rows) Held(entity, field string) (statement string, ok bool) {
 	e := r.entities[entity]
 	for _, f := range e.Fields {
 		to, known := r.entities[f.To]
-		if f.Name != field || f.Type != types.FieldTypeRef || !e.References[f.Name].Follows || !known {
+		if f.Name != field || f.Type != types.FieldTypeRef || !known || f.To == entity || !types.Followed(r.list, f.To) {
 			continue
 		}
 		statement = fmt.Sprintf(`SELECT pg_catalog.count(*) FROM %s AS p WHERE p.%s = $1 AND p."id" = ANY($2::text[]::uuid[]) AND NOT (%s)`, r.table(to), r.tenant, r.marked(to, "p"))
@@ -78,7 +79,80 @@ func (r *Rows) Held(entity, field string) (statement string, ok bool) {
 
 // Above gives each entity whose rows the statements of Live and Held read beside the rows of the entity itself.
 func (r *Rows) Above(entity string) []types.Entity {
-	return r.above(r.entities[entity], map[string]bool{})
+	e, seen := r.entities[entity], map[string]bool{}
+	out := r.above(e, seen)
+	for _, f := range e.Fields {
+		if to, ok := r.entities[f.To]; ok && f.Type == types.FieldTypeRef && f.To != entity && !seen[f.To] && types.Followed(r.list, f.To) {
+			seen[f.To] = true
+			out = append(append(out, to), r.above(to, seen)...)
+		}
+	}
+	return out
+}
+
+// Removal are the statements of a delete that takes the rows below a row with it (command.Removal).
+type Removal struct {
+	// Below are the references by which rows of other entities follow a row of the entity.
+	Below []Follower
+	// Mark and SelectMarked are those of an entity that is no tree, or empty.
+	Mark, SelectMarked string
+	// InUse are the references to the row that do not say that their rows follow it.
+	InUse []Use
+}
+
+// Use is one reference that keeps a row in its table, with the table of a dropped entity (command.Use).
+type Use struct{ Has, Table string }
+
+// Follower is one reference by which rows of Entity follow a row (command.Follower).
+type Follower struct{ Entity, Has, IDs string }
+
+// Removal gives the statements of a delete of a row of the entity, and false for an entity whose rows follow no row and
+// that no row follows. Each statement takes the tenant as $1 and the ID of the row as $2. dropped are the entities that
+// the service drops and whose tables are still there: their rows keep a row that they refer to. Checking permits none of
+// them to follow one (ST-DECL-INV130).
+func (r *Rows) Removal(entity string, dropped []types.Entity) (out Removal, ok bool) {
+	e := r.entities[entity]
+	if !types.Followed(r.list, entity) {
+		return out, types.FollowsRow(e)
+	}
+	for i, from := range slices.Concat(r.list, dropped) {
+		for _, f := range from.Fields {
+			if f.Type != types.FieldTypeRef || f.To != entity || from.Name == entity {
+				continue
+			}
+			rows := fmt.Sprintf(`FROM %s AS c WHERE c.%s = $1 AND c.%s = $2::uuid`, r.table(from), r.tenant, quote(f.ColumnName()))
+			has := "SELECT EXISTS (SELECT 1 " + rows + ")"
+			if !from.References[f.Name].Follows {
+				use := Use{Has: has}
+				if i >= len(r.list) {
+					use.Table = r.table(from)
+				}
+				out.InUse = append(out.InUse, use)
+				continue
+			}
+			top := ""
+			if from.Tree != nil {
+				top = " AND c." + r.parent(from) + " IS NULL"
+			}
+			out.Below = append(out.Below, Follower{Entity: from.Name, Has: has, IDs: `SELECT c."id"::text ` + rows + top + ` ORDER BY c."id" LIMIT $3`})
+		}
+	}
+	if e.Tree == nil {
+		column := quote(types.RemovedColumn)
+		out.Mark = fmt.Sprintf(`UPDATE %s SET %s = now(), "version" = "version" + 1, "updated_time" = now() WHERE %s = $1 AND "id" = $2::uuid AND "version" = $3 AND %s IS NULL`, r.table(e), column, r.tenant, column)
+		out.SelectMarked = fmt.Sprintf(`SELECT "version" FROM %s WHERE %s = $1 AND "id" = $2::uuid AND %s IS NOT NULL`, r.table(e), r.tenant, column)
+	}
+	return out, true
+}
+
+// parent gives the column of the parent of a tree.
+func (r *Rows) parent(e types.Entity) string {
+	for _, f := range e.Fields {
+		if f.Name == e.Tree.Parent {
+			return quote(f.ColumnName())
+		}
+	}
+	return ""
 }
 
 func quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
@@ -157,12 +231,7 @@ func (r *Rows) free(e types.Entity, alias string, level int) string {
 // freeTree gives the condition that no row of the tree above the row in alias has a mark. UNION takes each row once, so
 // the walk ends also when old data holds a circle.
 func (r *Rows) freeTree(e types.Entity, alias string) string {
-	parent := ""
-	for _, f := range e.Fields {
-		if f.Name == e.Tree.Parent {
-			parent = quote(f.ColumnName())
-		}
-	}
+	parent := r.parent(e)
 	return fmt.Sprintf(`NOT EXISTS (WITH RECURSIVE up (id, marked) AS (SELECT %s.%s, false UNION SELECT u.%s, %s FROM up JOIN %s AS u ON u.%s = $1 AND u."id" = up.id WHERE NOT up.marked) SELECT 1 FROM up WHERE up.marked)`,
 		alias, parent, parent, r.marked(e, "u"), r.table(e), r.tenant)
 }

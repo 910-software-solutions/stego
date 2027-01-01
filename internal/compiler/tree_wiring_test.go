@@ -152,6 +152,26 @@ func TestTreeWiring(t *testing.T) {
 			t.Errorf("the wiring of a service with a command alone is\n%s", text)
 		}
 	})
+	t.Run("ST-SUP-RP10-LC79-T05 The worker mode gets each entity whose rows follow others or that others follow, with its table, and no other one", func(t *testing.T) {
+		ref := func(field, to string, follows bool) types.Entity {
+			return types.Entity{Fields: []types.Field{{Name: field, Type: types.FieldTypeRef, To: to}}, EntityAuthorization: types.EntityAuthorization{References: map[string]types.Reference{field: {Permission: "add", Follows: follows}}}}
+		}
+		task, comment, invoice := ref("space_id", "Space", true), ref("task_id", "Task", true), ref("space_id", "Space", false)
+		task.Name, comment.Name, invoice.Name = "Task", "Comment", "Invoice"
+		comment.Fields = append(comment.Fields, types.Field{Name: "scan", Type: types.FieldTypeFile})
+		svc := &types.ServiceDeclaration{Entities: []types.Entity{{Name: "Space"}, task, comment, invoice},
+			Collections: []types.Collection{{Name: "spaces", Entity: "Space"}, {Name: "tasks", Entity: "Task"}, {Name: "invoices", Entity: "Invoice"}},
+			Commands:    []types.Command{{Name: "say", Writes: []string{"Comment"}}}}
+		text := render(t, svc, "example.com/spaces/out/rest-api")
+		for _, want := range []string{
+			"Trees: map[string]command.TreeEntity{\n\t\t\t\t\"Space\":   collectionentities.SpaceEntity,\n\t\t\t\t\"Task\":    collectionentities.TaskEntity,\n\t\t\t\t\"Comment\": commandentities.CommentEntity,\n\t\t\t},",
+			`TreeTables: []string{"spaces", "tasks", "comments"},`, "TreeValues: true",
+		} {
+			if strings.Count(text, want) != 1 {
+				t.Errorf("the wiring does not hold one %s:\n%s", want, text)
+			}
+		}
+	})
 	t.Run("ST-SUP-RP14-LC04-T07 A service with no tree keeps the wiring of a release before", func(t *testing.T) {
 		svc := &types.ServiceDeclaration{Entities: entities(), Collections: []types.Collection{{Name: "spaces", Entity: "Space"}}}
 		before, err := renderRuntimeWiring(runtimeWiringData{API: "example.com/spaces/out/rest-api"})

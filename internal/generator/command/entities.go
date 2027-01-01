@@ -114,7 +114,11 @@ type entity struct {
 	// entities are the entities of the service, among which a sum_limit finds its parent (ST-SUP-RC01-OC19).
 	entities []types.Entity
 	// follows gives the conditions that hide a removed row and the rows that follow it (ST-SUP-RP10-LC79).
-	follows      *follows.Rows
+	follows *follows.Rows
+	// dropped is Relations.dropped.
+	dropped []types.Entity
+	// deleted is Relations.deleted.
+	deleted      func(entity string) string
 	goName       string
 	table        string
 	fields       []*entityField
@@ -233,6 +237,10 @@ type Relations struct {
 	entities []types.Entity
 	// removable holds the names of the entities with a tree in which a delete of a row deletes the rows below it.
 	removable map[string]bool
+	// deleted gives the name of the change event of a deleted row of an entity, for a service with change events.
+	deleted func(entity string) string
+	// dropped are the entities that the service drops and whose tables are still there (gen.Context.DroppedTables).
+	dropped []types.Entity
 	// cleanup holds the names of the entities whose removed rows leave no permission behind (EntitySpec.Cleanup).
 	cleanup map[string]bool
 }
@@ -257,7 +265,7 @@ const (
 func SchemaRelations(ctx gen.Context) (Relations, error) {
 	setting := ctx.Authorization
 	if setting == nil || setting.SchemaPath == "" {
-		return Relations{invariants: ctx.Invariants, entities: ctx.Entities}, nil
+		return Relations{invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables()}, nil
 	}
 	source, ok := ctx.Inputs[setting.SchemaPath]
 	if !ok {
@@ -268,7 +276,7 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 		return Relations{}, fmt.Errorf("command: the schema %q does not compile: %w", setting.SchemaPath, err)
 	}
 	service := &types.ServiceDeclaration{Entities: ctx.Entities, DroppedEntities: ctx.DroppedEntities, Slots: ctx.SlotBindings}
-	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities}
+	relations := Relations{names: map[string][]string{}, tenant: map[string]bool{}, children: optsIn(ctx), invariants: ctx.Invariants, entities: ctx.Entities, deleted: deletedEvent(ctx), dropped: ctx.DroppedTables()}
 	for _, e := range ctx.Entities {
 		if authzschema.NothingBehind(service, schema, e) {
 			if relations.cleanup == nil {
@@ -288,6 +296,14 @@ func SchemaRelations(ctx gen.Context) (Relations, error) {
 		}
 	}
 	return relations, nil
+}
+
+// deletedEvent gives Relations.deleted, or nil for a service with no change events.
+func deletedEvent(ctx gen.Context) func(string) string {
+	if !ChangeEvents(ctx) {
+		return nil
+	}
+	return func(entity string) string { return ChangeEventType(ctx.ServiceName, entity, EventDeleted) }
 }
 
 // withinHeld tells whether the field name of the entity e is the within of a reference: held when a reference of e
@@ -357,7 +373,7 @@ func planEntity(e types.Entity, byName map[string]types.Entity, tenantKey string
 	}
 	p := &entity{decl: e, goName: e.Name, table: tableName(e.Name), resourceType: e.ResourceType,
 		schemaRelations: relations.Of(e.ResourceType), tenant: e.ResourceType != "" && relations.Tenant(e.ResourceType),
-		witnessFields: relations.children, removable: relations.removable[e.Name], cleanup: relations.cleanup[e.Name], invariants: relations.invariants, entities: relations.entities}
+		witnessFields: relations.children, removable: relations.removable[e.Name], cleanup: relations.cleanup[e.Name], invariants: relations.invariants, entities: relations.entities, deleted: relations.deleted, dropped: relations.dropped}
 	// Each caller gives every entity of the service in byName, also one with no relations at hand, such as a list, so no
 	// statement misses a condition.
 	service := slices.Collect(maps.Values(byName))
@@ -621,6 +637,45 @@ func idReader(e *entity, f *entityField) string {
 	return fmt.Sprintf("func(v %s) string { return v.%s }", e.goName, f.goName)
 }
 
+// selectRemoved is the select of a row with no condition on a mark, which a removal reads each row with.
+func (e *entity) selectRemoved(tenantKey string) string {
+	return fmt.Sprintf(`SELECT %s FROM public.%s WHERE %s = $1 AND "id" = $2::uuid`, e.columns(), quote(e.table), quote(tenantKey))
+}
+
+// renderRemoval writes Removal of an entity whose rows follow other ones or that rows of others follow
+// (ST-SUP-RP10-LC79).
+func renderRemoval(w *writer, e *entity, tenantKey string) {
+	removal, ok := e.follows.Removal(e.decl.Name, e.dropped)
+	if !ok {
+		return
+	}
+	w.f("\t// A delete takes the rows below a row with it, by the references with follows (ST-SUP-RP10-LC79).\n\tRemoval: &command.Removal{\n\t\tSelectRemoved: %q,\n", e.selectRemoved(tenantKey))
+	if e.deleted != nil {
+		w.f("\t\tEvent: %q,\n", e.deleted(e.decl.Name))
+	}
+	if len(removal.Below) > 0 {
+		w.f("\t\tBelow: []command.Follower{\n")
+		for _, f := range removal.Below {
+			w.f("\t\t\t{Entity: %q, Has: %q, IDs: %q},\n", f.Entity, f.Has, f.IDs)
+		}
+		w.f("\t\t},\n")
+	}
+	if removal.Mark != "" {
+		w.f("\t\tMark: %q,\n\t\tSelectMarked: %q,\n", removal.Mark, removal.SelectMarked)
+	}
+	if len(removal.InUse) > 0 {
+		w.f("\t\tInUse: []command.Use{\n")
+		for _, use := range removal.InUse {
+			if w.f("\t\t\t{Has: %q", use.Has); use.Table != "" {
+				w.f(", Table: %q", use.Table)
+			}
+			w.f("},\n")
+		}
+		w.f("\t\t},\n")
+	}
+	w.f("\t},\n")
+}
+
 // parentReference is the reference of a tree to the parent row.
 func (e *entity) parentReference() *entityField {
 	for _, f := range e.fields {
@@ -798,6 +853,9 @@ func renderAfterSeal(w *writer, e *entity, tenantKey string) {
 	w.f("\t// The statements after the contract step of each open seal, which the runtime takes once the contract has\n\t// dropped the clear columns (ST-SUP-RP10-LC49).\n")
 	w.f("\tAfterSeal: &command.AfterSeal[%s]{\n\t\tTable: %q,\n\t\tClear: []string{%s},\n\t\tChanges: []string{%s},\n", e.goName, "public."+quote(e.table), strings.Join(clearColumns, ", "), strings.Join(changes, ", "))
 	w.f("\t\tSelect: %q,\n\t\tSelectForUpdate: %q,\n\t\tSelectForDelete: %q,\n\t\tInsert: %q,\n\t\tUpdate: %q,\n", selectRow, forUpdate, forDelete, insert, update)
+	if _, ok := e.follows.Removal(e.decl.Name, e.dropped); ok {
+		w.f("\t\tSelectRemoved: %q,\n", after.selectRemoved(tenantKey))
+	}
 	renderScanValues(w, after, "\t\t")
 	w.f("\t},\n")
 }
@@ -1468,6 +1526,7 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 		w.f("\t// The runtime sets these fields to the caller of a create, and no write changes them (ST-SUP-RP10-LC70).\n\tCaller: []command.CallerField[%s]{\n%s\t},\n", e.goName, strings.Join(callers, ""))
 	}
 	renderTree(w, e, tenantKey)
+	renderRemoval(w, e, tenantKey)
 	w.f("}))\n\n")
 	w.f("// %sRepository gives the repository of %s of a command handle; the handle refuses an entity that its command does\n// not declare it writes.\n", e.goName, e.decl.Name)
 	if e.resourceType == "" {

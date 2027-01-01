@@ -1462,3 +1462,15 @@ const SQLDatabase Resource = "sql-database"
 // OptionalSQLDatabase supplies the process pool, or nil when no consumed
 // constructor requires a database. It does not create a database dependency.
 const OptionalSQLDatabase Resource = "optional-sql-database"
+
+// DroppedTables gives the dropped entities whose table this release still has: a drop takes the table away at its
+// contract step (ST-SUP-RC01-OC34).
+func (c Context) DroppedTables() []types.Entity {
+	var out []types.Entity
+	for _, e := range c.DroppedEntities {
+		if !slices.ContainsFunc(c.SchemaHistory, func(s types.SchemaStep) bool { return s.Change == e.DroppedBy && s.Phase == "contract" }) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
