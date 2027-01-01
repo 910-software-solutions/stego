@@ -244,7 +244,8 @@ const searchLimit = 1000
 // the first page, which each later page sends again unchanged, because SpiceDB binds the consistency into the cursor.
 // Each result has its own cursor, so the next page starts at the first result that this page did not take. The
 // results of a later page are then filtered with one CheckBulkPermissions call at the request's consistency, which the
-// handle sets at the floor of that page, so a later page is in force at the current floor (ST-SUP-RP06-LC05).
+// handle sets at the floor of that page, so a later page is in force at the current floor (ST-SUP-RP06-LC05). A resource
+// of another tenant than request.Tenant is counted in Dropped and never in that call.
 func (s *SpiceDB) Search(ctx context.Context, request SearchRequest) (SearchResult, error) {
 	lookupConsistency := request.Consistency
 	cursor, first, later := request.Page.Token.CursorFor(spiceDBName)
@@ -301,7 +302,11 @@ func (s *SpiceDB) Search(ctx context.Context, request SearchRequest) (SearchResu
 		if response.GetPermissionship() != v1.LookupPermissionship_LOOKUP_PERMISSIONSHIP_HAS_PERMISSION {
 			continue
 		}
-		result.Resources = append(result.Resources, Resource{Type: request.ResourceType, ID: response.GetResourceObjectId()})
+		if _, err := keyIn(request.Tenant, response.GetResourceObjectId()); err != nil && !request.Tenant.IsZero() {
+			result.Dropped++
+		} else {
+			result.Resources = append(result.Resources, Resource{Type: request.ResourceType, ID: response.GetResourceObjectId()})
+		}
 		if response.GetLookedUpAt() != nil {
 			if result.Token, err = tokenOf(response.GetLookedUpAt()); err != nil {
 				return SearchResult{}, err

@@ -475,7 +475,7 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 		return SearchResult{}, err
 	}
 	request := SearchRequest{Subject: h.principal.subject, Action: Action{Name: action}, ResourceType: resourceType,
-		Context: c, Consistency: atFloor(floor, Token{}), Page: page}
+		Context: c, Consistency: atFloor(floor, Token{}), Page: page, Tenant: h.tenant}
 	var filled SearchResult
 	for range maxSearchCalls {
 		if page.Limit > 0 {
@@ -511,7 +511,7 @@ func (h *Handle) Search(ctx context.Context, action, resourceType string, c Cont
 // (ST-SUP-RP06-LC22).
 func (r *Runtime) mapSearch(ctx context.Context, t tenant.Tenant, resourceType string, result SearchResult) SearchResult {
 	mapped := SearchResult{Next: result.Next, Token: result.Token}
-	var dropped int64
+	dropped := int64(result.Dropped)
 	for _, resource := range result.Resources {
 		key, err := keyIn(t, resource.ID)
 		if err != nil || resource.Type != resourceType {
