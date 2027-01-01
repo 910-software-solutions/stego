@@ -288,8 +288,7 @@ the sign-in. Dex 2.46.0 gives no sound `auth_time`: do not count on it for this.
 ### The routes of the members
 
 Each route but the acceptance and `my-account/recover` takes `Stego-Tenant`. Each
-`POST` but these two takes an `Idempotency-Key`. One caller can give at most 10
-secrets in a minute to these two. No route is of the operator.
+`POST` but these two takes an `Idempotency-Key`. No route is of the operator.
 
 | Route | What it does | Recent sign-in |
 |---|---|---|
@@ -312,6 +311,7 @@ secrets in a minute to these two. No route is of the operator.
 | 409 `member.exists` | The caller is a member already. The invitation stays open for another person. |
 | 409 `member.limit`, `invitation.limit` | The tenant or the person has as many as it may. |
 | 401 `auth.sign_in_not_recent` | The sign-in of the caller is too old. |
+| 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. This limit holds in each mode of the rate limits. |
 
 ### Build an invitation in your app
 
@@ -524,6 +524,7 @@ Rules:
 | 409 `account.not_recoverable` | The person is in another tenant too, or holds a permission of the whole service. |
 | 409 `account.sign_in_taken` | The new sign-in opens another account that is in use. Accounts are never merged. |
 | 409 `account.sign_in_limit` | The account has 10 sign-ins. Make a recovery with `end_others`. |
+| 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. |
 
 ## What the service keeps
 

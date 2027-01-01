@@ -120,21 +120,18 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	}
 	restore := operation("Add the sign-in of the caller to the account of a recovery", "recoverMyAccount", true, "200", object([]string{"tenant_id", "account"},
 		map[string]openAPISchema{"tenant_id": {Type: "string"}, "account": {Type: "string", Format: "uuid", Description: "The account that the sign-in opens now"}}), map[string]string{
-		"409": "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use, account.sign_in_limit, the account has as many sign-ins as it may, or account.not_recoverable"})
+		"409": "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use, account.sign_in_limit, the account has as many sign-ins as it may, or account.not_recoverable",
+		"429": acceptLimitText})
 	restore.Responses["404"] = openAPIResponse{Description: "Not found: problem code recovery.not_valid, the one answer to each secret that gives back no account"}
 	restore.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
 		"secret": {Type: "string", Format: "password", WriteOnly: true, Sensitive: true, Description: "The secret of the recovery. It goes in the body only, never in a path or a query"}}))}
 	accept := operation("Accept an invitation and become a member of its tenant", "acceptTenantInvitation", false, "200", one, map[string]string{
-		"409": "Conflict: problem code member.exists, the caller is a member already, or member.limit, the tenant or the caller has as many members or tenants as it may; the invitation stays open"})
+		"409": "Conflict: problem code member.exists, the caller is a member already, or member.limit, the tenant or the caller has as many members or tenants as it may; the invitation stays open",
+		"429": acceptLimitText})
 	accept.Responses["404"] = openAPIResponse{Description: "Not found: problem code invitation.not_valid, the one answer to each secret that admits the caller to nothing"}
 	accept.Parameters = []openAPIParam{preferParam("wait=N: wait at most N seconds until the grants of the caller are written (RFC 7240)")}
 	accept.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
 		"secret": {Type: "string", Format: "password", WriteOnly: true, Sensitive: true, Description: "The secret of the invitation. It goes in the body only, never in a path or a query"}}))}
-	// A fixed limit of these two routes, which holds in each mode of the limits.
-	for _, op := range []openAPIOperation{accept, restore} {
-		op.Responses["429"] = openAPIResponse{Description: "Too many requests: problem code rate.caller_limited, a caller gives at most 10 secrets in a minute",
-			Headers: map[string]openAPIHeader{"Retry-After": {Description: "The seconds after which to send the request again", Schema: openAPISchema{Type: "integer"}}}}
-	}
 	return tenant, map[string]map[string]openAPIOperation{base + tenancy.AcceptInvitationPath: {"post": accept},
 		base + tenancy.RecoverAccountPath: {"post": restore}}
 }
@@ -143,3 +140,6 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 func preferParam(description string) openAPIParam {
 	return openAPIParam{Name: "Prefer", In: "header", Description: description, Schema: openAPISchema{Type: "string"}}
 }
+
+// acceptLimitText describes the fixed limit of each caller on the acceptance of an invitation.
+const acceptLimitText = "Too many requests: problem code rate.caller_limited, the caller tried more than 10 secrets in a minute"

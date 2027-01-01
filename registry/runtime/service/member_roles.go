@@ -68,13 +68,19 @@ func (m *MemberRoles) check(p *Provisioning) error {
 	return nil
 }
 
-// serve makes the routes of the members on the command runtime of the provisioning.
+// serve makes the routes of the members on the command runtime of the provisioning, and fixes the limit of the acceptance.
 func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 	recent, err := authn.NewRecentSignIn(m.SignInWithin, m.SignInProof, svc.parts.ProblemType)
 	if err != nil {
 		return nil, fmt.Errorf("service: the sign-in of the members: %w", err)
 	}
 	p := svc.parts.Provisioning
+	if err := svc.door.fixAccept("accept-invitation", p.memberRoute(AcceptInvitationPath)); err != nil {
+		return nil, err
+	}
+	if err := svc.door.fixAccept("recover-account", p.memberRoute(RecoverAccountPath)); err != nil {
+		return nil, err
+	}
 	free, err := svc.freeAccount(p)
 	if err != nil {
 		return nil, err
