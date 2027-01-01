@@ -369,10 +369,11 @@ func asFunctionOwner(ctx context.Context, tx *sql.Tx, m Migration, owner, schema
 // rewriteBodies writes the schema stego in place of public before each name of names in the body of each function of
 // the runtime, such as stego_schema.backfill_checkpoint, which no later text of the job makes again. The definition
 // comes from the catalog, so the function keeps its search path, its security and its owner, and CREATE OR REPLACE
-// keeps its rights.
+// keeps its rights. A function in the schema stego names no other schema public than the one it was in, so its texts
+// 'public' and '"public"', from which it builds a statement, change too.
 func rewriteBodies(ctx context.Context, tx *sql.Tx, m Migration, names []string) error {
 	old := publicNames(names)
-	rows, err := tx.QueryContext(ctx, `SELECT pg_catalog.quote_ident(n.nspname), r.rolname::text, pg_catalog.pg_get_functiondef(p.oid)
+	rows, err := tx.QueryContext(ctx, `SELECT pg_catalog.quote_ident(n.nspname), n.nspname = $1, r.rolname::text, pg_catalog.pg_get_functiondef(p.oid)
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
 WHERE (n.nspname = $1 OR pg_catalog.starts_with(n.nspname, $2)) AND p.prokind = 'f' AND r.rolname = ANY(pg_catalog.string_to_array($3, ',')) AND pg_catalog.strpos(p.prosrc, 'public') > 0
 ORDER BY p.oid`, runtimeschema.Schema, runtimeschema.Prefix, strings.Join(functionOwners(m), ","))
@@ -384,10 +385,15 @@ ORDER BY p.oid`, runtimeschema.Schema, runtimeschema.Prefix, strings.Join(functi
 	var changed []definition
 	for rows.Next() {
 		var d definition
-		if err := rows.Scan(&d.schema, &d.owner, &d.text); err != nil {
+		var own bool
+		if err := rows.Scan(&d.schema, &own, &d.owner, &d.text); err != nil {
 			return err
 		}
-		if text := old.ReplaceAllString(d.text, runtimeschema.Schema+".$1"); text != d.text {
+		text := old.ReplaceAllString(d.text, runtimeschema.Schema+".$1")
+		if own {
+			text = strings.NewReplacer("'public'", "'"+runtimeschema.Schema+"'", `'"public"'`, `'"`+runtimeschema.Schema+`"'`).Replace(text)
+		}
+		if text != d.text {
 			d.text = text
 			changed = append(changed, d)
 		}

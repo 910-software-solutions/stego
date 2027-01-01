@@ -122,7 +122,10 @@ name: postgres-adapter
 # Version 7.4.0 makes the columns, the indexes and the job of the trash and the archive (ST-DECL-INV128), the columns of
 # the rows that follow another one (ST-DECL-INV130), and the schema changes of the kinds trash, archive, follows and
 # unfollows (ST-SUP-RC01-OC61). It needs runtime v0.271.0.
-version: 7.4.0
+# Version 7.5.0 names the schema stego for the tables of the runtime, takes an entity whose table has the name of one of
+# them, and reads the setting of the move of an older database (ST-SUP-RP14-LC29). It needs a runtime version after
+# v0.271.0.
+version: 7.5.0
 stage: ga
 output_namespace: internal/storage
 
@@ -206,6 +209,14 @@ environment:
     one_of: migration-database-url
     read_by_mode: migrate
     example: "/etc/stego/database-owner/url"
+  - name: STEGO_MIGRATION_MOVE_TABLES
+    type: boolean
+    required: false
+    default: "0"
+    description: "Set to 1 to let the migration job move the tables of stego from the schema public to the schema stego, for a database of a release before the schema stego. Stop the service first. On any other database it changes nothing."
+    secret: false
+    read_by_mode: migrate
+    allowed: {values: ["0", "1"]}
   - name: STEGO_WORKER_DATABASE_URL
     read_by_mode: worker
     type: string

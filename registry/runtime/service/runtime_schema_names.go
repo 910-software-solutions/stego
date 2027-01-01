@@ -56,7 +56,7 @@ var publicTables = []publicTable{
 var publicFunctions = []string{
 	"audit_boundary_guard", "audit_create_partition", "audit_maintain", "audit_reject_change",
 	"audit_sink_maintain", "authz_revocation_state", "authz_revocation_tuple_check",
-	"idempotency_close_guest_answers", "idempotency_keys_purge", "stego_accept", "stego_accept_to_row",
+	"idempotency_guest_close", "idempotency_guest_keys", "idempotency_keys_purge", "stego_accept", "stego_accept_to_row",
 	"stego_account_exists", "stego_account_of", "stego_add_member", "stego_admin_again", "stego_admit",
 	"stego_alone", "stego_any_sign_in", "stego_attach_sign_in", "stego_block_join", "stego_claim_refuse",
 	"stego_claims_of", "stego_company_member", "stego_company_sign_in_of", "stego_detach_sign_in",
