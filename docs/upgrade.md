@@ -787,6 +787,8 @@ a large database. Do the steps in this order:
    `public.audit_event` becomes `stego.audit_event`. A login of your own also
    needs `GRANT USAGE ON SCHEMA stego TO <login>` after the move. Its grants on
    the tables stay.
+   Do the same for a replication or a change stream that names the schema
+   `public`.
 2. Make a backup of the database, and make sure that you can restore it. See
    [Restore from a backup](operations.md#restore-from-a-backup).
 3. Scale each Deployment of the service to zero, and wait until its pods are
