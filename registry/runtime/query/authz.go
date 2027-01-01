@@ -412,8 +412,8 @@ func (b *boundWarning) warn(ctx context.Context, entity string) {
 // A list of a guest never pages the table, because the pages would tell how many rows of the tenant they may not view. Over
 // MaxSearchKeys or MaxGuestForeignResults it fails with ErrGuestList (ST-SUP-RP11-LC31).
 //
-// Each page after the first one needs the place of a long search (searchPlace), which the search holds until it ends, and
-// so does the first page when the last search of the list was long. It tells whether the search had more than one page:
+// The search takes a place of the person for the entity, and before its second page a shared one, and holds both until it
+// ends (searchTurn). It tells whether the search had more than one page:
 // between its first page and its end a removal can land, so the list decides the rows of such a search again.
 func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) {
 	c := r.core
@@ -423,31 +423,28 @@ func (r *Repository[T]) searchKeys(ctx context.Context) ([]string, bool, error) 
 		most = MaxGuestForeignResults
 	}
 	seen, foreign, abandoned := map[string]bool{}, 0, false
-	place := func() {}
-	defer func() { place() }()
+	turn := &searchTurn{core: c, entity: e}
+	defer turn.end()
+	if err := turn.own(ctx); err != nil {
+		return nil, false, err
+	}
 	var noPlace error
-	list := longList{person: c.principal.Subject().String(), entity: e.spec.Name}
-	pages, known := 0, c.longLists.known(list)
+	pages := 0
 	keys, err := r.keysOf(ctx, []string{}, func(page authz.Page) (authz.SearchResult, error) {
 		if foreign >= most {
 			abandoned = true
 			return authz.SearchResult{}, errStopSearch
 		}
 		pages++
-		if pages == 1 && known || pages == 2 && !known {
-			give, err := c.searchPlace(ctx, e)
-			if err != nil {
+		if pages == 2 {
+			if err := turn.shared(ctx); err != nil {
 				noPlace = err
 				return authz.SearchResult{}, errStopSearch
 			}
-			place = give
 		}
 		// Each step reads one page of the provider, so a search of other tenants' rows alone comes back here too.
 		page.Single = true
 		found, err := c.authz.Search(ctx, r.permission(), e.spec.ResourceType, nil, page)
-		if pages == 1 {
-			c.longLists.set(list, err != nil && !errors.Is(err, authz.ErrNoSearch) || ctx.Err() != nil || !found.Next.IsZero())
-		}
 		foreign += found.Dropped
 		found.Keys = slices.DeleteFunc(found.Keys, func(key string) bool {
 			again := seen[key]

@@ -4,8 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"maps"
-	"sync"
+	"math"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -15,11 +14,11 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
-// A long search is a resource search that is not at its end after its first page. Each later page of it costs the
-// provider much, and one person can start many at once, so they take places (ST-SUP-RP11-LC32): one for each person, and
-// a few for all persons of the process, which Share gives in turn. A search of one page, which is nearly each one, takes
-// none. The first page of a long search costs more than a whole short one, so a person whose last search of an entity was
-// long takes the place before the first page of the next one (longLists).
+// A resource search costs the provider much, and one person can start many at once, so the searches take places
+// (ST-SUP-RP11-LC32). Each search takes one of the listsAtOnce places of its person for its entity: so the lists of one
+// entity that one person runs at one time read a few at once, and never wait for another person. A long search, which is not at its end after
+// its first page, also takes one of a few shared places before its second page. A person has at most one of these, and the
+// persons get them in turn.
 
 // maxLongSearches is the most long searches of a process at one time.
 const maxLongSearches = 8
@@ -43,49 +42,13 @@ func longSearches(open int) *limit.Share {
 	return limit.NewShare(places, 1)
 }
 
-// longLists remembers the lists whose last search was long or did not end, each by its person and its entity, for
-// longListFor after that search, in memory only and at most maxLongLists of them. A nil one remembers nothing.
-type longLists struct {
-	mu    sync.Mutex
-	until map[longList]time.Time
-}
+// listsAtOnce is the most searches of one entity that one person runs at one time in a process. A program that lists with
+// one account from many requests at once gets through about so many times the lists that one place lets through. With 4, a
+// read of another person sometimes took more than half a second beside 5 persons with many rows.
+const listsAtOnce = 3
 
-type longList struct{ person, entity string }
-
-const (
-	longListFor  = time.Minute
-	maxLongLists = 10_000
-)
-
-// known tells whether the last search of the list was long.
-func (l *longLists) known(list longList) bool {
-	if l == nil {
-		return false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return time.Now().Before(l.until[list])
-}
-
-// set records whether the last search of the list was long. A full table drops what is over and then takes no new list.
-func (l *longLists) set(list longList, long bool) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !long {
-		delete(l.until, list)
-		return
-	}
-	now := time.Now()
-	if len(l.until) >= maxLongLists {
-		maps.DeleteFunc(l.until, func(_ longList, until time.Time) bool { return now.After(until) })
-	}
-	if _, held := l.until[list]; held || len(l.until) < maxLongLists {
-		l.until[list] = now.Add(longListFor)
-	}
-}
+// listPlaces gives each person listsAtOnce places for each entity, for the searches of a process.
+func listPlaces() *limit.Share { return limit.NewShare(math.MaxInt32, listsAtOnce) }
 
 // connection is the transaction of a query, with the place of its tenant that it needs.
 type connection struct {
@@ -125,31 +88,59 @@ func (c connection) end() {
 	c.give()
 }
 
-// searchPlace takes the place of a long search of the principal and gives the function that gives it back. A search that
-// must wait holds no connection for that time (pause).
-func (c *core) searchPlace(ctx context.Context, e *entity) (func(), error) {
-	person := c.principal.Subject().String()
-	if give := c.searches.Try(person, 1); give != nil {
-		return give, nil
+// searchTurn is what one search holds of the places: first one of its person for its entity, and then a shared one.
+// Both waits together end within limit.MaxWait.
+type searchTurn struct {
+	core   *core
+	entity *entity
+	until  time.Time
+	gives  []func()
+}
+
+// own takes a place of the person for the entity. A search that holds it delays only the same list of the same person.
+func (s *searchTurn) own(ctx context.Context) error {
+	return s.take(ctx, s.core.lists, s.person()+"\x00"+s.entity.spec.Name)
+}
+
+// shared takes one of the places of all persons.
+func (s *searchTurn) shared(ctx context.Context) error {
+	return s.take(ctx, s.core.searches, s.person())
+}
+
+func (s *searchTurn) person() string { return s.core.principal.Subject().String() }
+
+// end gives back what the search holds.
+func (s *searchTurn) end() {
+	for _, give := range s.gives {
+		give()
 	}
-	var give func()
-	err := c.pause(ctx, func() (err error) {
-		give, err = c.searches.Take(ctx, person)
-		if errors.Is(err, limit.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
+}
+
+// take takes a place of share for holder. A search that must wait holds no connection for that time (pause).
+func (s *searchTurn) take(ctx context.Context, share *limit.Share, holder string) error {
+	c := s.core
+	if give := share.Try(holder, 1); give != nil {
+		s.gives = append(s.gives, give)
+		return nil
+	}
+	if s.until.IsZero() {
+		s.until = time.Now().Add(limit.MaxWait)
+	}
+	err := c.pause(ctx, func() error {
+		wait, cancel := context.WithDeadline(ctx, s.until)
+		defer cancel()
+		give, err := share.Take(wait, holder)
+		if err == nil {
+			s.gives = append(s.gives, give)
+		} else if errors.Is(err, limit.ErrBusy) || errors.Is(err, context.DeadlineExceeded) {
 			return ErrSearchBusy
 		}
 		return err
 	})
-	if err != nil {
-		if give != nil {
-			give()
-		}
-		if errors.Is(err, ErrSearchBusy) && c.searchBusy != nil {
-			c.searchBusy.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", e.spec.Name)))
-		}
-		return nil, err
+	if errors.Is(err, ErrSearchBusy) && c.searchBusy != nil {
+		c.searchBusy.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", s.entity.spec.Name)))
 	}
-	return give, nil
+	return err
 }
 
 // pause runs wait while the query holds no connection of the pool and no place of its tenant: it ends the transaction,
