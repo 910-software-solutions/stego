@@ -541,8 +541,8 @@ func TestSchemaEvolution(t *testing.T) {
 				t.Fatalf("stego plan --base v1 of v2 does not list %q:\n%s", line, plan)
 			}
 		}
-		if refused := e.plans["undeclared plan"]; e.plans["undeclared plan error"] == "" || !strings.Contains(refused, "rename") || e.plans["undeclared status"] != " M service.yaml\n" {
-			t.Fatalf("the plan of a head that renames email with no schema change exits with %q, leaves %q, and says:\n%s\nwant a refusal that names a schema change of kind rename, and nothing written",
+		if refused := e.plans["undeclared plan"]; e.plans["undeclared plan error"] == "" || !strings.Contains(refused, "write id: email on the line of its new name") || e.plans["undeclared status"] != " M service.yaml\n" {
+			t.Fatalf("the plan of a head that renames email with no schema change exits with %q, leaves %q, and says:\n%s\nwant a refusal that tells the author to write the id of email on its new name, and nothing written",
 				e.plans["undeclared plan error"], e.plans["undeclared status"], refused)
 		}
 		result(t, "ST-GEN-UC12-FL-T")
