@@ -598,10 +598,23 @@ func (e *entity) unmarkedStatement(columns string) string {
 
 // rowStatement gives the statement of Get for the row id, and its arguments after the tenant.
 func (e *entity) rowStatement(id string) (string, []any) {
+	return e.rowColumnsStatement(e.selectList), e.rowArguments(id)
+}
+
+// rowColumnsStatement gives the statement that reads columns of the one row of rowArguments, when a read finds it.
+func (e *entity) rowColumnsStatement(columns string) string {
 	if e.spec.Tree != nil {
-		return e.unmarkedStatement(e.selectList), []any{id, e.spec.Tree.MaxDepth + 1}
+		return e.unmarkedStatement(columns)
 	}
-	return "SELECT " + e.selectList + " FROM " + e.table + " WHERE " + TenantColumn + " = $1 AND " + e.spec.Key + " = $2" + e.live(""), []any{id}
+	return "SELECT " + columns + " FROM " + e.table + " WHERE " + TenantColumn + " = $1 AND " + e.spec.Key + " = $2" + e.live("")
+}
+
+// rowArguments gives the arguments of rowColumnsStatement after the tenant, from $2.
+func (e *entity) rowArguments(id string) []any {
+	if e.spec.Tree != nil {
+		return []any{id, e.spec.Tree.MaxDepth + 1}
+	}
+	return []any{id}
 }
 
 // pathStatement gives the statement of Path: the row $2 and the rows above it, from the row upwards, and no row when

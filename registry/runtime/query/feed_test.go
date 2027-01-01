@@ -296,6 +296,67 @@ func TestFeed(t *testing.T) {
 		}
 	})
 
+	t.Run("ST-SUP-RC20-OC70-T24 A row below a deleted row of its tree has no activity and no viewers from the delete on, also for who had a permission on it, and only the tenant-wide permission shows the activity", func(t *testing.T) {
+		for _, afterDelete := range []string{"see_deleted", ""} {
+			e := newFeedEnv(t, nil)
+			// The notes form a tree: one is the top, and two is below it.
+			e.insert(t, "ALTER TABLE app.notes ADD COLUMN parent uuid, ADD COLUMN tree_removed_at timestamptz")
+			tree, err := NewEntity(Spec{Name: "Note", Schema: "app", Table: "notes", Key: "id", Columns: []string{"id", "folder", "title", "parent"},
+				ResourceType: "note", ReadPermission: "view", ListPermission: "view", ValidID: ValidUUID,
+				Types: map[string]ColumnType{"id": ColumnText, "folder": ColumnText, "title": ColumnText, "parent": ColumnText},
+				Tree:  &Tree{Parent: "parent", Removed: "tree_removed_at", MaxDepth: 4, MaxRows: 100}},
+				func(r Row) (note, error) { id, err := r.Text("id"); return note{ID: id}, err })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e.feed, err = NewFeed(tree, FeedSpec{Activity: "see_history", Viewers: "see_viewers", AfterDelete: afterDelete, ServiceType: "service", ServiceName: "shop",
+				Fields: []FeedField{{"title", "heading"}}}); err != nil {
+				t.Fatal(err)
+			}
+			e.activity, e.viewers = mustQuery(t, "activity", tree), mustQuery(t, "viewers", tree)
+			e.note(t, "t1", noteOne, folderA)
+			e.note(t, "t1", noteTwo, folderA)
+			e.insert(t, "UPDATE app.notes SET parent = $1 WHERE id = $2", noteOne, noteTwo)
+			for _, id := range []string{noteOne, noteTwo} {
+				e.record(t, "t1", id, "user:kim", "create", nil, state(folderA, "a"))
+				e.insert(t, "INSERT INTO stego_viewers.entries VALUES ('t1', 'note', $1, 'user:kim', now(), now())", id)
+				for _, p := range []string{"view", "see_history", "see_viewers"} {
+					e.grant(t, p, "t1", "note", id, "user:lee")
+				}
+			}
+			e.grant(t, "see_deleted", "t1", "service", "shop", "user:admin")
+			for _, id := range []string{noteOne, noteTwo} {
+				activity, err := e.readActivity(t, "t1", "user:lee", FeedRequest{ID: id, Within: within(folderA)})
+				viewers, errViewers := e.readViewers(t, "t1", "user:lee", FeedRequest{ID: id, Within: within(folderA)})
+				if err != nil || errViewers != nil || len(activity.Items) != 1 || len(viewers.Items) != 1 {
+					t.Fatalf("before the delete the feeds of %s gave %d and %d entries, %v, %v", id, len(activity.Items), len(viewers.Items), err, errViewers)
+				}
+			}
+			// The delete of the top marks it, and its relationships and the row below stay until the worker removed them.
+			e.insert(t, "UPDATE app.notes SET tree_removed_at = now() WHERE id = $1", noteOne)
+			for _, id := range []string{noteOne, noteTwo} {
+				e.decisions()
+				if _, err := e.readActivity(t, "t1", "user:lee", FeedRequest{ID: id}); !errors.Is(err, ErrNotFound) {
+					t.Errorf("the activity of %s below the deleted row gave %v, want not found", id, err)
+				}
+				if _, err := e.readViewers(t, "t1", "user:lee", FeedRequest{ID: id}); !errors.Is(err, ErrNotFound) {
+					t.Errorf("the viewers of %s below the deleted row gave %v, want not found", id, err)
+				}
+				first := on("see_history", "t1", id)
+				if afterDelete != "" {
+					first = service("t1")
+				}
+				if decided := e.decisions(); !slices.Equal(decided, []string{first, on("see_viewers", "t1", id)}) {
+					t.Errorf("the decisions on %s are %v, want the two of a row that is not there", id, decided)
+				}
+				page, err := e.readActivity(t, "t1", "user:admin", FeedRequest{ID: id})
+				if afterDelete != "" && (err != nil || len(page.Items) != 1) || afterDelete == "" && !errors.Is(err, ErrNotFound) {
+					t.Errorf("the activity of %s for one with the permission after a delete gave %d entries, %v, with the permission %q named", id, len(page.Items), err, afterDelete)
+				}
+			}
+		}
+	})
+
 	t.Run("ST-SUP-RC20-OC70-T20 The erased viewers of a row are given only on the tenant-wide permission that the entity names, after one decision, and the list never holds them", func(t *testing.T) {
 		e := newFeedEnv(t, nil)
 		e.note(t, "t1", noteOne, folderA)
