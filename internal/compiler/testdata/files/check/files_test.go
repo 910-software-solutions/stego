@@ -267,11 +267,22 @@ func start(t *testing.T, extra ...string) *service {
 	must(t, err)
 	t.Cleanup(func() { conn.Close() })
 	s.operator = s.as(t, "operator", "")
-	_, err = v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
+	// The floor is raised to the relation under its lock, as the relay of the service does, so each check sees it.
+	tx, err := s.admin.Begin()
+	must(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	must(t, err)
+	written, err := v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 		Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "service", ObjectId: strings.ReplaceAll(strings.TrimSuffix(stegoruntime.RuntimeRole, "_runtime"), "_", "-")}, Relation: "operator",
 			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: s.operator.subject}}}}}})
 	must(t, err)
+	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
+	must(t, err)
+	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	must(t, err)
+	must(t, tx.Commit())
 	return s
 }
 

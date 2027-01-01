@@ -47,8 +47,10 @@ func TestRoles(t *testing.T) {
 			claims["email"], claims["email_verified"] = sub+"@"+company, true
 		}
 	}
-	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
-	f.eventually("the grant to open a tenant", func() bool { return f.open(f.b, "zoe").status == http.StatusCreated })
+	f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
+	if a := f.open(f.b, "zoe"); a.status != http.StatusCreated {
+		t.Fatalf("the opening of zoe answered %d %s", a.status, a.text)
+	}
 	opened := f.open(f.a, "ann", "Prefer: wait=20")
 	if opened.status != http.StatusCreated {
 		t.Fatalf("the opening answered %d %s", opened.status, opened.text)
@@ -281,7 +283,7 @@ func TestRoles(t *testing.T) {
 		if left() < 2 {
 			t.Fatalf("before the retire the members hold %d roles", left())
 		}
-		f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
+		f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
 		f.eventually("the retire", func() bool {
 			return f.send(f.a, "op", http.MethodPost, "/stego/tenants/"+crew+"/retire", "").status == http.StatusOK
 		})

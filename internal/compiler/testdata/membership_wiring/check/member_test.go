@@ -60,9 +60,11 @@ func (f *fixture) setAdmins(base, sub, id string, people ...string) answer {
 
 func TestMembers(t *testing.T) {
 	f := start(t)
-	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
-	f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
-	f.eventually("the grant to open a tenant", func() bool { return f.open(f.b, "zoe").status == http.StatusCreated })
+	f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "opener", "*")
+	f.settle(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", f.subject("op"))
+	if a := f.open(f.b, "zoe"); a.status != http.StatusCreated {
+		t.Fatalf("the opening of zoe answered %d %s", a.status, a.text)
+	}
 	tenantID := func(sub string) string {
 		t.Helper()
 		a := f.open(f.a, sub, "Prefer: wait=20")
