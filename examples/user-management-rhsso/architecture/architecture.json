@@ -102,7 +102,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -221,7 +221,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -736,7 +736,7 @@
     {
       "id": "component:spicedb-authz",
       "name": "spicedb-authz",
-      "version": "1.10.0",
+      "version": "1.9.0",
       "stage": "ga",
       "layer": "authentication",
       "flow_part": "Asks SpiceDB whether the caller holds the permission of the operation.",
@@ -764,7 +764,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "architecture"
         }
       }
@@ -885,7 +885,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "provides"
         }
       }
@@ -901,7 +901,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "provides"
         }
       }
@@ -1795,7 +1795,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -1939,7 +1939,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2083,7 +2083,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2282,7 +2282,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2492,7 +2492,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2689,7 +2689,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -2833,7 +2833,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3043,7 +3043,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3195,7 +3195,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3405,7 +3405,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3604,7 +3604,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3790,7 +3790,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -3934,7 +3934,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "architecture"
             }
           }
@@ -4057,7 +4057,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -4073,7 +4073,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -4090,7 +4090,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -4242,7 +4242,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -4293,7 +4293,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "needs"
         }
       }
@@ -6932,7 +6932,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -6950,7 +6950,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -6969,7 +6969,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -6987,7 +6987,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -7005,7 +7005,7 @@
         "registry": {
           "part": "component",
           "name": "spicedb-authz",
-          "version": "1.10.0",
+          "version": "1.9.0",
           "field": "environment"
         }
       }
@@ -15567,7 +15567,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15582,7 +15582,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15597,7 +15597,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15612,7 +15612,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15627,7 +15627,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15642,7 +15642,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15657,7 +15657,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15672,7 +15672,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15687,7 +15687,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15702,7 +15702,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15717,7 +15717,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15732,7 +15732,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15747,7 +15747,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15762,7 +15762,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15777,7 +15777,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
@@ -15792,7 +15792,7 @@
             "registry": {
               "part": "component",
               "name": "spicedb-authz",
-              "version": "1.10.0",
+              "version": "1.9.0",
               "field": "environment"
             }
           }
