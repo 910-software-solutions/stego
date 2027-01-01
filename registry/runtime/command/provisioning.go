@@ -717,8 +717,8 @@ func (rt *Runtime) unlistedOutcome(ctx context.Context, command string, o Outcom
 	if command == AcceptCommand {
 		record.SetBody(attribute.StringValue("a refused acceptance of an invitation wrote no audit row, because it names no tenant"))
 	}
-	if command == RecoverAccountCommand {
-		record.SetBody(attribute.StringValue("a refused recovery of an account wrote no audit row, because it names no tenant"))
+	if command == RecoverAccountCommand || command == RefuseRecoveryCommand {
+		record.SetBody(attribute.StringValue("a recovery of an account that was not good wrote no audit row, because it names no tenant"))
 	}
 	record.AddAttributes(
 		attribute.String("stego.action", command),

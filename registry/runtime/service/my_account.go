@@ -65,6 +65,8 @@ type myAccount struct {
 	problemType string
 	// names gives the name of each provider of the list by its issuer.
 	names map[string]string
+	// recovery reads the open recovery for a person, in a service that declares members; else it is nil.
+	recovery func(ctx context.Context, person authz.Principal) (tenant.OpenRecovery, error)
 	// free tells whether an account holds no permission outside a tenant.
 	free func(ctx context.Context, account string) (bool, error)
 }
@@ -109,6 +111,11 @@ func newMyAccount(svc *Service, s Settings, p *Provisioning) (*myAccount, error)
 	}
 	m := &myAccount{accounts: svc.accounts, verifier: svc.verifier, recent: recent, subjectType: svc.parts.SubjectType,
 		problemType: svc.parts.ProblemType, names: map[string]string{}}
+	if svc.parts.Members != nil {
+		m.recovery = func(ctx context.Context, person authz.Principal) (tenant.OpenRecovery, error) {
+			return tenant.RecoveryFor(ctx, svc.pool, svc.parts.Workers.TenantSchema, person)
+		}
+	}
 	for _, provider := range s.Providers {
 		m.names[provider.Issuer] = provider.Name
 	}
@@ -137,6 +144,14 @@ type ownSignIn struct {
 	ThisOne    bool      `json:"this_one"`
 }
 
+// openRecovery is an open recovery in the answer. It holds no secret, and not who made it, which the audit log of the
+// tenant tells.
+type openRecovery struct {
+	TenantID  string    `json:"tenant_id"`
+	ReadyAt   time.Time `json:"ready_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 func (m *myAccount) read(w http.ResponseWriter, r *http.Request) {
 	id, ok := authn.FromContext(r.Context())
 	if !ok {
@@ -151,6 +166,8 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 	body := struct {
 		Account *string     `json:"account"`
 		SignIns []ownSignIn `json:"sign_ins"`
+		// Recovery is the open recovery that an administrator made for the account, which the person can refuse.
+		Recovery *openRecovery `json:"recovery,omitempty"`
 	}{SignIns: []ownSignIn{}}
 	if own, ok := id.Account(); ok {
 		held, err := m.accounts.SignIns(r.Context(), id)
@@ -159,6 +176,20 @@ func (m *myAccount) answer(w http.ResponseWriter, r *http.Request, id authn.Iden
 			return
 		}
 		body.Account = &own
+		if m.recovery != nil {
+			person, err := authz.Person(m.subjectType, id)
+			if err != nil {
+				m.fail(w, r, err)
+				return
+			}
+			switch open, err := m.recovery(r.Context(), person); {
+			case err == nil:
+				body.Recovery = &openRecovery{TenantID: open.Tenant.ID(), ReadyAt: open.ReadyAt.UTC(), ExpiresAt: open.EndsAt.UTC()}
+			case !errors.Is(err, tenant.ErrNoRecovery):
+				m.fail(w, r, err)
+				return
+			}
+		}
 		used, _ := id.SignIn()
 		for _, h := range held {
 			body.SignIns = append(body.SignIns, ownSignIn{ID: h.ID, Issuer: h.Issuer, Name: m.names[h.Issuer],

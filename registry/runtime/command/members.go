@@ -115,6 +115,9 @@ type MembersSpec struct {
 	OpenInvitations, MaxMembers int
 	// Accounts makes the account of a person who comes in and has none (ST-SUP-RP33-LC02).
 	Accounts *account.Accounts
+	// RecoveryWait is how long a recovery waits before it is good, 0 for none, so that the person can refuse one that they
+	// did not ask for.
+	RecoveryWait time.Duration
 	// Free tells whether an account holds no permission outside a tenant, for the recovery of an account.
 	Free func(ctx context.Context, account string) (bool, error)
 	// Members is the reader of the list of members, which a change makes forget the person.
@@ -136,7 +139,7 @@ type MemberCursors interface {
 type MemberRoutes struct {
 	Invite, Invitations, Withdraw, Accept, List, SetRoles, Remove, Leave http.Handler
 	// MakeRecovery and RecoverAccount give a member who lost their sign-in their account back (ST-SUP-RC27-OC35).
-	MakeRecovery, RecoverAccount http.Handler
+	MakeRecovery, RecoverAccount, RefuseRecovery http.Handler
 }
 
 // members is a checked MembersSpec with its runtime.
@@ -160,7 +163,7 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 	case spec.Members == nil || spec.Accounts == nil || spec.Cursors == nil || spec.Recent == nil || spec.Free == nil:
 		return nil, errors.New("command: the routes of the members need the list of members, the accounts, the cursors, the demand of a recent sign-in and the reader of the permissions of an account")
 	case spec.Life < tenant.MinInvitationLife || spec.Life > tenant.MaxInvitationLife || spec.OpenInvitations < 1 || spec.OpenInvitations > tenant.MaxOpenInvitations ||
-		spec.MaxMembers < 1 || spec.MaxMembers > tenant.MaxMembers:
+		spec.MaxMembers < 1 || spec.MaxMembers > tenant.MaxMembers || spec.RecoveryWait < 0 || spec.RecoveryWait > tenant.MaxRecoveryWait:
 		return nil, errors.New("command: a limit of the members is out of its range")
 	}
 	if _, ok := spec.Roles[spec.AdminRelation]; !ok || spec.AdminRelation == "" || len(spec.Roles) < 2 {
@@ -194,7 +197,8 @@ func ServeMembers(rt *Runtime, spec MembersSpec) (*MemberRoutes, error) {
 	return &MemberRoutes{Invite: m.changes(m.invite), Invitations: m.reads(ListInvitationsCommand, InvitationResourceType, spec.Permission, m.listInvitations),
 		Withdraw: m.changes(m.withdraw), Accept: http.HandlerFunc(m.accept), List: m.reads(ListMembersCommand, MemberResourceType, spec.View, m.listMembers),
 		SetRoles: m.changes(m.setRoles), Remove: m.changes(m.remove), Leave: m.changes(m.leave),
-		MakeRecovery: m.changes(m.makeRecovery), RecoverAccount: http.HandlerFunc(m.recoverAccount)}, nil
+		MakeRecovery: m.changes(m.makeRecovery), RecoverAccount: http.HandlerFunc(m.recoverAccount),
+		RefuseRecovery: http.HandlerFunc(m.refuseRecovery)}, nil
 }
 
 var (
@@ -459,7 +463,7 @@ func (m *members) write(ctx context.Context, change *memberChange, req Request, 
 func (m *members) changeError(err error, hooked bool) error {
 	for _, known := range []error{errMoved, ErrDenied, ErrUndecided, tenant.ErrNoMember, tenant.ErrLastAdmin, tenant.ErrInvitationLimit, tenant.ErrNoInvitation,
 		tenant.ErrMemberExists, tenant.ErrBlocked, tenant.ErrTenantFull, tenant.ErrMemberLimit, tenant.ErrNotProvisioned,
-		tenant.ErrNotAlone, tenant.ErrNoRecovery, tenant.ErrSignInTaken, tenant.ErrSignInsFull} {
+		tenant.ErrNotAlone, tenant.ErrNoRecovery, tenant.ErrRecoveryWaits, tenant.ErrSignInTaken, tenant.ErrSignInsFull} {
 		if errors.Is(err, known) {
 			return known
 		}
@@ -491,6 +495,8 @@ func memberOutcome(err error) Outcome {
 		return conflict(ErrorCodeNotProvisioned)
 	case errors.Is(err, tenant.ErrNotAlone):
 		return conflict(ErrorCodeNotRecoverable)
+	case errors.Is(err, tenant.ErrRecoveryWaits):
+		return conflict(ErrorCodeRecoveryWaits)
 	case errors.Is(err, tenant.ErrSignInTaken):
 		return conflict(ErrorCodeSignInTaken)
 	case errors.Is(err, tenant.ErrSignInsFull):
@@ -540,7 +546,7 @@ func (m *members) record(ctx context.Context, tx *sql.Tx, req Request, t tenant.
 	}
 	if before != nil || after != nil {
 		if err := e.SetStates(cfg.AuditSettings, audit.Fields{"roles": audit.Plain, "expires_at": audit.Plain, "invitation_id": audit.Plain,
-			"recovery_id": audit.Plain, "end_others": audit.Plain, "made_by": audit.Plain, "sign_in_id": audit.Plain}, before, after); err != nil {
+			"recovery_id": audit.Plain, "ready_at": audit.Plain, "end_others": audit.Plain, "made_by": audit.Plain, "sign_in_id": audit.Plain}, before, after); err != nil {
 			return err
 		}
 	}

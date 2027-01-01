@@ -27,6 +27,7 @@ const (
 	RemoveMemberPath       = MembersPath + "/remove"
 	MakeRecoveryPath       = MembersPath + "/recovery"
 	RecoverAccountPath     = MyAccountPath + "/recover"
+	RefuseRecoveryPath     = MyAccountPath + "/recovery/refuse"
 	LeaveTenantPath        = MembersPath + "/leave"
 	// MyAccountPath is the path of the caller's own account, AddSignInPath of the addition of a sign-in to it, and
 	// DetachSignInPath of the end of one (ST-SUP-RC27-OC34). The path value signInId is the one that the service runtime reads.
@@ -63,6 +64,7 @@ const (
 	// An administrator makes a recovery, and the person adds their new sign-in with it (ST-SUP-RC27-OC35).
 	MakeRecoveryOperation   = "recover-member"
 	RecoverAccountOperation = "recover-account"
+	RefuseRecoveryOperation = "refuse-recovery"
 	// MyAccountOperation is the caller's own account, and the two others the changes of its sign-ins (ST-SUP-RC27-OC34).
 	MyAccountOperation    = "my-account"
 	AddSignInOperation    = "add-sign-in"
@@ -94,6 +96,7 @@ func MemberOperations(m *types.TenantMembers) []MemberOperation {
 		{LeaveTenantOperation, "POST", LeaveTenantPath, ""},
 		{MakeRecoveryOperation, "POST", MakeRecoveryPath, m.Permission},
 		{RecoverAccountOperation, "POST", RecoverAccountPath, ""},
+		{RefuseRecoveryOperation, "POST", RefuseRecoveryPath, ""},
 	}
 }
 

@@ -206,6 +206,22 @@ func TestRoles(t *testing.T) {
 			must(t, json.Unmarshal([]byte(a.text), &made2))
 			return a.status == http.StatusCreated && strings.HasPrefix(made2.Secret, "stgr_")
 		})
+		// gus sees the recovery in their account, and refuses it. The administrator makes another one.
+		mine := func() string { return f.send(f.b, "gus", http.MethodGet, "/stego/my-account", "").text }
+		if got := mine(); !strings.Contains(got, `"recovery":{"tenant_id":"`+crew+`","ready_at":"`) {
+			t.Errorf("gus reads %s, want the open recovery", got)
+		}
+		if a := f.send(f.b, "gus", http.MethodPost, "/stego/my-account/recovery/refuse", ""); a.status != http.StatusOK {
+			t.Errorf("gus refuses the recovery: %d %s", a.status, a.text)
+		}
+		if got := mine(); strings.Contains(got, "recovery") {
+			t.Errorf("gus reads %s after the refusal", got)
+		}
+		if a := use(f.b, "gus-new", made2.Secret); a.status != http.StatusNotFound {
+			t.Errorf("the refused recovery answered %d %s", a.status, a.text)
+		}
+		a = recover(f.a, "ann", gus)
+		must(t, json.Unmarshal([]byte(a.text), &made2))
 		if got := create(f.b, "gus-new"); got != http.StatusForbidden {
 			t.Errorf("the new sign-in gets %d before the recovery, want 403", got)
 		}

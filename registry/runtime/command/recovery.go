@@ -30,6 +30,7 @@ import (
 const (
 	MakeRecoveryCommand   = "recover-member"
 	RecoverAccountCommand = "recover-account"
+	RefuseRecoveryCommand = "refuse-recovery"
 )
 
 const (
@@ -38,6 +39,8 @@ const (
 	ErrorCodeNotRecoverable = "account.not_recoverable"
 	// ErrorCodeRecovery is the one answer to a secret that gives back no account, whatever the cause: 404.
 	ErrorCodeRecovery = "recovery.not_valid"
+	// ErrorCodeRecoveryWaits is a good secret before the end of the wait that the declaration states: 409.
+	ErrorCodeRecoveryWaits = "recovery.waits"
 	// ErrorCodeSignInTaken is a sign-in that opens another account, which is in use, and ErrorCodeSignInLimit an account
 	// with as many sign-ins as it may have: 409.
 	ErrorCodeSignInTaken = "account.sign_in_taken"
@@ -106,6 +109,7 @@ func (m *members) makeRecovery(_ *http.Request, body []byte, caller string) (*me
 		RecoveryID  string    `json:"recovery_id"`
 		Account     string    `json:"account"`
 		EndOthers   bool      `json:"end_others"`
+		ReadyAt     time.Time `json:"ready_at"`
 		ExpiresAt   time.Time `json:"expires_at"`
 		Secret      string    `json:"secret,omitempty"`
 		SecretShown bool      `json:"secret_shown"`
@@ -124,14 +128,14 @@ func (m *members) makeRecovery(_ *http.Request, body []byte, caller string) (*me
 	}
 	change.check = func(ctx context.Context) error { return m.unbound(ctx, asked.Account) }
 	change.write = func(ctx context.Context, q tenant.Querier, t tenant.Tenant, caller string) (memberWrite, error) {
-		ends, err := tenant.MakeRecovery(ctx, q, m.Schema, t, tenant.NewRecovery{ID: id.String(), Digest: sha256.Sum256([]byte(secret)),
-			Person: person, Maker: caller, EndOthers: asked.EndOthers, Life: RecoveryLife})
+		ready, ends, err := tenant.MakeRecovery(ctx, q, m.Schema, t, tenant.NewRecovery{ID: id.String(), Digest: sha256.Sum256([]byte(secret)),
+			Person: person, Maker: caller, EndOthers: asked.EndOthers, Wait: m.RecoveryWait, Life: RecoveryLife})
 		if err != nil {
 			return memberWrite{}, err
 		}
-		return memberWrite{after: map[string]any{"recovery_id": id.String(), "end_others": asked.EndOthers, "expires_at": ends.UTC().Format(time.RFC3339)},
+		return memberWrite{after: map[string]any{"recovery_id": id.String(), "end_others": asked.EndOthers, "ready_at": ready.UTC().Format(time.RFC3339), "expires_at": ends.UTC().Format(time.RFC3339)},
 			status: http.StatusCreated,
-			answer: answer{RecoveryID: id.String(), Account: asked.Account, EndOthers: asked.EndOthers, ExpiresAt: ends.UTC()}}, nil
+			answer: answer{RecoveryID: id.String(), Account: asked.Account, EndOthers: asked.EndOthers, ReadyAt: ready.UTC(), ExpiresAt: ends.UTC()}}, nil
 	}
 	change.finish = func(stored []byte) ([]byte, error) {
 		var first answer
@@ -246,6 +250,74 @@ func (m *members) restore(ctx context.Context, req Request, caller authn.Identit
 		if errors.Is(err, tenant.ErrNotProvisioned) {
 			return Result{}, tenant.ErrNoRecovery // The tenant was retired since the read.
 		}
+		return Result{}, m.changeError(err, hooked)
+	}
+	return result, nil
+}
+
+// refuseRecovery ends the open recovery for the account of the caller, who did not ask for one. The sign-in must be
+// recent, so a stolen token does not keep a person out of their account.
+func (m *members) refuseRecovery(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		m.rt.writeProblem(w, http.StatusMethodNotAllowed, "", "")
+		return
+	}
+	caller, err := BindCaller(r.Context(), m.SubjectType)
+	if err != nil {
+		m.rt.writeProblem(w, http.StatusUnauthorized, "", "")
+		return
+	}
+	identity, _ := authn.FromContext(r.Context())
+	if !m.Recent.Holds(identity) {
+		m.Recent.Refuse(w, r, identity)
+		return
+	}
+	req := Request{Principal: caller.Principal, RequestID: NewID(), ActorIP: remoteIP(r.RemoteAddr), UserAgent: r.UserAgent()}
+	result, err := m.refuse(r.Context(), req, caller.NoAccount)
+	if err != nil {
+		o := memberOutcome(err)
+		m.rt.unlistedOutcome(r.Context(), RefuseRecoveryCommand, o, Bound{})
+		m.rt.writeProblem(w, o.Status, "", o.AnswerCode())
+		return
+	}
+	m.rt.answerChange(w, r, result, tenantRevocation{})
+}
+
+func (m *members) refuse(ctx context.Context, req Request, noAccount bool) (Result, error) {
+	if noAccount {
+		return Result{}, tenant.ErrNoRecovery
+	}
+	open, err := tenant.RecoveryFor(ctx, m.rt.cfg.DB, m.Schema, req.Principal)
+	switch {
+	case errors.Is(err, tenant.ErrNoRecovery):
+		return Result{}, err
+	case err != nil:
+		return Result{}, m.failed(err, "the recovery was not read")
+	}
+	var result Result
+	hooked, person := false, req.Principal.Subject().String()
+	err = tenant.ChangeMembers(ctx, m.rt.cfg.DB, m.Schema, open.Tenant, DefaultLockTimeout, []tenant.Hook{func(ctx context.Context, q tenant.Querier, t tenant.Tenant) error {
+		tx, ok := txhold.Of(q)
+		if !ok {
+			return errors.New("command: the refusal of a recovery has no transaction of the tenant runtime")
+		}
+		id, err := tenant.RefuseRecovery(ctx, q, m.Schema, t, person)
+		if err != nil {
+			return err
+		}
+		if err := m.record(ctx, tx, req, t, RefuseRecoveryCommand, MemberResourceType, person, map[string]any{"recovery_id": id}, nil); err != nil {
+			return err
+		}
+		result.Response, err = memberAnswer(http.StatusOK, map[string]string{TenantIDField: t.ID(), AccountField: m.accountOf(person)}, false)
+		hooked = err == nil
+		return err
+	}})
+	if errors.Is(err, tenant.ErrNotProvisioned) {
+		return Result{}, tenant.ErrNoRecovery
+	}
+	if err != nil {
 		return Result{}, m.changeError(err, hooked)
 	}
 	return result, nil

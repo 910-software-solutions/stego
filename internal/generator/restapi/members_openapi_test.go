@@ -17,7 +17,7 @@ import (
 
 // memberOperationIDs are the operations of the members of a tenant, and whether each selects a tenant.
 var memberOperationIDs = map[string]bool{"listTenantInvitations": true, "inviteTenantMember": true, "withdrawTenantInvitation": true, "acceptTenantInvitation": false,
-	"listTenantMembers": true, "setTenantMemberRoles": true, "removeTenantMember": true, "leaveTenant": true, "recoverTenantMember": true, "recoverMyAccount": false}
+	"listTenantMembers": true, "setTenantMemberRoles": true, "removeTenantMember": true, "leaveTenant": true, "recoverTenantMember": true, "recoverMyAccount": false, "refuseMyRecovery": false}
 
 // secretOperationIDs are the two that take a secret in place of a tenant and of a key.
 var secretOperationIDs = []string{"acceptTenantInvitation", "recoverMyAccount"}
@@ -53,11 +53,11 @@ func TestMemberDocument(t *testing.T) {
 				found[op.OperationID] = op
 				selects := slices.ContainsFunc(op.Parameters, func(p *openapi3.ParameterRef) bool { return p.Value.Name == "Stego-Tenant" && p.Value.Required })
 				keyed := slices.ContainsFunc(op.Parameters, func(p *openapi3.ParameterRef) bool { return p.Value.Name == "Idempotency-Key" && p.Value.Required })
-				if selects != memberOperationIDs[op.OperationID] || keyed != (method == "POST" && !slices.Contains(secretOperationIDs, op.OperationID)) {
+				if selects != memberOperationIDs[op.OperationID] || keyed != (method == "POST" && !slices.Contains(secretOperationIDs, op.OperationID) && op.OperationID != "refuseMyRecovery") {
 					t.Errorf("%s %s: the tenant is required %t and the key %t", method, path, selects, keyed)
 				}
 				recent := strings.Contains(*op.Responses.Value("401").Value.Description, "auth.sign_in_not_recent")
-				if want := slices.Contains([]string{"inviteTenantMember", "setTenantMemberRoles", "removeTenantMember", "recoverTenantMember", "recoverMyAccount"}, op.OperationID); recent != want {
+				if want := slices.Contains([]string{"inviteTenantMember", "setTenantMemberRoles", "removeTenantMember", "recoverTenantMember", "recoverMyAccount", "refuseMyRecovery"}, op.OperationID); recent != want {
 					t.Errorf("%s states a recent sign-in %t, want %t", op.OperationID, recent, want)
 				}
 			}

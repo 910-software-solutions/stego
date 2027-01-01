@@ -31,6 +31,8 @@ type MemberRoles struct {
 	// the claim that proves it (ST-SUP-RP13-LC27).
 	SignInWithin time.Duration
 	SignInProof  authn.SignInProof
+	// RecoveryWait is how long a recovery of an account waits before it is good, or 0.
+	RecoveryWait time.Duration
 	// Life is the life of an invitation, OpenInvitations the most open ones of a tenant, and MaxMembers its most members.
 	Life                        time.Duration
 	OpenInvitations, MaxMembers int
@@ -48,6 +50,7 @@ const (
 	// The two paths of the recovery of an account (ST-SUP-RC27-OC35).
 	MakeRecoveryPath   = MembersPath + "/recovery"
 	RecoverAccountPath = MyAccountPath + "/recover"
+	RefuseRecoveryPath = MyAccountPath + "/recovery/refuse"
 )
 
 // memberRoute gives the POST route of the members at path, under the base path of the provisioning.
@@ -88,7 +91,7 @@ func (m *MemberRoles) serve(svc *Service) (*command.MemberRoutes, error) {
 	return command.ServeMembers(svc.tenants.rt, command.MembersSpec{ResourceType: p.ResourceType, Schema: svc.parts.Workers.TenantSchema,
 		SubjectType: svc.parts.SubjectType, AdminRelation: m.Admin, Permission: m.Permission, View: m.View, Roles: m.Roles, Former: m.Former, Recent: recent,
 		Life: m.Life, OpenInvitations: m.OpenInvitations, MaxMembers: m.MaxMembers, Accounts: svc.accounts, Members: svc.tenants.members,
-		Cursors: svc.queries, Free: free})
+		Cursors: svc.queries, Free: free, RecoveryWait: m.RecoveryWait})
 }
 
 // MemberRoute gives the handler of one operation of the members of a tenant, by its name in the
@@ -120,6 +123,8 @@ func (svc *Service) MemberRoute(operation string) http.Handler {
 		return people.MakeRecovery
 	case command.RecoverAccountCommand:
 		return people.RecoverAccount
+	case command.RefuseRecoveryCommand:
+		return people.RefuseRecovery
 	}
 	return nil
 }

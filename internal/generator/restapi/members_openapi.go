@@ -89,8 +89,9 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	one := object([]string{"tenant_id"}, map[string]openAPISchema{"tenant_id": {Type: "string"}})
 	endOthers := openAPISchema{Type: "boolean", Description: "True takes each other sign-in of the account off when the recovery is used, for a sign-in that somebody else has"}
 	recoverAsked := object([]string{"account"}, map[string]openAPISchema{"account": account, "end_others": endOthers})
-	recovery := object([]string{"recovery_id", "account", "end_others", "expires_at", "secret_shown"}, map[string]openAPISchema{
-		"recovery_id": text("The ID of the recovery, which opens nothing"), "account": account, "end_others": endOthers, "expires_at": at("The end of the recovery, 24 hours after it was made"),
+	recovery := object([]string{"recovery_id", "account", "end_others", "ready_at", "expires_at", "secret_shown"}, map[string]openAPISchema{
+		"recovery_id": text("The ID of the recovery, which opens nothing"), "account": account, "end_others": endOthers,
+		"ready_at": at("The time from which the recovery is good: now, or after the wait of the service"), "expires_at": at("The end of the recovery, 24 hours after ready_at"),
 		"secret":       {Type: "string", Format: "password", Sensitive: true, Description: "The secret of the recovery, in this first answer only. Who has it can become this person, so give it to that person alone, by a way that you trust"},
 		"secret_shown": {Type: "boolean", Description: "False for a replay, whose answer has no secret: make a new recovery, which ends this one"}})
 	const lastAdmin = "Conflict: problem code member.last_admin, the tenant would have no administrator"
@@ -120,7 +121,7 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	}
 	restore := operation("Add the sign-in of the caller to the account of a recovery", "recoverMyAccount", true, "200", object([]string{"tenant_id", "account"},
 		map[string]openAPISchema{"tenant_id": {Type: "string"}, "account": {Type: "string", Format: "uuid", Description: "The account that the sign-in opens now"}}), map[string]string{
-		"409": "Conflict: problem code account.sign_in_taken, the sign-in opens another account that is in use, account.sign_in_limit, the account has as many sign-ins as it may, or account.not_recoverable",
+		"409": "Conflict: problem code recovery.waits, the recovery is not good yet, account.sign_in_taken, the sign-in opens another account that is in use, account.sign_in_limit, the account has as many sign-ins as it may, or account.not_recoverable",
 		"429": acceptLimitText})
 	restore.Responses["404"] = openAPIResponse{Description: "Not found: problem code recovery.not_valid, the one answer to each secret that gives back no account"}
 	restore.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
@@ -132,8 +133,11 @@ func memberOperations(basePath string, m *types.TenantMembers, admin string) (te
 	accept.Parameters = []openAPIParam{preferParam("wait=N: wait at most N seconds until the grants of the caller are written (RFC 7240)")}
 	accept.RequestBody = &openAPIRequestBody{Required: true, Content: jsonContent(object([]string{"secret"}, map[string]openAPISchema{
 		"secret": {Type: "string", Format: "password", WriteOnly: true, Sensitive: true, Description: "The secret of the invitation. It goes in the body only, never in a path or a query"}}))}
+	refuse := operation("Refuse the open recovery of the own account", "refuseMyRecovery", true, "200", object([]string{"tenant_id", "account"},
+		map[string]openAPISchema{"tenant_id": {Type: "string"}, "account": {Type: "string", Format: "uuid"}}), map[string]string{})
+	refuse.Responses["404"] = openAPIResponse{Description: "Not found: problem code recovery.not_valid, the account has no open recovery"}
 	return tenant, map[string]map[string]openAPIOperation{base + tenancy.AcceptInvitationPath: {"post": accept},
-		base + tenancy.RecoverAccountPath: {"post": restore}}
+		base + tenancy.RecoverAccountPath: {"post": restore}, base + tenancy.RefuseRecoveryPath: {"post": refuse}}
 }
 
 // preferParam gives the header Prefer of a change of the grants.

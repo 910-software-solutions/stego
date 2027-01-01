@@ -330,7 +330,7 @@ var roleFunctions = []string{"stego_lock_members(text)", "stego_roles_of(text, t
 	"stego_set_roles(text, text, text[])", "stego_invite(text, uuid, text, bytea, text[], double precision, integer)", "stego_invitations_open(text)",
 	"stego_invitation(text, uuid)", "stego_withdraw(text, uuid)", "stego_invitation_of(bytea, text)", "stego_accept(text, bytea, text, uuid, bytea, text[], integer)",
 	"stego_admit(text, text, uuid, bytea, text, uuid, text[], integer)", "stego_block_join(text, text)",
-	"stego_make_recovery(text, uuid, text, text, bytea, boolean, double precision)", "stego_recovery_of(bytea)", "stego_recover_account(text, bytea, text, text, uuid, integer)"}
+	"stego_make_recovery(text, uuid, text, text, bytea, boolean, double precision, double precision)", "stego_open_recovery(text)", "stego_refuse_recovery(text, text)", "stego_recovery_of(bytea)", "stego_recover_account(text, bytea, text, text, uuid, integer)"}
 
 // MemberRolesMigration returns the SQL text that creates the roles of the members and the invitations in schema, for the
 // migration job to run as the owner role in the transaction of the text of MembersMigration and after it

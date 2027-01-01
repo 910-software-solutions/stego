@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/account"
+	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 // newRecoveryFixture is a rolesFixture with the member bob, an editor, and the two routes of a recovery. held are the
@@ -36,11 +38,13 @@ func newRecoveryFixture(t *testing.T, held map[string]bool) *rolesFixture {
 }
 
 type recoveryAnswer struct {
-	RecoveryID  string `json:"recovery_id"`
-	Account     string `json:"account"`
-	EndOthers   bool   `json:"end_others"`
-	Secret      string `json:"secret"`
-	SecretShown bool   `json:"secret_shown"`
+	RecoveryID  string    `json:"recovery_id"`
+	Account     string    `json:"account"`
+	EndOthers   bool      `json:"end_others"`
+	Secret      string    `json:"secret"`
+	SecretShown bool      `json:"secret_shown"`
+	ReadyAt     time.Time `json:"ready_at"`
+	ExpiresAt   time.Time `json:"expires_at"`
 }
 
 func accountID(subject string) string { return strings.TrimPrefix(memberSubject(subject), "user:") }
@@ -138,6 +142,37 @@ func TestRecovery(t *testing.T) {
 		if n := f.signIns(t, "bob"); n != 1 {
 			t.Errorf("the account has %d sign-ins, want 1", n)
 		}
+	})
+
+	t.Run("ST-SUP-RC27-OC35-T05 With a wait the secret is good after it, and until then the person sees the recovery and refuses it", func(t *testing.T) {
+		f := newRecoveryFixture(t, nil)
+		spec := f.spec
+		spec.RecoveryWait = 72 * time.Hour
+		f.release(t, spec)
+		made := f.recovery(t, "ann", "bob", "r-1", "")
+		if got := made.ReadyAt.Sub(time.Now()); got < 71*time.Hour || got > 72*time.Hour+time.Minute || made.ExpiresAt.Sub(made.ReadyAt) != RecoveryLife {
+			t.Errorf("the recovery is good from %s to %s", made.ReadyAt, made.ExpiresAt)
+		}
+		f.wantUse(t, http.StatusConflict, ErrorCodeRecoveryWaits, "bob-new", made.Secret)
+		open, err := tenant.RecoveryFor(t.Context(), f.rt.cfg.DB, "public", f.principal(t, "bob"))
+		if err != nil || open.Tenant.ID() != team || !open.ReadyAt.Equal(made.ReadyAt) {
+			t.Fatalf("the open recovery of bob is %+v, %v", open, err)
+		}
+		f.must(t, http.StatusNotFound, ErrorCodeRecovery, "ann", "POST /stego/my-account/recovery/refuse", "", "")
+		f.must(t, http.StatusNotFound, ErrorCodeRecovery, "stranger", "POST /stego/my-account/recovery/refuse", "", "")
+		f.signedIn.Store(3600)
+		f.must(t, http.StatusUnauthorized, "auth.sign_in_not_recent", "bob", "POST /stego/my-account/recovery/refuse", "", "")
+		f.signedIn.Store(0)
+		f.must(t, http.StatusOK, accountID("bob"), "bob", "POST /stego/my-account/recovery/refuse", "", "")
+		f.must(t, http.StatusNotFound, ErrorCodeRecovery, "bob", "POST /stego/my-account/recovery/refuse", "", "")
+		f.exec(`UPDATE public.stego_recoveries SET ready_at = now()`)
+		f.wantUse(t, http.StatusNotFound, ErrorCodeRecovery, "bob-new", made.Secret)
+		if n := f.count(`SELECT count(*) FROM audit_event WHERE action = 'refuse-recovery' AND outcome = 'ok' AND actor_id = '` + memberSubject("bob") + `'`); n != 1 {
+			t.Errorf("%d audit rows of the refusal, want 1", n)
+		}
+		again := f.recovery(t, "ann", "bob", "r-2", "")
+		f.exec(`UPDATE public.stego_recoveries SET ready_at = now()`)
+		f.wantUse(t, http.StatusOK, "", "bob-new", again.Secret)
 	})
 
 	t.Run("ST-SUP-RP33-LC08-T01 No recovery opens an account that belongs to another tenant or holds a permission of the service, also when that came after the making", func(t *testing.T) {

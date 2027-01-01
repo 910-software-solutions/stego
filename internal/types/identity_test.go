@@ -134,6 +134,7 @@ var declarationKeys = map[string]string{
 	"RecentSignIn.within":                          "none",
 	"TenantMembers.admin_given_by":                 "none",
 	"TenantMembers.invitation_life":                "none",
+	"TenantMembers.recovery_wait":                  "none",
 	"TenantMembers.permission":                     "none",
 	"TenantMembers.roles{key}":                     "none",
 	"TenantMembers.view":                           "none",

@@ -130,6 +130,7 @@ func memberSettings(members *types.TenantMembers) []Setting {
 		resolved(path+"recent_sign_in.proof", members.RecentSignIn.Proof, types.SignInByAuthTime))
 	settings = append(settings, stated(path+"recent_sign_in.reason", members.RecentSignIn.Reason)...)
 	return append(settings, resolved(path+"invitation_life", members.InvitationLife, types.DefaultInvitationLife),
+		resolved(path+"recovery_wait", members.RecoveryWait, types.DefaultRecoveryWait),
 		resolved(path+"open_invitations", number(members.OpenInvitations), strconv.Itoa(types.DefaultOpenInvitations)),
 		resolved(path+"max_members", number(members.MaxMembers), strconv.Itoa(types.DefaultMaxMembers)))
 }

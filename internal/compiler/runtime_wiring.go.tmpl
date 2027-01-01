@@ -253,6 +253,9 @@ func parts({{if .API}}afterSlots *api.AfterSlots{{end}}) service.Parts {
 {{- end}}
 			SignInWithin: {{.Members.Within.Nanoseconds}} /* {{.Members.Within}} */, SignInProof: {{printf "%q" .Members.Proof}},
 			Life: {{.Members.Life.Nanoseconds}} /* {{.Members.Life}} */, OpenInvitations: {{.Members.Open}}, MaxMembers: {{.Members.Most}},
+{{- if .Members.Wait}}
+			RecoveryWait: {{.Members.Wait.Nanoseconds}} /* {{.Members.Wait}} */,
+{{- end}}
 		},
 {{- end}}
 		Limits: limits,

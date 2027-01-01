@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/910-software-solutions/stego/registry/runtime/internal/catalogfirst"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 )
 
 // This file holds the recovery of an account: an administrator of a tenant gives a member who lost their sign-in one
@@ -16,6 +17,9 @@ import (
 // MaxRecoveryLife is the longest life of a recovery.
 const MaxRecoveryLife = 24 * time.Hour
 
+// MaxRecoveryWait is the longest time that a recovery can wait before it is good.
+const MaxRecoveryWait = 30 * 24 * time.Hour
+
 // The refusals of a recovery.
 var (
 	// ErrNotAlone is the error of a recovery for a person who belongs to another tenant too, whose doors an administrator
@@ -23,6 +27,8 @@ var (
 	ErrNotAlone = errors.New("tenant: the person belongs to another tenant too")
 	// ErrNoRecovery is the error of a secret that gives back no account, whatever the cause.
 	ErrNoRecovery = errors.New("tenant: there is no such recovery")
+	// ErrRecoveryWaits is the error of a secret that is good later, because the service lets a recovery wait.
+	ErrRecoveryWaits = errors.New("tenant: the recovery still waits")
 	// ErrSignInTaken is the error of a recovery by a sign-in that opens another account, which is in use.
 	ErrSignInTaken = errors.New("tenant: the sign-in opens another account")
 	// ErrSignInMoved is the error of a recovery by a sign-in whose account changed since the caller read it: it starts again.
@@ -48,6 +54,7 @@ var recoveryText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_recoveries (
 	maker text NOT NULL CHECK (octet_length(maker) BETWEEN 1 AND 255),
 	end_others boolean NOT NULL,
 	made_at timestamptz NOT NULL DEFAULT now(),
+	ready_at timestamptz NOT NULL,
 	expires_at timestamptz NOT NULL,
 	used_by uuid,
 	FOREIGN KEY (person, tenant_id) REFERENCES {{schema}}.stego_members (person, tenant_id) ON DELETE CASCADE
@@ -75,29 +82,32 @@ BEGIN
 END
 $$;
 
-CREATE OR REPLACE FUNCTION {{schema}}.stego_make_recovery(p_tenant text, p_id uuid, p_person text, p_maker text, p_digest bytea, p_end_others boolean, p_life double precision)
-RETURNS TABLE (o_outcome text, o_expires_at timestamptz)
+CREATE OR REPLACE FUNCTION {{schema}}.stego_make_recovery(p_tenant text, p_id uuid, p_person text, p_maker text, p_digest bytea, p_end_others boolean, p_wait double precision, p_life double precision)
+RETURNS TABLE (o_outcome text, o_ready_at timestamptz, o_expires_at timestamptz)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
+	v_ready timestamptz;
 	v_expires timestamptz;
 BEGIN
-	IF p_id IS NULL OR p_digest IS NULL OR p_end_others IS NULL OR p_life IS NULL OR p_life NOT BETWEEN 1 AND 86400 THEN
+	IF p_id IS NULL OR p_digest IS NULL OR p_end_others IS NULL OR p_life IS NULL OR p_life NOT BETWEEN 1 AND 86400
+		OR p_wait IS NULL OR p_wait NOT BETWEEN 0 AND 2592000 THEN
 		RAISE EXCEPTION 'stego_make_recovery: no ID, no digest or no life';
 	END IF;
 	IF NOT {{schema}}.stego_lock_members(p_tenant)
 		OR NOT EXISTS (SELECT 1 FROM {{schema}}.stego_member_roles WHERE tenant_id = p_tenant AND person = p_maker AND role = {{admin_role}})
 		OR NOT EXISTS (SELECT 1 FROM {{schema}}.stego_members WHERE tenant_id = p_tenant AND person = p_person) THEN
-		RETURN QUERY SELECT 'no_member'::text, NULL::timestamptz;
+		RETURN QUERY SELECT 'no_member'::text, NULL::timestamptz, NULL::timestamptz;
 		RETURN;
 	END IF;
 	IF NOT {{schema}}.stego_alone(p_tenant, p_person) THEN
-		RETURN QUERY SELECT 'not_alone'::text, NULL::timestamptz;
+		RETURN QUERY SELECT 'not_alone'::text, NULL::timestamptz, NULL::timestamptz;
 		RETURN;
 	END IF;
 	DELETE FROM {{schema}}.stego_recoveries WHERE tenant_id = p_tenant AND (expires_at <= pg_catalog.now() OR person = p_person);
-	INSERT INTO {{schema}}.stego_recoveries (recovery_id, tenant_id, person, digest, maker, end_others, expires_at)
-		VALUES (p_id, p_tenant, p_person, p_digest, p_maker, p_end_others, pg_catalog.now() + pg_catalog.make_interval(secs => p_life)) RETURNING expires_at INTO v_expires;
-	RETURN QUERY SELECT 'made'::text, v_expires;
+	INSERT INTO {{schema}}.stego_recoveries (recovery_id, tenant_id, person, digest, maker, end_others, ready_at, expires_at)
+		VALUES (p_id, p_tenant, p_person, p_digest, p_maker, p_end_others, pg_catalog.now() + pg_catalog.make_interval(secs => p_wait),
+			pg_catalog.now() + pg_catalog.make_interval(secs => p_wait + p_life)) RETURNING ready_at, expires_at INTO v_ready, v_expires;
+	RETURN QUERY SELECT 'made'::text, v_ready, v_expires;
 END
 $$;
 
@@ -105,6 +115,25 @@ CREATE OR REPLACE FUNCTION {{schema}}.stego_recovery_of(p_digest bytea) RETURNS 
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 	SELECT r.tenant_id, r.person FROM {{schema}}.stego_recoveries AS r JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = r.tenant_id
 		WHERE r.digest = p_digest AND t.retired_at IS NULL AND r.expires_at > pg_catalog.now()
+$$;
+
+CREATE OR REPLACE FUNCTION {{schema}}.stego_open_recovery(p_person text) RETURNS TABLE (o_tenant text, o_ready_at timestamptz, o_expires_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+	SELECT r.tenant_id, r.ready_at, r.expires_at FROM {{schema}}.stego_recoveries AS r JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = r.tenant_id
+		WHERE r.person = p_person AND r.used_by IS NULL AND t.retired_at IS NULL AND r.expires_at > pg_catalog.now() ORDER BY r.expires_at LIMIT 1
+$$;
+
+CREATE OR REPLACE FUNCTION {{schema}}.stego_refuse_recovery(p_tenant text, p_person text) RETURNS uuid
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+	v_id uuid;
+BEGIN
+	IF {{schema}}.stego_lock_members(p_tenant) THEN
+		DELETE FROM {{schema}}.stego_recoveries WHERE tenant_id = p_tenant AND person = p_person AND used_by IS NULL AND expires_at > pg_catalog.now()
+			RETURNING recovery_id INTO v_id;
+	END IF;
+	RETURN v_id;
+END
 $$;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_recover_account(p_tenant text, p_digest bytea, p_issuer text, p_subject text, p_checked uuid, p_max integer)
@@ -142,6 +171,10 @@ BEGIN
 		ELSE
 			RETURN QUERY SELECT 'gone'::text, NULL::uuid, NULL::text, NULL::uuid, NULL::boolean;
 		END IF;
+		RETURN;
+	END IF;
+	IF v_recovery.ready_at > pg_catalog.now() THEN
+		RETURN QUERY SELECT 'waiting'::text, NULL::uuid, NULL::text, NULL::uuid, NULL::boolean;
 		RETURN;
 	END IF;
 	-- The locks of the persons that stego_member_room takes, so no membership comes while the sign-in moves.
@@ -187,41 +220,90 @@ REVOKE ALL ON FUNCTION {{schema}}.stego_alone(text, text) FROM PUBLIC, {{runtime
 `
 
 // NewRecovery is a recovery to make: its ID, the digest of its secret, the person whose account it gives back, the
-// administrator who makes it, whether it takes the other sign-ins of the account off, and its life.
+// administrator who makes it, whether it takes the other sign-ins of the account off, how long it
+// waits before it is good, and its life from then on.
 type NewRecovery struct {
 	ID            string
 	Digest        [InvitationDigestSize]byte
 	Person, Maker string
 	EndOthers     bool
-	Life          time.Duration
+	Wait, Life    time.Duration
 }
 
-// MakeRecovery makes a recovery for a member of t, through q, the transaction of a hook of ChangeMembers, and gives its
-// end time. It gives ErrNoMember when the person is no member or the maker no administrator, and ErrNotAlone when the
+// MakeRecovery makes a recovery for a member of t, through q, the transaction of a hook of ChangeMembers, and gives the
+// time from which it is good and its end time. It gives ErrNoMember when the person is no member or the maker no administrator, and ErrNotAlone when the
 // person belongs to another tenant too. It never takes the secret, only its digest.
-func MakeRecovery(ctx context.Context, q Querier, schema string, t Tenant, recovery NewRecovery) (time.Time, error) {
+func MakeRecovery(ctx context.Context, q Querier, schema string, t Tenant, recovery NewRecovery) (ready, ends time.Time, err error) {
 	quotedSchema, err := memberSchema(schema, t)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, time.Time{}, err
 	}
-	if recovery.Life <= 0 || recovery.Life > MaxRecoveryLife {
-		return time.Time{}, errors.New("tenant: a recovery needs its life")
+	if recovery.Life <= 0 || recovery.Life > MaxRecoveryLife || recovery.Wait < 0 || recovery.Wait > MaxRecoveryWait {
+		return time.Time{}, time.Time{}, errors.New("tenant: a recovery needs its wait and its life")
 	}
 	var outcome string
-	var expires sql.NullTime
-	if err := q.QueryRowContext(ctx, "SELECT o_outcome, o_expires_at FROM "+quotedSchema+".stego_make_recovery($1, $2::uuid, $3, $4, $5, $6, $7)",
-		t.id, recovery.ID, recovery.Person, recovery.Maker, recovery.Digest[:], recovery.EndOthers, recovery.Life.Seconds()).Scan(&outcome, &expires); err != nil {
-		return time.Time{}, fmt.Errorf("tenant: make a recovery in %s: %w", t.id, err)
+	var from, expires sql.NullTime
+	if err := q.QueryRowContext(ctx, "SELECT o_outcome, o_ready_at, o_expires_at FROM "+quotedSchema+".stego_make_recovery($1, $2::uuid, $3, $4, $5, $6, $7, $8)",
+		t.id, recovery.ID, recovery.Person, recovery.Maker, recovery.Digest[:], recovery.EndOthers, recovery.Wait.Seconds(), recovery.Life.Seconds()).Scan(&outcome, &from, &expires); err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("tenant: make a recovery in %s: %w", t.id, err)
 	}
 	switch outcome {
 	case "made":
-		return expires.Time, nil
+		return from.Time, expires.Time, nil
 	case "no_member":
-		return time.Time{}, ErrNoMember
+		return time.Time{}, time.Time{}, ErrNoMember
 	case "not_alone":
-		return time.Time{}, ErrNotAlone
+		return time.Time{}, time.Time{}, ErrNotAlone
 	}
-	return time.Time{}, fmt.Errorf("tenant: the making of a recovery ended with the outcome %q", outcome)
+	return time.Time{}, time.Time{}, fmt.Errorf("tenant: the making of a recovery ended with the outcome %q", outcome)
+}
+
+// OpenRecovery is the recovery of a person that is not used: its tenant, the time from which it is good and its end.
+type OpenRecovery struct {
+	Tenant          Tenant
+	ReadyAt, EndsAt time.Time
+}
+
+// RecoveryFor gives the open recovery for the person of principal, or ErrNoRecovery.
+func RecoveryFor(ctx context.Context, db *sql.DB, schema string, principal seal.Principal) (OpenRecovery, error) {
+	person, ok := seal.SubjectOf(principal)
+	if !ok {
+		return OpenRecovery{}, errors.New("tenant: a recovery needs the principal of a person")
+	}
+	quotedSchema, err := quoteName("schema", schema)
+	if err != nil {
+		return OpenRecovery{}, err
+	}
+	var of column
+	var open OpenRecovery
+	err = db.QueryRowContext(ctx, "SELECT o_tenant, o_ready_at, o_expires_at FROM "+quotedSchema+".stego_open_recovery($1)", person).Scan(&of, &open.ReadyAt, &open.EndsAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return OpenRecovery{}, ErrNoRecovery
+	}
+	if err == nil {
+		open.Tenant, err = New(of)
+	}
+	if err != nil {
+		return OpenRecovery{}, fmt.Errorf("tenant: read the open recovery of a person: %w", err)
+	}
+	return open, nil
+}
+
+// RefuseRecovery ends the open recovery for person in t, through q, the transaction of a hook of ChangeMembers, and gives
+// its ID, or ErrNoRecovery.
+func RefuseRecovery(ctx context.Context, q Querier, schema string, t Tenant, person string) (string, error) {
+	quotedSchema, err := memberSchema(schema, t)
+	if err != nil {
+		return "", err
+	}
+	var id sql.NullString
+	if err := q.QueryRowContext(ctx, "SELECT "+quotedSchema+".stego_refuse_recovery($1, $2)::text", t.id, person).Scan(&id); err != nil {
+		return "", fmt.Errorf("tenant: refuse a recovery in %s: %w", t.id, err)
+	}
+	if !id.Valid {
+		return "", ErrNoRecovery
+	}
+	return id.String, nil
 }
 
 // RecoveryOf gives the tenant and the person, as type:id, of the recovery of secret, or ErrNoRecovery. The tenant comes
@@ -279,6 +361,8 @@ func Recover(ctx context.Context, q Querier, schema string, t Tenant, digest [In
 		return Recovered{ID: id.String, Maker: maker.String, SignIn: signIn.String, EndOthers: endOthers.Bool, Again: outcome == "again"}, nil
 	case "gone":
 		return Recovered{}, ErrNoRecovery
+	case "waiting":
+		return Recovered{}, ErrRecoveryWaits
 	case "not_alone":
 		return Recovered{}, ErrNotAlone
 	case "taken":

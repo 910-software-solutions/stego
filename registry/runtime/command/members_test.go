@@ -75,6 +75,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 		mux.Handle(route, f.gated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { h().ServeHTTP(w, r) })))
 	}
 	mux.Handle("POST /stego/invitations/accept", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.Accept.ServeHTTP(w, r) }))
+	mux.Handle("POST /stego/my-account/recovery/refuse", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.RefuseRecovery.ServeHTTP(w, r) }))
 	mux.Handle("POST /stego/my-account/recover", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.routes.RecoverAccount.ServeHTTP(w, r) }))
 	keys, err := authn.ParseKeys(authntest.Document(f.signing.JWK()))
 	if err != nil {

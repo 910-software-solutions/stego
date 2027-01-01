@@ -19,6 +19,7 @@ const membersPath = "tenancy.members"
 const (
 	minSignInWithin, maxSignInWithin     = time.Minute, 24 * time.Hour
 	minInvitationLife, maxInvitationLife = time.Hour, 168 * time.Hour
+	maxRecoveryWait                      = 720 * time.Hour
 	maxOpenInvitations                   = 1_000
 	maxTenantMembers                     = 10_000
 	// maxMemberRoles is the most roles beside the admin role: one member can then hold the admin role too.
@@ -89,6 +90,7 @@ func validateMembers(service *types.ServiceDeclaration) []ValidationError {
 	}{
 		{membersPath + ".recent_sign_in.within", members.RecentSignIn.Within, members.RecentSignIn.Age(), minSignInWithin, maxSignInWithin, "the age of a recent sign-in is from 1m to 24h, in whole seconds"},
 		{membersPath + ".invitation_life", members.InvitationLife, members.Life(), minInvitationLife, maxInvitationLife, "the life of an invitation is from 1h to 168h, in whole seconds"},
+		{membersPath + ".recovery_wait", members.RecoveryWait, members.Wait(), 0, maxRecoveryWait, "the wait of a recovery is from 0s, which is no wait, to 720h, in whole seconds"},
 	} {
 		if value, err := time.ParseDuration(d.value); err != nil || value < d.low || value > d.high || value%time.Second != 0 {
 			fault(d.path, d.stated, "%s, and the declaration states %q", d.text, d.stated)

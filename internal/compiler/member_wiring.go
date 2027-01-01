@@ -15,11 +15,11 @@ import (
 type wiredMembers struct {
 	Permission, View string
 	// Roles are the declared roles and the admin role, in order.
-	Roles        []wiredRole
-	Former       []string
-	Within, Life time.Duration
-	Proof        string
-	Open, Most   int
+	Roles              []wiredRole
+	Former             []string
+	Within, Life, Wait time.Duration
+	Proof              string
+	Open, Most         int
 }
 
 // wiredRole is one role: who gives it, and the roles that reach that permission (declaration.MemberGivers).
@@ -42,6 +42,9 @@ func wireMembers(service *types.ServiceDeclaration, authz gen.Context) (*wiredMe
 	}
 	if wired.Life, err = time.ParseDuration(members.Life()); err != nil {
 		return nil, fmt.Errorf("tenancy.members.invitation_life: %w", err)
+	}
+	if wired.Wait, err = time.ParseDuration(members.Wait()); err != nil {
+		return nil, fmt.Errorf("tenancy.members.recovery_wait: %w", err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(members.Roles)) {
 		wired.Roles = append(wired.Roles, wiredRole{Name: name, GivenBy: members.GivenBy(name), Label: members.Roles[name].Label, Givers: declaration.MemberGivers(service, schema, name)})
