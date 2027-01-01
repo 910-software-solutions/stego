@@ -200,7 +200,19 @@ func TestRoles(t *testing.T) {
 		f.write(v1.RelationshipUpdate_OPERATION_TOUCH, "operator", gus)
 		f.eventually("the refusal of a recovery for an operator", func() bool { return recover(f.a, "ann", gus).body.Code == "account.not_recoverable" })
 		f.write(v1.RelationshipUpdate_OPERATION_DELETE, "operator", gus)
-		var made2 struct{ Secret string }
+		var made2 struct {
+			Secret  string
+			ReadyAt time.Time `json:"ready_at"`
+		}
+		// waited ends at the time from which the recovery is good. The service declares a wait of 5 s.
+		waited := func() {
+			t.Helper()
+			wait := time.Until(made2.ReadyAt)
+			if wait < 2*time.Second || wait > 6*time.Second {
+				t.Errorf("the recovery is good in %s, want the declared 5 s", wait)
+			}
+			time.Sleep(wait + 200*time.Millisecond)
+		}
 		f.eventually("the recovery", func() bool {
 			a := recover(f.a, "ann", gus)
 			must(t, json.Unmarshal([]byte(a.text), &made2))
@@ -230,6 +242,13 @@ func TestRoles(t *testing.T) {
 			t.Errorf("the recovery with an old sign-in answered %d %s", a.status, a.text)
 		}
 		delete(stale, "gus-new")
+		if a := use(f.b, "gus-new", made2.Secret); a.status != http.StatusConflict || a.body.Code != "recovery.waits" {
+			t.Errorf("the recovery before the end of its wait answered %d %s", a.status, a.text)
+		}
+		if got := create(f.b, "gus"); got != http.StatusCreated {
+			t.Errorf("gus gets %d while the recovery waits, want 201", got)
+		}
+		waited()
 		if a := use(f.b, "gus-new", made2.Secret); a.status != http.StatusOK || !strings.Contains(a.text, gus) {
 			t.Fatalf("the recovery answered %d %s", a.status, a.text)
 		}
@@ -244,6 +263,7 @@ func TestRoles(t *testing.T) {
 		// that gus opens then is not theirs.
 		a = recover(f.a, "ann", gus)
 		must(t, json.Unmarshal([]byte(a.text), &made2))
+		waited()
 		if a := use(f.b, "ann-private", made2.Secret); a.status != http.StatusOK {
 			t.Fatalf("the recovery by the administrator answered %d %s", a.status, a.text)
 		}
