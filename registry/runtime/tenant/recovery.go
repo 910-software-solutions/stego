@@ -35,6 +35,8 @@ var (
 // administrator made it, and who made it, and holds the digest of the secret only. A person of a tenant has at most one
 // open recovery: a new one takes the place of the one before, and the end of the membership ends it.
 //
+// stego_alone counts a share of a row in another tenant as a tie to it, as a membership is.
+//
 // stego_recover_account checks again, under the locks, each thing that the making checked: that the person is a member of
 // this tenant and of no other, and that the one who made it is an administrator still. It takes the locks in the order of
 // the other changes: the tenant, its members, the sign-in, the accounts by ID, and the persons.
@@ -55,9 +57,22 @@ var recoveryText = `CREATE TABLE IF NOT EXISTS {{schema}}.stego_recoveries (
 REVOKE ALL ON {{schema}}.stego_recoveries FROM PUBLIC, {{runtime_role}};
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_alone(p_tenant text, p_person text) RETURNS boolean
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-	SELECT NOT EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = m.tenant_id
-		WHERE m.person = p_person AND m.tenant_id <> p_tenant AND t.retired_at IS NULL)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+	IF EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = m.tenant_id
+		WHERE m.person = p_person AND m.tenant_id <> p_tenant AND t.retired_at IS NULL) THEN
+		RETURN false;
+	END IF;
+	-- A service with guests has the table of the shares: a guest opens a row of a tenant that they are no member of. The
+	-- statement that names the table is planned only where the table is.
+	IF pg_catalog.to_regclass(` + schemaTextPlaceholder + ` || '.stego_shares') IS NOT NULL THEN
+		IF EXISTS (SELECT 1 FROM {{schema}}.stego_shares AS s JOIN {{schema}}.stego_tenants AS t ON t.tenant_id = s.tenant_id
+			WHERE s.person = p_person AND s.tenant_id <> p_tenant AND t.retired_at IS NULL) THEN
+			RETURN false;
+		END IF;
+	END IF;
+	RETURN true;
+END
 $$;
 
 CREATE OR REPLACE FUNCTION {{schema}}.stego_make_recovery(p_tenant text, p_id uuid, p_person text, p_maker text, p_digest bytea, p_end_others boolean, p_life double precision)
@@ -141,7 +156,7 @@ BEGIN
 	ELSIF v_other <> v_account AND v_other IS DISTINCT FROM p_checked THEN
 		RETURN QUERY SELECT 'moved'::text, NULL::uuid, NULL::text, NULL::uuid, NULL::boolean;
 		RETURN;
-	ELSIF v_other <> v_account AND EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m WHERE m.person = v_person) THEN
+	ELSIF v_other <> v_account AND (EXISTS (SELECT 1 FROM {{schema}}.stego_members AS m WHERE m.person = v_person) OR NOT {{schema}}.stego_alone('', v_person)) THEN
 		RETURN QUERY SELECT 'taken'::text, NULL::uuid, NULL::text, NULL::uuid, NULL::boolean;
 		RETURN;
 	ELSIF NOT v_recovery.end_others AND v_other IS DISTINCT FROM v_account

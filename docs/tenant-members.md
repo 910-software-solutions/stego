@@ -509,7 +509,7 @@ Rules:
   person ends the one before, so that is how to take a wrong link back.
 - **Only for a person who is in this tenant alone.** With the secret, an
   administrator could open what that person sees in another company. Such a person,
-  and one who holds a permission of the whole service, gets 409
+  also a guest of one row there, and one who holds a permission of the whole service, gets 409
   `account.not_recoverable`.
 - `"end_others": true` takes each older sign-in off when the recovery is used. Use
   it when somebody else has the old sign-in.
@@ -521,7 +521,7 @@ Rules:
 | Answer | Meaning |
 |---|---|
 | 404 `recovery.not_valid` | The secret gives back no account. The answer does not tell why. |
-| 409 `account.not_recoverable` | The person is in another tenant too, or holds a permission of the whole service. |
+| 409 `account.not_recoverable` | The person is in another tenant too, also as a guest, or holds a permission of the whole service. |
 | 409 `account.sign_in_taken` | The new sign-in opens another account that is in use. Accounts are never merged. |
 | 409 `account.sign_in_limit` | The account has 10 sign-ins. Make a recovery with `end_others`. |
 | 429 `rate.caller_limited` | The caller gave more than 10 secrets in a minute. |

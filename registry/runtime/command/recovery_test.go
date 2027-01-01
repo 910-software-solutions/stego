@@ -156,6 +156,10 @@ func TestRecovery(t *testing.T) {
 		delete(held, "bob")
 		f.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('other')`, `INSERT INTO public.stego_members (person, tenant_id) VALUES ('`+memberSubject("bob")+`', 'other')`)
 		refused("r-3")
+		// A guest of a row of another tenant is tied to it too, in a service that has guests.
+		f.exec(`DELETE FROM public.stego_members WHERE tenant_id = 'other'`, `CREATE TABLE public.stego_shares (tenant_id text, person text)`,
+			`INSERT INTO public.stego_shares VALUES ('other', '`+memberSubject("bob")+`'), ('`+team+`', '`+memberSubject("bob")+`')`)
+		refused("r-4")
 		f.exec(`UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'other'`)
 		f.wantUse(t, http.StatusOK, "", "bob-new", made.Secret)
 	})
@@ -215,6 +219,9 @@ func TestRecovery(t *testing.T) {
 		held["dan"] = false
 		f.wantUse(t, http.StatusConflict, ErrorCodeSignInTaken, "dan", made.Secret)
 		delete(held, "dan")
+		f.exec(`CREATE TABLE public.stego_shares (tenant_id text, person text)`, `INSERT INTO public.stego_shares VALUES ('`+team+`', '`+memberSubject("dan")+`')`)
+		f.wantUse(t, http.StatusConflict, ErrorCodeSignInTaken, "dan", made.Secret)
+		f.exec(`DELETE FROM public.stego_shares`)
 		f.wantUse(t, http.StatusOK, accountID("bob"), "dan", made.Secret)
 		if got := f.count(`SELECT count(*) FROM public.stego_sign_in_changes WHERE change = 'recovered' AND from_account = '` + accountID("dan") + `' AND account_id = '` + accountID("bob") + `'`); got != 1 {
 			t.Errorf("%d rows of the move, want 1", got)
