@@ -580,7 +580,41 @@ func (r reply) object(t *testing.T) map[string]any {
 	return document
 }
 
-// send sends one request as the caller to the api replica, with the token in the header that the example declares.
+// tag reads the row that the request changes and gives its ETag, which the change must send in If-Match
+// (ST-SUP-RC20-OC14): the row of an item path, or the row of an upsert with the key of the body. It gives an empty
+// string when the caller finds no such row.
+func (d *database) tag(a *api, c caller, path, body string) string {
+	d.t.Helper()
+	var row struct {
+		Key     string `json:"key"`
+		Version int64  `json:"version"`
+	}
+	if path, upsert := strings.CutSuffix(path, "/orgsettings"); upsert {
+		var sent, page struct {
+			Key   string `json:"key"`
+			Items []struct {
+				Key     string `json:"key"`
+				Version int64  `json:"version"`
+			} `json:"items"`
+		}
+		must(d.t, json.Unmarshal([]byte(body), &sent))
+		must(d.t, json.Unmarshal(d.send(a, c, http.MethodGet, path+"/orgsettings?pageSize=100", "").body, &page))
+		for _, item := range page.Items {
+			if item.Key == sent.Key {
+				row = item
+			}
+		}
+	} else if r := d.send(a, c, http.MethodGet, path, ""); r.status == http.StatusOK {
+		must(d.t, json.Unmarshal(r.body, &row))
+	}
+	if row.Version == 0 {
+		return ""
+	}
+	return fmt.Sprintf(`"%d"`, row.Version)
+}
+
+// send sends one request as the caller to the api replica, with the token in the header that the example declares. A
+// PUT or a PATCH reads its row first and names the version of it.
 func (d *database) send(a *api, c caller, method, path, body string) reply {
 	t := d.t
 	t.Helper()
@@ -604,6 +638,11 @@ func (d *database) send(a *api, c caller, method, path, body string) reply {
 	request.Header.Set(tenant.Header, c.tenant.ID())
 	if body != "" {
 		request.Header.Set("Content-Type", "application/json")
+	}
+	if method == http.MethodPut || method == http.MethodPatch {
+		if tag := d.tag(a, c, path, body); tag != "" {
+			request.Header.Set("If-Match", tag)
+		}
 	}
 	response, err := http.DefaultClient.Do(request)
 	must(t, err)

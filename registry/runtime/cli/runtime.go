@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	client "github.com/910-software-solutions/stego/registry/runtime/httpclient"
 	"io"
 	"net/http"
 	"net/url"
@@ -18,6 +17,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	client "github.com/910-software-solutions/stego/registry/runtime/httpclient"
+	"github.com/910-software-solutions/stego/registry/runtime/rowversion"
 )
 
 // Field describes one public request property. Types are string, string-list,
@@ -54,6 +56,10 @@ type Command struct {
 	Fields                                          []Field
 	BodyFields                                      []Field
 	Success, EmptyResponses                         []int
+	// RowVersion states that the command changes a stored row and names the version of it in If-Match: the version of
+	// --if-version, or, with RowRead, the one that a read of the row at the same path gives just before the change
+	// (ST-SUP-RC04-OC42).
+	RowVersion, RowRead bool
 }
 type Application struct {
 	VersionCommand                                    bool
@@ -145,6 +151,9 @@ func validate(app Application) error {
 		if c.IdempotentWrites && c.Method != "POST" && c.Method != "PATCH" {
 			return errors.New("invalid CLI idempotent write")
 		}
+		if (c.RowVersion && c.Method != "POST" && c.Method != "PUT" && c.Method != "PATCH" && c.Method != "DELETE") || (c.RowRead && (!c.RowVersion || !c.ID)) {
+			return errors.New("invalid CLI row version")
+		}
 		if len(c.Success) == 0 || len(c.Success) > 4 || len(c.Fields) > 64 {
 			return errors.New("invalid CLI command limits")
 		}
@@ -221,8 +230,11 @@ func validate(app Application) error {
 	return validateApply(app.Resources)
 }
 
+// ifVersionFlag is the flag of the version of the row that a change was made on.
+const ifVersionFlag = "if-version"
+
 func reservedFlag(flag string) bool {
-	return flag == "body" || flag == "yes" || flag == "help" || flag == "output-file" || flag == "no-browser"
+	return flag == "body" || flag == "yes" || flag == "help" || flag == "output-file" || flag == "no-browser" || flag == ifVersionFlag
 }
 
 // Options is what varies with the CLI of a service: the generated main program gives it to RunWith.
@@ -371,6 +383,11 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		if c.Confirm {
 			names = append(names, "--yes")
 		}
+		if c.RowRead {
+			names = append(names, "--if-version VERSION (the version of the row that you saw; without it, the command reads the row first)")
+		} else if c.RowVersion {
+			names = append(names, "--if-version VERSION (the version of the row that you saw; a row that exists needs it)")
+		}
 		if c.Tenant {
 			names = append(names, "--tenant ID (default: the tenant that login --tenant kept)")
 		}
@@ -399,6 +416,13 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 		}
 		route = strings.Replace(route, "{"+p.Key+"}", url.PathEscape(value), 1)
 		delete(values, p.Flag)
+	}
+	version, versionSet := values[ifVersionFlag]
+	delete(values, ifVersionFlag)
+	if versionSet {
+		if n, err := strconv.ParseInt(version, 10, 64); !c.RowVersion || err != nil || n < 1 {
+			return errArguments
+		}
 	}
 	tenantID, given := "", false
 	if c.Tenant {
@@ -544,9 +568,24 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 			return err
 		}
 	}
+	if versionSet {
+		headers.Set(rowversion.Header, rowversion.Tag(must64(version)))
+	} else if c.RowRead {
+		tag, err := readTag(ctx, transport, route, headers)
+		if err != nil {
+			return err
+		}
+		headers.Set(rowversion.Header, tag)
+	}
 	response, retried, err := send(ctx, c.IdempotentWrites, transport, c.Method, route, headers, payload)
 	if err != nil {
 		return err
+	}
+	if c.RowVersion && !retried && response.StatusCode == http.StatusPreconditionFailed {
+		return errors.New("nothing changed: the resource has another version now than the one that the command names; read it again and repeat the command (HTTP 412)")
+	}
+	if c.RowVersion && !versionSet && response.StatusCode == http.StatusPreconditionRequired {
+		return errors.New("nothing changed: the resource exists, and a change of it names its version; read it and give the member version with --if-version (HTTP 428)")
 	}
 	success := false
 	for _, code := range c.Success {
@@ -589,6 +628,31 @@ func RunWith(ctx context.Context, app Application, args []string, output io.Writ
 	}
 	formatted.WriteByte('\n')
 	return destination.write(formatted.Bytes())
+}
+
+// must64 reads the text of --if-version, which was checked when the arguments were read.
+func must64(text string) int64 {
+	n, _ := strconv.ParseInt(text, 10, 64)
+	return n
+}
+
+// readTag reads the row at route and gives the tag of its version for the If-Match of the change that follows. An
+// answer other than the row, such as 404 for a row that is not there, is the answer of the command.
+func readTag(ctx context.Context, transport *client.Client, route string, headers http.Header) (string, error) {
+	read := headers.Clone()
+	read.Del("Content-Type")
+	response, err := transport.Do(ctx, http.MethodGet, route, read, nil)
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("API request failed: the read of the resource before its change (HTTP %d)%s", response.StatusCode, problemFacts(response))
+	}
+	tag := response.Header.Get(rowversion.TagHeader)
+	if !rowversion.Of([]string{tag}).Stated() || strings.HasPrefix(tag, "W/") {
+		return "", errors.New("the service gives no version of the resource; give it with --if-version")
+	}
+	return tag, nil
 }
 
 // problemFacts gives, for an answer of type application/problem+json, the last segment of its problem type and the

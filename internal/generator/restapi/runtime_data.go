@@ -369,8 +369,7 @@ func validateRuntimeScope(ctx gen.Context, c types.Collection, e types.Entity, e
 }
 
 // validateRuntimeUpsert refuses an upsert that the handlers on the runtime data path cannot serve: one with no
-// upsert key or a key field that is not a required field of the entity, one with optimistic concurrency on an entity
-// with no required integer generation (ST-SUP-RC20-OC14), one whose update of a stored row decides no
+// upsert key or a key field that is not a required field of the entity, one whose update of a stored row decides no
 // permission, and one whose insert can decide nothing: an entity with no required reference to an entity with a
 // resource type needs a public create, with its reason (ST-SUP-RC20-OC13). An optional reference that the body
 // leaves out decides nothing.
@@ -385,27 +384,6 @@ func validateRuntimeUpsert(c types.Collection, e types.Entity, entities map[stri
 		}
 		if !ok {
 			return fmt.Errorf("rest-api: collection %s has the upsert key field %s, which is not a required field of %s of a plain type", c.Name, key, e.Name)
-		}
-	}
-	if c.Concurrency == types.ConcurrencyOptimistic {
-		// The upsert compares the generation of an If-Match header with the stored one (ST-SUP-RC20-OC14), so the
-		// entity needs a required generation counter.
-		ok := false
-		for _, f := range e.Fields {
-			ok = ok || (f.Name == "generation" && !f.Optional && (f.Type == types.FieldTypeInt32 || f.Type == types.FieldTypeInt64))
-		}
-		if !ok {
-			return fmt.Errorf("rest-api: collection %s declares optimistic concurrency on upsert, and %s has no required field generation of type int32 or int64 for the If-Match precondition to compare (ST-SUP-RC20-OC14)", c.Name, e.Name)
-		}
-		// An If-Match on a key with no stored row is decided on a required reference before its 412, so the header
-		// tells no caller that a row exists; a public insert decides nothing.
-		decided := false
-		for _, f := range e.Fields {
-			ref, has := e.References[f.Name]
-			decided = decided || (f.Type == types.FieldTypeRef && !f.Optional && has && ref.Permission != "" && entities[f.To].ResourceType != "")
-		}
-		if !decided {
-			return fmt.Errorf("rest-api: collection %s declares optimistic concurrency on upsert of %s, which has no required reference with a permission: an If-Match on a key with no stored row could not be decided, and its answer would tell that no row exists (ST-SUP-RC20-OC14)", c.Name, e.Name)
 		}
 	}
 	if p := e.Permissions[types.OpUpsert]; p == "" || p == types.PermissionPublic {
@@ -610,7 +588,7 @@ func renderRuntimeHelpers(ctx gen.Context, names []string, dataImport, slotsImpo
 		b.WriteString("\t\"github.com/910-software-solutions/stego/registry/runtime/apinames\"\n")
 	}
 	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/audit\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/authn\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/command\"\n")
-	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/probe\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n\n")
+	fmt.Fprintf(&b, "\t\"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/outbox\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/probe\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n\t\"github.com/910-software-solutions/stego/registry/runtime/rowversion\"\n\n")
 	fmt.Fprintf(&b, "\tdata %q\n", dataImport)
 	if hasSlots {
 		fmt.Fprintf(&b, "\tslots %q\n", slotsImportPath)
@@ -880,7 +858,7 @@ func listFields(text string, fields map[string]bool) (map[string]bool, error) {
 	return selected, nil
 }
 
-// selectFields gives the members of the presented value v that the selection names, with id, kind and href, and v
+// selectFields gives the members of the presented value v that the selection names, with id, kind, href and version, and v
 // itself when there is no selection (ST-SUP-RC20-OC12).
 func selectFields(v any, selected map[string]bool) any {
 	if selected == nil {
@@ -895,7 +873,7 @@ func selectFields(v any, selected map[string]bool) any {
 		return v
 	}
 	for name := range members {
-		if !selected[name] && name != "kind" && name != "href" {
+		if !selected[name] && name != "kind" && name != "href" && name != "version" {
 			delete(members, name)
 		}
 	}
@@ -1079,39 +1057,23 @@ type invalidRequest struct{ problem *ServiceError }
 
 func (e *invalidRequest) Error() string { return "the request is not valid" }
 
-// preconditionFailed is the answer of an upsert with optimistic concurrency whose If-Match precondition does not
-// hold: 412 for a stale or malformed generation or a row that does not exist, 428 for a stored row and no If-Match
-// (ST-SUP-RC20-OC14). The command writes nothing.
-type preconditionFailed struct {
-	status int
-	detail string
+// versioned is one row of a read or a list with the version that the next change of it names.
+type versioned[T any] struct {
+	value   T
+	version int64
 }
 
-func (e *preconditionFailed) Error() string { return "the precondition of the request does not hold" }
-
-// ifMatchGeneration reads the If-Match header of an upsert with optimistic concurrency: one strong entity tag that
-// holds the decimal generation the client last read, such as "3". It gives the generation, whether the request
-// sends the header, and whether the header has that form; a weak tag, *, a list or any other text is not valid.
-func ifMatchGeneration(r *http.Request) (int64, bool, bool) {
-	values := r.Header.Values("If-Match")
-	if len(values) == 0 {
-		return 0, false, false
-	}
-	if len(values) != 1 {
-		return 0, true, false
-	}
-	tag := strings.TrimSpace(values[0])
-	if len(tag) < 3 || len(tag) > 21 || tag[0] != '"' || tag[len(tag)-1] != '"' {
-		return 0, true, false
-	}
-	var generation int64
-	for _, digit := range tag[1 : len(tag)-1] {
-		if digit < '0' || digit > '9' || generation > (1<<62)/10 {
-			return 0, true, false
+// presentVersion gives the presented value v of one row with the member version (ST-SUP-RC20-OC76).
+func presentVersion(v any, version int64) any {
+	members, ok := v.(map[string]any)
+	if !ok {
+		data, err := json.Marshal(v)
+		if err != nil || json.Unmarshal(data, &members) != nil {
+			return v
 		}
-		generation = generation*10 + int64(digit-'0')
 	}
-	return generation, true, true
+	members["version"] = version
+	return members
 }
 
 // requestKey is the idempotency key of a write that takes no key from the client: a PUT, a DELETE, or a create or
@@ -1143,14 +1105,9 @@ func (rt *Runtime) boundQuery(ctx context.Context, b command.Bound, q *query.Que
 func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req command.Request, action, resourceType, kind string, decided bool, err error) {
 	var refused *slotRefusal
 	var invalid *invalidRequest
-	var precondition *preconditionFailed
 	switch {
 	case errors.As(err, &invalid):
 		handleError(w, r, invalid.problem)
-		return
-	case errors.As(err, &precondition):
-		_ = rt.Commands.RecordFailure(r.Context(), req, action, resourceType, command.Outcome{Status: precondition.status, Code: "precondition_failed", Audit: audit.OutcomeFailed})
-		handleError(w, r, errorForStatus(precondition.status, precondition.detail))
 		return
 	case errors.As(err, &refused):
 		status := refused.status
@@ -1172,6 +1129,8 @@ func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req comma
 	o := command.OutcomeOf(err)
 	_ = rt.Commands.RecordFailure(r.Context(), req, action, resourceType, o)
 	switch o.Status {
+	case http.StatusPreconditionRequired, http.StatusPreconditionFailed:
+		handleError(w, r, versionProblem(kind, o))
 	case http.StatusBadRequest:
 		// The runtime refused a field's value (command.ErrInvalid): the answer names the field and the fixed reason.
 		handleError(w, r, Validation([]ValidationError{{Field: o.Field, Message: o.Reason}}))
@@ -1201,6 +1160,21 @@ func (rt *Runtime) answerWrite(w http.ResponseWriter, r *http.Request, req comma
 	default:
 		handleError(w, r, InternalError("internal error"))
 	}
+}
+
+// versionProblem answers a change of a stored row that names no version of it, 428, or another one than the row has
+// now, 412, with the fixed code and with what to send (ST-SUP-RC20-OC76). It never gives the stored version.
+func versionProblem(kind string, o command.Outcome) *ServiceError {
+	detail := "the " + kind + " has changed since the version that If-Match names, or does not exist; read it again, make the change on what you read, and send it with the ETag of that read in If-Match"
+	if o.Status == http.StatusPreconditionRequired {
+		detail = "a change of a stored " + kind + " names the version that it was made on: send the ETag of the last read of the " + kind + " in the header If-Match, such as If-Match: \"7\"; each row also gives it as the member version"
+	}
+	if o.Code == rowversion.CodeExists {
+		detail = "a " + kind + " with this key is there already, and If-None-Match: * asks for a new one only; it can be the one that this request made when it was sent before. Read it: when it is what you want, nothing is left to do, and otherwise make the change on it and send it with its ETag in If-Match, without If-None-Match"
+	}
+	problem := errorForStatus(o.Status, detail)
+	problem.Code = o.Code
+	return problem
 }
 
 // missing is the 404 of a write: of the row that the request names, or, for a write that names no row, such as a
@@ -1323,9 +1297,11 @@ func writeResult(w http.ResponseWriter, result command.Result) {
 	_, _ = w.Write(result.Response.Body)
 }
 
-// jsonResponse is the response of a write with a JSON body.
-func jsonResponse(status int, body []byte) idempotency.Response {
-	return idempotency.Response{Status: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}
+// jsonResponse is the response of a write with a JSON body of a row at version, which its ETag gives.
+func jsonResponse(status int, body []byte, version int64) idempotency.Response {
+	header := http.Header{"Content-Type": {"application/json"}}
+	rowversion.SetTag(header, version)
+	return idempotency.Response{Status: status, Header: header, Body: body}
 }
 
 // callerName is the name of the verified caller that the created_by and updated_by fields hold: the email that the
@@ -1544,6 +1520,9 @@ func renderRuntimeHandler(ctx gen.Context, c *runtimeCollection, dataImport, slo
 	}
 	if c.ops[types.OpRead] || c.ops[types.OpList] || c.servesFeed() || c.decl.HasTreeOperation() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/query\"\n")
+	}
+	if c.ops[types.OpRead] || c.ops[types.OpUpdate] || c.ops[types.OpPatch] || c.ops[types.OpDelete] || c.ops[types.OpUpsert] {
+		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/rowversion\"\n")
 	}
 	if w.hasSecret() {
 		w.f("\t\"github.com/910-software-solutions/stego/registry/runtime/sealed\"\n")
@@ -1850,9 +1829,9 @@ func (w *runtimeHandlerWriter) helpers() {
 		request = "r *http.Request, "
 	}
 	if len(c.chain) > 1 {
-		w.f("func %sPresented(%sv %s, chain [%d]string) any {\n", c.camel, request, e.Name, len(c.chain))
+		w.f("func %sPresented(%sv %s, version int64, chain [%d]string) any {\n", c.camel, request, e.Name, len(c.chain))
 	} else {
-		w.f("func %sPresented(%sv %s) any {\n", c.camel, request, e.Name)
+		w.f("func %sPresented(%sv %s, version int64) any {\n", c.camel, request, e.Name)
 	}
 	// A timestamp is answered in UTC, whatever offset the database driver gave it.
 	for _, f := range e.Fields {
@@ -1887,11 +1866,11 @@ func (w *runtimeHandlerWriter) helpers() {
 				href = c.camel + "Href(r, v, chain)"
 			}
 		}
-		w.f("\treturn presentEntity(%s, %s, v.ID, %s)\n}\n\n", value, w.kindExpr(), href)
+		w.f("\treturn presentVersion(presentEntity(%s, %s, v.ID, %s), version)\n}\n\n", value, w.kindExpr(), href)
 	} else if w.renamed() {
-		w.f("\treturn %sNames.Answer(v)\n}\n\n", c.camel)
+		w.f("\treturn presentVersion(%sNames.Answer(v), version)\n}\n\n", c.camel)
 	} else {
-		w.f("\treturn v\n}\n\n")
+		w.f("\treturn presentVersion(v, version)\n}\n\n")
 	}
 	if c.ops[types.OpCreate] || c.ops[types.OpUpdate] || c.ops[types.OpUpsert] {
 		w.f("// decode%s gives the %s of a create, an update or an upsert body. Each member that is not kind, id, href or a\n// field of %s, in its exact letter case, is refused, and so is a kind member that is not %s and an implicit field\n// with another value than that of the collection; the client values of the server-managed fields are cleared\n// (ST-SUP-RC20-OC55, ST-SUP-RC20-OC17, ST-SUP-RC20-OC19, ST-SUP-RC20-OC23).\n", c.pascal, e.Name, e.Name, e.Name)
@@ -2035,7 +2014,7 @@ func (w *runtimeHandlerWriter) unknownMembers(zero string, quoted []string, mess
 // own rules (ST-SUP-RC20-OC44, ST-SUP-RC20-OC45, ST-SUP-RC20-OC23).
 func (w *runtimeHandlerWriter) writeMembers() {
 	e := w.c.entity
-	names := []string{"kind", "id"}
+	names := []string{"kind", "id", "version"}
 	if w.envelope {
 		names = append(names, "href")
 	}
@@ -2057,7 +2036,7 @@ func (w *runtimeHandlerWriter) writeMembers() {
 // ignores their values, so a value of another JSON type is not a decode failure (ST-SUP-RC20-OC17, ST-SUP-RC20-OC55,
 // security review of PR #464).
 func (w *runtimeHandlerWriter) stripServerMembers() {
-	names := []string{strconv.Quote("id"), strconv.Quote("href")}
+	names := []string{strconv.Quote("id"), strconv.Quote("href"), strconv.Quote("version")}
 	for _, f := range w.c.entity.Fields {
 		if isServerManaged(f) {
 			names = append(names, strconv.Quote(f.Name))
@@ -2727,22 +2706,22 @@ func (w *runtimeHandlerWriter) ancestorLinks(inQuery bool, zero string, first in
 	}
 }
 
-// presentedArgs gives the arguments of the call of Presented on the value v: v, and the chain of a collection whose
-// href names an ancestor above the parent.
-func (w *runtimeHandlerWriter) presentedArgs(v string) string {
+// presentedArgs gives the arguments of the call of Presented on the value v: v, its version, and the chain of a
+// collection whose href names an ancestor above the parent.
+func (w *runtimeHandlerWriter) presentedArgs(v, version string) string {
 	if w.addressed() && w.envelope {
 		v = "r, " + v
 	}
 	if len(w.c.chain) > 1 {
-		return v + ", chain"
+		return v + ", " + version + ", chain"
 	}
-	return v
+	return v + ", " + version
 }
 
 // respond writes the response of a fill.
-func (w *runtimeHandlerWriter) respond(status, value string) {
-	w.f("\t\tresponse, err := json.Marshal(%sPresented(%s))\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", w.c.camel, w.presentedArgs(value))
-	w.f("\t\treturn jsonResponse(%s, response), nil\n", status)
+func (w *runtimeHandlerWriter) respond(status, value, loaded string) {
+	w.f("\t\tresponse, err := json.Marshal(%sPresented(%s))\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", w.c.camel, w.presentedArgs(value, loaded+".Version()"))
+	w.f("\t\treturn jsonResponse(%s, response, %s.Version()), nil\n", status, loaded)
 }
 
 // finish writes the answer of Run.
@@ -2779,7 +2758,7 @@ func (w *runtimeHandlerWriter) create() {
 	w.f("\t\tcreated, err := repo.Create(ctx, %s, parents...)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", w.toData(c.lower))
 	w.f("\t\tpersisted = %s\n", w.fromData("created.Value()"))
 	w.after(types.OpCreate, "persisted", "created", nil)
-	w.respond("http.StatusCreated", "persisted")
+	w.respond("http.StatusCreated", "persisted", "created")
 	w.f("\t})\n")
 	w.finish(types.OpCreate, "")
 	w.f("\twriteResult(w, result)\n}\n\n")
@@ -2794,6 +2773,7 @@ func (w *runtimeHandlerWriter) update() {
 	w.decodeBody("update")
 	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, id)\n")
+	w.match(types.OpUpdate)
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%s, func(ctx context.Context, %s %s, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpUpdate), c.pascal, c.lower, e.Name)
@@ -2809,7 +2789,7 @@ func (w *runtimeHandlerWriter) update() {
 	w.f("\t\tupdated, err := %s(ctx, from, %s, parents...)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", updateCall(e), w.kept(c.lower, "from"))
 	w.f("\t\tpersisted = %s\n", w.fromData("updated.Value()"))
 	w.after(types.OpUpdate, "persisted", "updated", nil)
-	w.respond("http.StatusOK", "persisted")
+	w.respond("http.StatusOK", "persisted", "updated")
 	w.f("\t})\n")
 	w.finish(types.OpUpdate, "id")
 	w.f("\twriteResult(w, result)\n}\n\n")
@@ -2945,10 +2925,8 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.decodeBody("upsert")
 	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, %s)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, body, \"\")\n")
-	optimistic := c.decl.Concurrency == types.ConcurrencyOptimistic
-	if optimistic {
-		w.f("\tifMatch, ifMatchSent, ifMatchValid := ifMatchGeneration(r)\n")
-	}
+	w.match(types.OpUpsert)
+	w.f("\tabsentOnly := rowversion.AbsentOnly(r.Header)\n")
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
 	run := fmt.Sprintf("command.Run(r.Context(), h.rt.Commands, %s, req, decode%s, fill)", w.commandVar(types.OpUpsert), c.pascal)
@@ -2968,24 +2946,21 @@ func (w *runtimeHandlerWriter) upsert() {
 	}
 	w.f("\t\tfound, err := repo.List(ctx, %sUpsertKey.With(%s), 1)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", c.camel, strings.Join(keys, ", "))
 	w.f("\t\tinserts = len(found) == 0\n\t\tif len(found) == 0 {\n")
-	if optimistic {
-		// An If-Match names a stored row, and there is none. The insert would be decided on edit of each required
-		// parent through its reference; that decision comes first, so a caller who may not write under the parent gets
-		// 404, the answer of a stored row it may not upsert, and the header tells no caller that a row exists
-		// (ST-SUP-RC20-OC14, ST-SUP-RC20-OC37).
-		w.f("\t\tif ifMatchSent {\n")
-		for _, f := range c.refs {
-			ref, ok := e.References[f.Name]
-			if f.Optional || !ok || ref.Permission == "" {
-				continue
-			}
-			v := c.lower + "." + toPascalCase(f.Name)
-			w.f("\t\t\t{\n\t\t\t\trefs, err := data.%sRepository(ch)\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn idempotency.Response{}, err\n\t\t\t\t}\n", f.To)
-			w.f("\t\t\t\tparent, err := refs.Get(ctx, canonicalID(%s))\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn idempotency.Response{}, err\n\t\t\t\t}\n", v)
-			w.f("\t\t\t\tallowed, err := ch.Authz().Evaluate(ctx, %q, parent, nil)\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn idempotency.Response{}, err\n\t\t\t\t}\n\t\t\t\tif !allowed {\n\t\t\t\t\treturn idempotency.Response{}, command.ErrNotFound\n\t\t\t\t}\n\t\t\t}\n", ref.Permission)
+	// An If-Match names a stored row, and there is none. The insert would be decided on each required parent through
+	// its reference; that decision comes first, so a caller who may not write under the parent gets 404, the answer of
+	// a stored row it may not upsert, and the header tells no caller that a row exists (ST-SUP-RC20-OC14).
+	w.f("\t\tif match.Stated() {\n")
+	for _, f := range c.refs {
+		ref, ok := e.References[f.Name]
+		if f.Optional || !ok || ref.Permission == "" {
+			continue
 		}
-		w.f("\t\t\treturn idempotency.Response{}, &preconditionFailed{status: http.StatusPreconditionFailed, detail: \"the If-Match precondition names a %s that does not exist\"}\n\t\t}\n", e.Name)
+		v := c.lower + "." + toPascalCase(f.Name)
+		w.f("\t\t\t{\n\t\t\t\trefs, err := data.%sRepository(ch)\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn idempotency.Response{}, err\n\t\t\t\t}\n", f.To)
+		w.f("\t\t\t\tparent, err := refs.Get(ctx, canonicalID(%s))\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn idempotency.Response{}, err\n\t\t\t\t}\n", v)
+		w.f("\t\t\t\tallowed, err := ch.Authz().Evaluate(ctx, %q, parent, nil)\n\t\t\t\tif err != nil {\n\t\t\t\t\treturn idempotency.Response{}, err\n\t\t\t\t}\n\t\t\t\tif !allowed {\n\t\t\t\t\treturn idempotency.Response{}, command.ErrNotFound\n\t\t\t\t}\n\t\t\t}\n", ref.Permission)
 	}
+	w.f("\t\t\treturn idempotency.Response{}, rowversion.ErrChanged\n\t\t}\n")
 	w.populateCreate()
 	w.keptDefaults()
 	if w.envelope {
@@ -3004,7 +2979,7 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.keptCreateCheck()
 	w.f("\t\tpersisted = %s\n", w.fromData("created.Value()"))
 	w.after(types.OpUpsert, "persisted", "created", nil)
-	w.respond("http.StatusCreated", "persisted")
+	w.respond("http.StatusCreated", "persisted", "created")
 	w.f("\t\t}\n")
 	w.lockTree(types.OpUpsert, "found[0].ID()")
 	w.f("\t\tfrom, err := repo.GetForUpdate(ctx, found[0].ID())\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n")
@@ -3012,12 +2987,10 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.f("\t\tallowed, err := ch.Authz().Evaluate(ctx, %q, from, nil)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n\t\tif !allowed {\n\t\t\treturn idempotency.Response{}, command.ErrNotFound\n\t\t}\n", e.Permissions[types.OpUpsert])
 	w.f("\t\tstored := %s\n\t\t%s.ID = stored.ID\n", w.fromData("from.Value()"), c.lower)
 	w.notInCollection()
-	if optimistic {
-		// The generation that the client last read must be the stored one; the update raises it by one
-		// (ST-SUP-RC20-OC14, ST-SUP-RC20-OC18).
-		w.f("\t\tif !ifMatchSent {\n\t\t\treturn idempotency.Response{}, &preconditionFailed{status: http.StatusPreconditionRequired, detail: \"an upsert of a stored %s needs an If-Match precondition with its generation\"}\n\t\t}\n", e.Name)
-		w.f("\t\tif !ifMatchValid || int64(stored.Generation) != ifMatch {\n\t\t\treturn idempotency.Response{}, &preconditionFailed{status: http.StatusPreconditionFailed, detail: \"the If-Match precondition does not name the stored generation of the %s\"}\n\t\t}\n", e.Name)
-	}
+	// A first create that is sent again finds its own row: the answer says that the row is there, and not that a
+	// version is missing (ST-SUP-RC20-OC14).
+	w.f("\t\tif absentOnly {\n\t\t\treturn idempotency.Response{}, rowversion.ErrExists\n\t\t}\n")
+	w.checkVersion()
 	w.settle(c.lower, "decode"+c.pascal, func() {
 		w.f("\t\t\t%s.ID = stored.ID\n", c.lower)
 		// The before slots saw the other value: they decide the one that is written too.
@@ -3032,12 +3005,27 @@ func (w *runtimeHandlerWriter) upsert() {
 	w.f("\t\tupdated, err := %s(ctx, from, %s, parents...)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", updateCall(e), w.kept(c.lower, "from"))
 	w.f("\t\tpersisted = %s\n", w.fromData("updated.Value()"))
 	w.after(types.OpUpsert, "persisted", "updated", nil)
-	w.respond("http.StatusOK", "persisted")
+	w.respond("http.StatusOK", "persisted", "updated")
 	w.f("\t}\n\tresult, err := %s\n", run)
 	w.f("\tif inserts {\n\t\t// The insert met a unique key: the row can be the caller's own, which the lookup hides until the relay wrote its\n\t\t// relationships. The wait gives only time, and the second run decides at the provider as the first one did.\n")
 	w.f("\t\tagain, waitErr := h.rt.Commands.AwaitOwnWritesAfterConflict(w, r, b.Tenant, b.Principal, err)\n\t\tif waitErr != nil {\n\t\t\tif r.Context().Err() != nil {\n\t\t\t\treturn\n\t\t\t}\n\t\t\tanswerWaitFailure(w, r, waitErr)\n\t\t\treturn\n\t\t}\n\t\tif again {\n\t\t\tresult, err = %s\n\t\t}\n\t}\n", run)
 	w.finish(types.OpUpsert, "")
 	w.f("\twriteResult(w, result)\n}\n\n")
+}
+
+// match writes the read of the version that the request names. An update, a patch and a delete with none are refused
+// before the row is read, with the same answer for each ID (ST-SUP-RC20-OC76).
+func (w *runtimeHandlerWriter) match(op types.Operation) {
+	w.f("\tmatch := rowversion.Read(r.Header)\n")
+	if op != types.OpUpsert {
+		w.f("\tif err := match.Required(); err != nil {\n\t\th.rt.answerWrite(w, r, req, %q, %q, %q, true, err)\n\t\treturn\n\t}\n", string(op), w.c.entity.ResourceType, w.c.entity.WrittenName())
+	}
+}
+
+// checkVersion writes the check of the version on the locked row, after the permission of the caller and after the
+// check that the row is of this collection, so a refusal tells of no row that the caller may not change.
+func (w *runtimeHandlerWriter) checkVersion() {
+	w.f("\t\tif err := match.Check(from.Version()); err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n")
 }
 
 // lockRow writes the locked read of the row of the path's ID in a command's fill, as stored.
@@ -3048,6 +3036,7 @@ func (w *runtimeHandlerWriter) lockRow(op types.Operation) {
 	w.f("\t\tfrom, err := repo.GetForDelete(ctx, id)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n")
 	w.f("\t\tstored := %s\n\t\t_ = stored\n", w.fromData("from.Value()"))
 	w.notInCollection()
+	w.checkVersion()
 }
 
 // notInCollection writes the check of the stored row of a write: a row of another parent, or with other implicit
@@ -3076,6 +3065,7 @@ func (w *runtimeHandlerWriter) patch() {
 	w.f("\t\th.rt.answerWrite(w, r, command.Request{}, \"patch\", %q, %q, false, err)\n\t\treturn\n\t}\n", e.ResourceType, e.WrittenName())
 	w.f("\tfingerprint, err := idempotency.FieldFingerprint(r.Method, %s, %s, %sPatchFields)\n\tif err != nil {\n\t\thandleError(w, r, BadRequest(\"the body is not a JSON object\"))\n\t\treturn\n\t}\n", w.requestPath(), w.sentBody(), c.camel)
 	w.f("\treq := h.rt.commandRequest(r, b, key, fingerprint, requestID, body, id)\n")
+	w.match(types.OpPatch)
 	w.f("\tvar persisted %s\n", e.Name)
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, decode%sPatch, func(ctx context.Context, patch %sPatchRequest, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpPatch), c.pascal, c.pascal)
@@ -3111,7 +3101,7 @@ func (w *runtimeHandlerWriter) patch() {
 	w.f("\t\tupdated, err := %s(ctx, from, %s, parents...)\n\t\tif err != nil {\n\t\t\treturn idempotency.Response{}, err\n\t\t}\n", updateCall(e), w.kept(c.lower, "from"))
 	w.f("\t\tpersisted = %s\n", w.fromData("updated.Value()"))
 	w.after(types.OpPatch, "persisted", "updated", fields)
-	w.respond("http.StatusOK", "persisted")
+	w.respond("http.StatusOK", "persisted", "updated")
 	w.f("\t})\n")
 	w.finish(types.OpPatch, "id")
 	w.f("\twriteResult(w, result)\n}\n\n")
@@ -3124,6 +3114,7 @@ func (w *runtimeHandlerWriter) remove() {
 	w.start(false)
 	w.f("\trequestID := command.NewID()\n\tfingerprint, err := idempotency.Fingerprint(r.Method, %s, nil)\n\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n", w.requestPath())
 	w.f("\treq := h.rt.commandRequest(r, b, requestKey(requestID), fingerprint, requestID, nil, id)\n")
+	w.match(types.OpDelete)
 	w.awaitRevocation()
 	w.f("\tresult, err := command.Run(r.Context(), h.rt.Commands, %s, req, func([]byte) (struct{}, error) { return struct{}{}, nil }, func(ctx context.Context, _ struct{}, ch *command.Handle[struct{}]) (idempotency.Response, error) {\n", w.commandVar(types.OpDelete))
 	w.ancestors(false, "idempotency.Response{}", false)
@@ -3146,9 +3137,10 @@ func (w *runtimeHandlerWriter) read() {
 	// A read that names the caller's own write in Authz-Revocation-After waits for that write's revocation before it
 	// opens its transaction, as a list does, so a read right after a share sees it (ST-SUP-RC20-OC42, ST-SUP-Q119).
 	w.awaitWrite()
-	w.f("\tvalue, err := query.Run(r.Context(), h.rt.Queries, %s, h.rt.boundQuery(r.Context(), b, %s), id, func(ctx context.Context, id string, qh *query.Handle[struct{}]) (%s, error) {\n", q, q, e.Name)
-	w.f("\t\trepo, err := query.Repo(qh, data.Entity%sView())\n\t\tif err != nil {\n\t\t\treturn %s{}, err\n\t\t}\n", e.Name, e.Name)
-	w.f("\t\tloaded, err := repo.Get(ctx, id)\n\t\tif err != nil {\n\t\t\treturn %s{}, err\n\t\t}\n", e.Name)
+	w.f("\tvalue, err := query.Run(r.Context(), h.rt.Queries, %s, h.rt.boundQuery(r.Context(), b, %s), id, func(ctx context.Context, id string, qh *query.Handle[struct{}]) (versioned[%s], error) {\n", q, q, e.Name)
+	row := "versioned[" + e.Name + "]"
+	w.f("\t\trepo, err := query.Repo(qh, data.Entity%sView())\n\t\tif err != nil {\n\t\t\treturn %s{}, err\n\t\t}\n", e.Name, row)
+	w.f("\t\tloaded, err := repo.Get(ctx, id)\n\t\tif err != nil {\n\t\t\treturn %s{}, err\n\t\t}\n\t\tview := loaded.Value()\n", row)
 	// A row of another parent, or with other implicit values, is not found in this collection (ST-SUP-RC20-OC23,
 	// ST-SUP-RC20-OC24).
 	var checks []string
@@ -3159,19 +3151,19 @@ func (w *runtimeHandlerWriter) read() {
 		checks = append(checks, w.viewDiffers(kv[0], kv[1]))
 	}
 	if len(checks) > 0 {
-		w.f("\t\tview := loaded.Value()\n\t\tif %s {\n\t\t\treturn %s{}, query.ErrNotFound\n\t\t}\n", strings.Join(checks, " || "), e.Name)
+		w.f("\t\tif %s {\n\t\t\treturn %s{}, query.ErrNotFound\n\t\t}\n", strings.Join(checks, " || "), row)
 	}
 	// The row is the deepest resource that the path names: it is decided first, then the chain (ST-SUP-RC20-OC24).
-	w.ancestors(true, e.Name+"{}", false)
-	w.f("\t\treturn %sFromView(loaded.Value()), nil\n\t})\n", c.camel)
+	w.ancestors(true, row+"{}", false)
+	w.f("\t\treturn %s{%sFromView(view), view.Version}, nil\n\t})\n", row, c.camel)
 	w.f("\tif err != nil {\n\t\tanswerRead(w, r, %q, id, err)\n\t\treturn\n\t}\n", e.WrittenName())
-	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
+	w.f("\trowversion.SetTag(w.Header(), value.version)\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if !w.viewed() {
-		w.f("\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value"))
+		w.f("\t_ = json.NewEncoder(w).Encode(%sPresented(%s))\n}\n\n", c.camel, w.presentedArgs("value.value", "value.version"))
 		return
 	}
 	// The answer goes out before the view is written, so the caller does not wait for the view.
-	w.f("\tquery.AnswerNow(w, %sPresented(%s))\n", c.camel, w.presentedArgs("value"))
+	w.f("\tquery.AnswerNow(w, %sPresented(%s))\n", c.camel, w.presentedArgs("value.value", "value.version"))
 	w.f("\t// The caller got the row, so a person among them has viewed it (ST-SUP-RP11-LC28). This stops no answer.\n\th.rt.Queries.RecordView(r.Context(), b.Tenant, b.Principal, data.Entity%sView(), id)\n}\n\n", e.Name)
 }
 
@@ -3420,7 +3412,7 @@ func (w *runtimeHandlerWriter) listRequest(q string, times bool) {
 func (w *runtimeHandlerWriter) list() {
 	c, e := w.c, w.c.entity
 	q := w.commandVar(types.OpList)
-	w.f("// %sPage is one page of a list of %s.\ntype %sPage struct {\n\titems []%s\n\tnext  query.Cursor\n\tmore  bool\n}\n\n", c.camel, c.decl.Name, c.camel, e.Name)
+	w.f("// %sPage is one page of a list of %s.\ntype %sPage struct {\n\titems []versioned[%s]\n\tnext  query.Cursor\n\tmore  bool\n}\n\n", c.camel, c.decl.Name, c.camel, e.Name)
 	w.f("// List runs the query list of %s through query.Run: it pages by the sealed cursor of the query runtime, at\n// most pageSize values a page, and keeps only the rows that the caller may see (ST-SUP-RP11-LC07, ST-SUP-RP11-LC15).\n", c.decl.Name)
 	w.f("func (h *%sHandler) List(w http.ResponseWriter, r *http.Request) {\n", c.pascal)
 	w.start(false)
@@ -3432,7 +3424,7 @@ func (w *runtimeHandlerWriter) list() {
 	w.ancestors(true, c.camel+"Page{}", true)
 	w.f("\t\trepo, err := query.Repo(qh, data.Entity%sView())\n\t\tif err != nil {\n\t\t\treturn %sPage{}, err\n\t\t}\n", e.Name, c.camel)
 	w.f("\t\tresult, err := repo.List(ctx, request)\n\t\tif err != nil {\n\t\t\treturn %sPage{}, err\n\t\t}\n", c.camel)
-	w.f("\t\tpage := %sPage{next: result.Next, more: result.More}\n\t\tfor _, item := range result.Items {\n\t\t\tpage.items = append(page.items, %sFromView(item.Value()))\n\t\t}\n\t\treturn page, nil\n\t})\n", c.camel, c.camel)
+	w.f("\t\tpage := %sPage{next: result.Next, more: result.More}\n\t\tfor _, item := range result.Items {\n\t\t\tview := item.Value()\n\t\t\tpage.items = append(page.items, versioned[%s]{%sFromView(view), view.Version})\n\t\t}\n\t\treturn page, nil\n\t})\n", c.camel, e.Name, c.camel)
 	w.f("\tif isBadCursor(err) {\n\t\thandleError(w, r, BadRequest(\"the cursor is not valid\"))\n\t\treturn\n\t}\n")
 	if len(c.chain) > 0 {
 		// A parent chain that the check refuses is 404 with the parent of the path, the same for an ancestor that is
@@ -3444,7 +3436,7 @@ func (w *runtimeHandlerWriter) list() {
 	// A list whose caller went away is 499, not 500 (ST-SUP-Q260).
 	w.f("\tif query.CallerGone(r.Context(), err) {\n\t\tanswerCallerGone(w, r)\n\t\treturn\n\t}\n")
 	w.f("\tif err != nil {\n\t\thandleError(w, r, InternalError(\"internal error\"))\n\t\treturn\n\t}\n")
-	w.f("\titems := make([]any, 0, len(page.items))\n\tfor _, item := range page.items {\n\t\titems = append(items, selectFields(%sPresented(%s), fields))\n\t}\n", c.camel, w.presentedArgs("item"))
+	w.f("\titems := make([]any, 0, len(page.items))\n\tfor _, item := range page.items {\n\t\titems = append(items, selectFields(%sPresented(%s), fields))\n\t}\n", c.camel, w.presentedArgs("item.value", "item.version"))
 	w.f("\tw.Header().Set(\"Content-Type\", \"application/json\")\n")
 	if w.envelope {
 		kind := fmt.Sprintf("%q", c.addresses[0].kind+"List")

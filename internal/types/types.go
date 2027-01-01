@@ -480,18 +480,6 @@ type ConfigField struct {
 	AuthorSupplied bool `yaml:"author_supplied,omitempty"`
 }
 
-// ConcurrencyMode for upsert operations.
-type ConcurrencyMode string
-
-const (
-	ConcurrencyOptimistic ConcurrencyMode = "optimistic"
-)
-
-// ValidConcurrencyModes is the set of all valid ConcurrencyMode values.
-var ValidConcurrencyModes = map[ConcurrencyMode]bool{
-	ConcurrencyOptimistic: true,
-}
-
 // Collection is a scoped, operation-constrained access pattern over an entity.
 // Multiple collections can reference the same entity. Each collection generates
 // its own handler, routes, and wiring. The Name field is populated from the map
@@ -506,8 +494,10 @@ type Collection struct {
 	Implicit    map[string]string `yaml:"implicit,omitempty"`
 	PathPrefix  string            `yaml:"path_prefix,omitempty"`
 	UpsertKey   []string          `yaml:"upsert_key,omitempty"`
-	Concurrency ConcurrencyMode   `yaml:"concurrency,omitempty"`
-	Patchable   []string          `yaml:"patchable,omitempty"`
+	// Concurrency is a removed key: each change names the version of its row now (ST-SUP-RC20-OC76), and checking refuses
+	// the key and tells so.
+	Concurrency string   `yaml:"concurrency,omitempty"`
+	Patchable   []string `yaml:"patchable,omitempty"`
 	// Can are the permissions that each item of children and shared answers for the caller, and Shared the relations
 	// whose direct grants to the caller the operation shared reads (ST-DECL-INV118). Their JSON leaves them out when
 	// they are empty, so a digest of a collection with neither stays as it was.

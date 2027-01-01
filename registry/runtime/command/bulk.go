@@ -141,6 +141,9 @@ func (r *Repository[T]) deleteList(ctx context.Context, l *List[T], parent Ref, 
 	values, ids := make([]view[T], len(rows)), make([]string, len(rows))
 	for i, row := range rows {
 		values[i], ids[i] = view[T]{value: row.value, meta: row.meta}, row.meta.ID
+		if err := s.changesResource(e.spec.Name, row.meta.ID); err != nil {
+			return 0, false, err
+		}
 	}
 	step := "delete the rows of " + e.spec.Name
 	if err := s.setLockTimeout(ctx); err != nil {

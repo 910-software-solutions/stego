@@ -139,6 +139,49 @@ func TestCommandAndQueryRoutes(t *testing.T) {
 	})
 }
 
+func TestCommandVersionDocument(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC76-T03 The document of a command that writes its resource takes If-Match and gives ETag, 412 and 428, and that of a command that writes another entity does not", func(t *testing.T) {
+		operation := func(change func(*types.Command)) *openapi3.Operation {
+			t.Helper()
+			ctx := onRuntime(routesContext())
+			change(&ctx.Commands[0].Command)
+			data, err := new(Generator).OpenAPIDocument(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, item := range loadDocument(t, data).Paths.Map() {
+				if item.Post != nil && item.Post.OperationID == "closeTodo" {
+					return item.Post
+				}
+			}
+			t.Fatal("the document has no operation of the command")
+			return nil
+		}
+		for name, c := range map[string]struct {
+			change          func(*types.Command)
+			stated, require bool
+		}{
+			"on one row":                       {func(*types.Command) {}, true, true},
+			"on a route that does not name it": {func(c *types.Command) { c.Route = "POST /todo-copies" }, true, false},
+			"that does not write its resource": {func(c *types.Command) { c.Writes = nil }, false, false},
+		} {
+			op := operation(c.change)
+			match := op.Parameters.GetByInAndName("header", "If-Match")
+			if (match != nil) != c.stated || match != nil && (match.Required != c.require || match.Extensions["x-stego-row-version"] != true) {
+				t.Errorf("a command %s has the parameter If-Match %+v, want it: %t, required: %t", name, match, c.stated, c.require)
+			}
+			if (op.Responses.Value("412") != nil) != c.stated || (op.Responses.Value("428") != nil) != c.stated {
+				t.Errorf("a command %s has the answers %v, want 412 and 428: %t", name, op.Responses.Map(), c.stated)
+			}
+			for code, response := range op.Responses.Map() {
+				if tagged := response.Value.Headers["ETag"] != nil; tagged != (c.stated && code[0] == '2') {
+					t.Errorf("the answer %s of a command %s has an ETag: %t", code, name, tagged)
+				}
+			}
+		}
+	})
+}
+
 func TestCommandKeptHeaderDocument(t *testing.T) {
 	t.Run("ST-SUP-RC32-OC27-T02 The OpenAPI document describes Idempotency-Kept on each response of a command, and on no response of a query", func(t *testing.T) {
 		document, err := new(Generator).OpenAPIDocument(onRuntime(routesContext()))

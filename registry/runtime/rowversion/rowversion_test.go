@@ -31,13 +31,23 @@ func TestMatch(t *testing.T) {
 			t.Errorf("the tag of a file: %v", err)
 		}
 	})
+	t.Run("ST-SUP-RP35-LC03-T01 Only If-None-Match with the value * asks for a new row only", func(t *testing.T) {
+		for _, c := range []struct {
+			values []string
+			want   bool
+		}{{[]string{"*"}, true}, {[]string{" * "}, true}, {nil, false}, {[]string{""}, false}, {[]string{`"*"`}, false}, {[]string{`"7"`}, false}, {[]string{`"7"`, "*"}, false}} {
+			if got := AbsentOnly(http.Header{AbsentHeader: c.values}); got != c.want {
+				t.Errorf("If-None-Match %q asks for a new row only: %t, want %t", c.values, got, c.want)
+			}
+		}
+	})
 	t.Run("ST-SUP-RP35-LC02-T01 The tag of an answer is the one that the next change names, and each refusal has its status and code", func(t *testing.T) {
 		h := http.Header{}
 		SetTag(h, 41)
 		if h.Get("ETag") != `"41"` || Of(h.Values(TagHeader)).Check(41) != nil {
 			t.Errorf("the tag %q does not name its version", h.Get("ETag"))
 		}
-		for err, want := range map[error]int{ErrRequired: 428, ErrChanged: 412, errors.New("other"): 0, nil: 0} {
+		for err, want := range map[error]int{ErrRequired: 428, ErrChanged: 412, ErrExists: 412, errors.New("other"): 0, nil: 0} {
 			if err != nil {
 				err = fmt.Errorf("the fill: %w", err)
 			}

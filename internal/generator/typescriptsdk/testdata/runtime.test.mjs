@@ -236,6 +236,23 @@ test('ST-SUP-RC24-OC15-T01 The emitted client sends a declared forwarded header 
   for (const input of [{id: 'r1'}, {id: 'r1', idempotencyKey: ''}, {id: 'r1', idempotencyKey: 'a b'}, {id: 'r1', idempotencyKey: 'k\r\nX-Evil: 1'}, {id: 'r1', idempotencyKey: 'k'.repeat(1025)}, {id: 'r1', idempotencyKey: 7}, {id: 'r1', idempotencyKey: '"k"', 'Idempotency-Key': '"k"'}]) await assert.rejects(sdk.archiveRecord(input), error('invalid_input'));
   assert.equal(requests.length, before);
 });
+test('ST-SUP-RC24-OC21-T01 A change takes the row that was read, sends its version, and tells a row that changed since', async () => {
+  const requests = []; let status = 204;
+  const sdk = client(async (url, options) => {
+    if (url.endsWith('/auth/session')) return session();
+    requests.push([url, options]);
+    return status === 204 ? new Response(null, {status}) : new Response('{"code":"row.version_changed"}', {status, headers: {'Content-Type': 'application/problem+json'}});
+  });
+  await sdk.replaceRecord({id: 'r1', read: {id: 'r1', name: 'One', version: 7}});
+  assert.equal(requests[0][1].headers['If-Match'], '"7"');
+  for (const read of [undefined, null, 7, '"7"', {}, {version: '7'}, {version: 0}, {version: 1.5}, {version: 2 ** 53}]) await assert.rejects(sdk.replaceRecord({id: 'r1', read}), error('invalid_input'));
+  await assert.rejects(sdk.replaceRecord({id: 'r1'}), error('invalid_input'));
+  assert.equal(requests.length, 1);
+  status = 412;
+  await assert.rejects(sdk.replaceRecord({id: 'r1', read: {version: 7}}), failure => failure.versionChanged === true && failure.status === 412);
+  status = 409;
+  await assert.rejects(sdk.replaceRecord({id: 'r1', read: {version: 7}}), failure => failure.versionChanged === false);
+});
 test('ST-SUP-RC24-OC14-T02 The emitted client checks the uuid, byte and decimal int64 forms of a service document in each direction', async () => {
   const good = {...record, ref: '01A1F36A-1892-7268-b845-86cb7837c2c8', blob: 'aGk=', big: '-9223372036854775808'};
   const ok = client(async () => json(good)); assert.equal((await ok.getRecord({id: 'r1'})).body.big, '-9223372036854775808');

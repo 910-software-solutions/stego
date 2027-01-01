@@ -124,10 +124,10 @@ const provisionRetireCheck = "ST-SUP-RC35-OC13-T13 The generated user-management
 // repeatedUpsertChecks are the checks of TestRepeatedUpsert in the module of the example, each with the ID of the
 // test record it proves.
 var repeatedUpsertChecks = []string{
-	"ST-SUP-RC20-OC13-T07 An upsert sent twice before the relay runs waits for the caller's own write and updates the row",
+	"ST-SUP-RC20-OC13-T07 An upsert sent twice before the relay runs waits for the caller's own write, finds the row and asks for its version",
 	"ST-SUP-RC20-OC13-T08 An upsert of a key that a hidden row of another caller holds answers 409 at once and changes nothing",
 	"ST-SUP-RC20-OC13-T09 A repeated upsert over a waiter limit answers 503 revocation_pending and changes nothing",
-	"ST-SUP-RC20-OC13-T10 Upserts of one new key that a caller sends at one time give one insert and updates",
+	"ST-SUP-RC20-OC13-T10 Upserts of one new key that a caller sends at one time give one insert and ask the others for its version",
 }
 
 // innerMargin is the part of the outer test's time that the inner go test leaves for the checks of its output and

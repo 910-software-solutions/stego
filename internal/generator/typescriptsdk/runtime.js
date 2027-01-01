@@ -11,6 +11,8 @@ export class SDKError extends Error {
     this.code = code;
     this.status = status;
     this.apiCode = contract.errorCodes.includes(apiCode) ? apiCode : undefined;
+    // The row, or another thing with a version, changed since the one that the change names (ST-SUP-RC24-OC21).
+    this.versionChanged = status === 412;
     // At most one hour, so a service cannot make a client wait for days (security review of PR #485, I2).
     this.retryAfter = typeof retryAfter === "string" && /^[0-9]{1,9}$/.test(retryAfter) ? Math.min(Number(retryAfter), 3600) : undefined;
     this.loginUrl = recentLogin(loginUrl) ? loginUrl : undefined;
@@ -384,7 +386,10 @@ export function createBrowserClient() {
       let path = op.path; const query = new URLSearchParams(); const extra = {};
       for (const param of op.parameters) {
         if (!own(input, param.name)) { if (param.required) fail("invalid_input"); continue; }
-        const value = input[param.name]; if (!validate(param.schema, value, "request")) fail("invalid_input");
+        const value = input[param.name];
+        // The row that the change was made on, as a read, a list or a write gave it: its version goes into If-Match.
+        if (param.row) { if (value === null || typeof value !== "object" || !own(value, "version") || !Number.isSafeInteger(value.version) || value.version < 1) fail("invalid_input"); extra[param.header] = `"${value.version}"`; continue; }
+        if (!validate(param.schema, value, "request")) fail("invalid_input");
         // A header parameter that the browser backend forwards: at most 1024 visible ASCII characters (ST-SUP-RC24-OC15).
         if (param.in === "header") { if (typeof value !== "string" || !/^[\x21-\x7e]{1,1024}$/.test(value)) fail("invalid_input"); extra[param.header] = value; }
         else if (param.in === "path") { const text = String(value); if (!text || text === "." || text === "..") fail("invalid_input"); path = path.split("{" + param.name + "}").join(encodeURIComponent(text)); }
