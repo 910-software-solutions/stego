@@ -1242,9 +1242,8 @@ func TestWiring(t *testing.T) {
 		}
 		order = created.member(t, "id")
 		s.own(owner, order)
-		// The tuples of the provision and of the create to its tenant move the revocation floor: the read is decided
-		// at least as fresh as it, so the check waits until SpiceDB serves the owner tuple (ST-SUP-RC35-OC13).
-		s.canEdit(t, owner, order)
+		// own raises the revocation floor to its tuple, and the read is decided at least as fresh as the floor
+		// (ST-SUP-RC35-OC13), so the check waits for nothing.
 		read := s.send(&owner, http.MethodGet, "/orders/"+order, "", "")
 		if read.status != http.StatusOK || read.member(t, "sku") != "a1" {
 			t.Fatalf("the read answered %d %s, want 200 with sku a1", read.status, read.body)
@@ -1446,7 +1445,6 @@ func TestWiring(t *testing.T) {
 		}
 		id := created.member(t, "id")
 		s.own(writer, id)
-		s.canEdit(t, writer, id)
 		// The decisions of the worker may see the grant below some time after it is written: the fill fails the
 		// message with the text consume until it may edit the order, so the outbox tries it again.
 		// The worker may sync the order, its declared permission, by the relation syncer.
@@ -1456,8 +1454,7 @@ func TestWiring(t *testing.T) {
 			Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "order", ObjectId: resourceID}, Relation: "syncer",
 				Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "service_account", ObjectId: "apply-note-replies"}}}})
-		// The decision of the command may see the owner tuple some time after canEdit does: a denied note writes
-		// nothing and stages nothing, so the check sends it again until it passes.
+		// A refused note writes nothing and stages nothing, so the check can send it again until it passes.
 		s.eventually(t, "the note of the owner passes", func() bool {
 			return s.send(&writer, http.MethodPost, "/orders/"+id+"/notes", "k-"+uuid.NewString(), `{"text":"consume"}`).status/100 == 2
 		})
@@ -1537,7 +1534,6 @@ func TestWiring(t *testing.T) {
 		// it back from the outbox worker until after the retire.
 		target := orders[0]
 		s.own(writer, target)
-		s.canEdit(t, writer, target)
 		s.eventually(t, "the note of the writer passes", func() bool {
 			return s.send(&writer, http.MethodPost, "/orders/"+target+"/notes", "k-"+uuid.NewString(), `{"text":"consume"}`).status/100 == 2
 		})
@@ -1733,7 +1729,6 @@ func TestWiring(t *testing.T) {
 		}
 		id := created.member(t, "id")
 		s.own(owner, id)
-		s.canEdit(t, owner, id)
 		first := s.eventDone(t, id, "wiring-shop.order.created")
 		records := s.records(t, id, 1)
 		if len(records) != 1 {
@@ -1848,10 +1843,8 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		}
 		id := created.member(t, "id")
 		s.own(owner, id)
-		s.canEdit(t, owner, id)
 		var added reply
-		// The decision of the command may see the owner tuple some time after canEdit does: a denied note writes
-		// nothing and stages nothing, so the check sends it again until it passes.
+		// A refused note writes nothing and stages nothing, so the check can send it again until it passes.
 		s.eventually(t, "the note of the owner passes", func() bool {
 			added = s.send(&owner, http.MethodPost, "/orders/"+id+"/notes", "k-"+uuid.NewString(), `{"text":"evented"}`)
 			return added.status/100 == 2
@@ -2394,34 +2387,6 @@ func (s *service) changeRecords(t *testing.T, quiet time.Duration) int {
 		}
 	}
 	return n
-}
-
-// canEdit waits until SpiceDB answers, at its quantized revision, that the caller may edit the order id, as the
-// service asks it on a patch or a delete.
-func (s *service) canEdit(t *testing.T, c caller, id string) {
-	t.Helper()
-	resourceID, err := authz.ResourceID(c.tenant, id)
-	must(t, err)
-	s.eventually(t, "SpiceDB answers that the owner may edit the order", func() bool {
-		answer, err := v1.NewPermissionsServiceClient(s.spice).CheckPermission(s.ctx, &v1.CheckPermissionRequest{
-			Consistency: &v1.Consistency{Requirement: &v1.Consistency_MinimizeLatency{MinimizeLatency: true}},
-			Resource:    &v1.ObjectReference{ObjectType: "order", ObjectId: resourceID}, Permission: "edit",
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}})
-		return err == nil && answer.GetPermissionship() == v1.CheckPermissionResponse_PERMISSIONSHIP_HAS_PERMISSION
-	})
-}
-
-// canProvision waits until SpiceDB answers, at its quantized revision, that the caller may provision on the
-// service-level resource service:wiring-shop, as the service asks it on a Provision at the revocation floor.
-func (s *service) canProvision(t *testing.T, c caller) {
-	t.Helper()
-	s.eventually(t, "SpiceDB answers that the operator may provision", func() bool {
-		answer, err := v1.NewPermissionsServiceClient(s.spice).CheckPermission(s.ctx, &v1.CheckPermissionRequest{
-			Consistency: &v1.Consistency{Requirement: &v1.Consistency_MinimizeLatency{MinimizeLatency: true}},
-			Resource:    &v1.ObjectReference{ObjectType: "service", ObjectId: serviceName}, Permission: "provision",
-			Subject: &v1.SubjectReference{Object: &v1.ObjectReference{ObjectType: "user", ObjectId: c.subject}}})
-		return err == nil && answer.GetPermissionship() == v1.CheckPermissionResponse_PERMISSIONSHIP_HAS_PERMISSION
-	})
 }
 
 // message is one outbox message of the destination kafka.
