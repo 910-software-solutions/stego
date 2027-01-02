@@ -40,7 +40,7 @@ func (o *output) String() string              { o.Lock(); defer o.Unlock(); retu
 
 func TestGeneratedProcess(t *testing.T) {
 	passed := t.Run("shared scenario", func(t *testing.T) {
-		testGeneratedProcess(t, []string{"normal", "restart", "open-error", "open-panic", "open-goexit", "register-error", "close-error", "close-panic", "close-goexit"}, true)
+		testGeneratedProcess(t, []string{"normal", "restart", "outage", "open-error", "open-panic", "open-goexit", "register-error", "close-error", "close-panic", "close-goexit"}, true)
 	})
 	t.Run("ST-SUP-RC08-OC01-T01 The emitted process executable starts and serves without a database", func(t *testing.T) {
 		if !passed {
@@ -48,6 +48,11 @@ func TestGeneratedProcess(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC08-OC02-T01 The emitted process executable bounds and traces its start", func(t *testing.T) {
+		if !passed {
+			t.Fatal("the shared scenario failed")
+		}
+	})
+	t.Run("ST-SUP-RC08-OC02-T08 The emitted process executable waits for an outage at its start, logs it and serves after it", func(t *testing.T) {
 		if !passed {
 			t.Fatal("the shared scenario failed")
 		}
@@ -266,13 +271,19 @@ func testGeneratedProcess(t *testing.T, modes []string, checkRPC bool) {
 			case <-time.After(8 * time.Second):
 				t.Fatal("process did not stop")
 			}
-			wantFailure := mode != "normal" && mode != "restart"
+			wantFailure := mode != "normal" && mode != "restart" && mode != "outage"
 			if (processErr != nil) != wantFailure {
 				t.Fatal("unexpected process result", mode, processErr)
 			}
 			collector.checkLifecycle(t, offset, wantFailure, !startupFailure)
 			if wantFailure && !strings.Contains(logs.String(), `"event.name":"rpc.process.failed"`) {
 				t.Fatal("safe failure event missing")
+			}
+			if stage := map[string]string{"open-error": "process.open", "open-panic": "process.abort", "open-goexit": "process.abort", "register-error": "process.register", "close-error": "process.close", "close-panic": "process.abort", "close-goexit": "process.abort"}[mode]; stage != "" && !strings.Contains(logs.String(), `"stego.stage":"`+stage+`"`) {
+				t.Fatal("the failure event does not name its stage")
+			}
+			if mode == "outage" && !(strings.Contains(logs.String(), `"event.name":"service.start.waiting"`) && strings.Contains(logs.String(), `"stego.cause":"connection_refused"`) && strings.Contains(logs.String(), `"event.name":"service.start.wait_ended"`)) {
+				t.Fatal("the lines of the wait are missing")
 			}
 			if !strings.HasPrefix(mode, "open-") {
 				data, err := os.ReadFile(closed)

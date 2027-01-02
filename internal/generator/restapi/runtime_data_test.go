@@ -1761,7 +1761,7 @@ func TestUpsertGateSeesNoServerField(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC13-T06 The validate gate of an upsert sees no server-managed field, and the insert sets them after it", func(t *testing.T) {
 		ctx := crudContext()
 		// Setting gets the server-managed fields created_by and stamped_at.
-		ctx.Entities[5].Fields = append(ctx.Entities[5].Fields, types.Field{Name: "created_by", Type: types.FieldTypeString}, types.Field{Name: "stamped_at", Type: types.FieldTypeTimestamp})
+		ctx.Entities[5].Fields = append(ctx.Entities[5].Fields, types.Field{Name: "created_by", Type: types.FieldTypeString, ValueFrom: types.ValueFromCallerID}, types.Field{Name: "stamped_at", Type: types.FieldTypeTimestamp})
 		source := string(crudFiles(t, ctx)["api/folder_settings_handler.go"])
 		start := strings.Index(source, "func (h *FolderSettingsHandler) Upsert(")
 		if start < 0 {
@@ -1771,14 +1771,14 @@ func TestUpsertGateSeesNoServerField(t *testing.T) {
 		gate := strings.Index(upsert, "h.validateGate.Evaluate(")
 		blank := strings.Index(upsert, "setting.CreatedBy = serverBlank.CreatedBy")
 		insert := strings.Index(upsert, "if len(found) == 0 {")
-		caller := strings.Index(upsert, "setting.CreatedBy = callerName(r.Context())")
+		caller := strings.Index(upsert, "setting.CreatedBy = b.Principal.Subject().ID")
 		if gate < 0 || blank < 0 || insert < 0 || caller < 0 {
 			t.Fatalf("the Upsert handler lacks the gate, the cleared field, the insert branch or the caller value:\n%s", upsert)
 		}
 		if !(blank < gate && gate < insert && insert < caller) {
 			t.Errorf("the gate does not see the cleared field before the insert sets it from the caller: clear %d, gate %d, insert %d, caller %d", blank, gate, insert, caller)
 		}
-		if strings.Count(upsert[:gate], "callerName(") != 0 || strings.Count(upsert[:gate], "time.Now()") != 0 {
+		if strings.Count(upsert[:gate], "b.Principal.Subject()") != 0 || strings.Count(upsert[:gate], "time.Now()") != 0 {
 			t.Error("a server value is set before the gate of the upsert")
 		}
 	})

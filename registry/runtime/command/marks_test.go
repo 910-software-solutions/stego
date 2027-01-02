@@ -1849,3 +1849,65 @@ func TestMarksGuest(t *testing.T) {
 		}
 	})
 }
+
+func TestMarksLastCaller(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC70-T16 Each change of a mark is a write of its row, so the field of the latest write names who did it, in the row, the value and the audit row, and a row that only goes along keeps its own", func(t *testing.T) {
+		// The name of a node is the field that holds who wrote it last.
+		e := newMarkEnv(t, func(s *EntitySpec[markNode]) {
+			s.Caller = []CallerField[markNode]{{Field: "name", Last: true, Of: func(v *markNode) *string { return &v.Name }}}
+			for _, statement := range []*string{&s.Marks.Trash.Set, &s.Marks.Trash.Clear, &s.Marks.Archive.Set, &s.Marks.Archive.Clear} {
+				*statement = strings.Replace(*statement, ", version = version + 1", ", name = $4, version = version + 1", 1)
+			}
+		})
+		e.seed("n1#7", "n2<n1#8", "n3<n1#9")
+		names := func() string { return e.text(`SELECT string_agg(name, ' ' ORDER BY id) FROM mark_nodes`) }
+		const before = "ann bob cy"
+		for _, step := range []struct {
+			name, want string
+			version    int
+			fill       markFill
+		}{
+			{"archive", "u-7 bob cy", 2, e.archive("n1")},
+			{"unarchive", "u-7 bob cy", 3, e.unarchive("n1")},
+			{"trash", "u-7 bob cy", 4, e.trash("n1")},
+			{"restore", "u-7 bob cy", 5, e.restore("n1", "")},
+			{"trash again", "u-7 bob cy", 6, e.trash("n1")},
+			// The row gets a new number in one write and loses the mark in the next one. A row below gets a new number too.
+			{"restore with new values", "u-7 u-7 cy", 8, e.restore("n1", "17", "n2#18")},
+		} {
+			for i, name := range strings.Fields(before) {
+				e.exec(fmt.Sprintf(`UPDATE mark_nodes SET name = '%s' WHERE id = 'n%d'`, name, i+1))
+			}
+			e.must(step.fill)
+			if got := names(); got != step.want {
+				t.Errorf("after %s the rows name %q, want %q", step.name, got, step.want)
+			}
+			if got := e.text(`SELECT version::text FROM mark_nodes WHERE id = 'n1'`); got != fmt.Sprint(step.version) {
+				t.Errorf("after %s the row has the version %s, want %d", step.name, got, step.version)
+			}
+			if got := e.text(`SELECT concat_ws(' ', before ->> 'name', after ->> 'name') FROM audit_event WHERE resource_id = 'n1' AND before IS NOT NULL ORDER BY recorded_at DESC, seq DESC LIMIT 1`); got != "ann u-7" {
+				t.Errorf("the audit row of %s names %q before and after, want ann and u-7", step.name, got)
+			}
+		}
+		e.exec(`UPDATE mark_nodes SET name = 'ann' WHERE id = 'n1'`)
+		e.must(func(ctx context.Context, h *Handle[testProbe]) error {
+			r := e.repo(h, 0)
+			n, err := r.GetForDelete(ctx, "n1")
+			if err != nil {
+				return err
+			}
+			a, err := r.Archive(ctx, n)
+			if err == nil && (n.Value().Name != "ann" || a.Value().Name != "u-7") {
+				t.Errorf("the values of the archive name %q before and %q after", n.Value().Name, a.Value().Name)
+			}
+			return err
+		})
+	})
+	t.Run("ST-SUP-RP10-LC70-T17 An entity with a field of the latest write is refused when a statement that clears a mark takes no caller", func(t *testing.T) {
+		s := markNodeSpec()
+		s.Caller = []CallerField[markNode]{{Field: "name", Last: true, Of: func(v *markNode) *string { return &v.Name }}}
+		if _, err := NewEntity(s); err == nil || !strings.Contains(err.Error(), "Clear") {
+			t.Errorf("NewEntity gave %v", err)
+		}
+	})
+}

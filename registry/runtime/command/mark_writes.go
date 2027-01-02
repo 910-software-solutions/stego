@@ -152,6 +152,7 @@ func (r *Repository[T]) changeMark(ctx context.Context, from Loaded[T], c markCh
 	if err := r.writeMark(ctx, c, &now.meta); err != nil {
 		return nil, err
 	}
+	now.value = e.lastCaller(s, now.value)
 	s.remarked = true
 	by := ""
 	if c.set {
@@ -202,7 +203,10 @@ func (r *Repository[T]) writeMark(ctx context.Context, c markChange, meta *Meta)
 	step := c.verb + " " + e.spec.Name
 	statement, args := c.mark.Clear, []any{s.tenant.ID(), meta.ID, meta.Version}
 	if c.set {
-		statement, args = c.mark.Set, append(args, s.principal.Subject().ID)
+		statement = c.mark.Set
+	}
+	if c.set || e.hasLast() {
+		args = append(args, s.principal.Subject().ID)
 	}
 	row, err := s.lockedRow(ctx, step, statement, args...)
 	if err != nil {

@@ -162,7 +162,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 	if err != nil {
 		t.Fatal(err)
 	}
-	shares, err := tenant.SharesMigration("public", e.roles[0])
+	shares, err := tenant.SharesMigration("public", e.roles[0], true)
 	if err != nil {
 		t.Fatal(err)
 	}

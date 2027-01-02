@@ -95,10 +95,81 @@ func TestCallerField(t *testing.T) {
 		}
 	})
 
-	t.Run("ST-SUP-RP10-LC70-T04 A caller field with no name or no place, and one of an entity that a command only reads, is refused", func(t *testing.T) {
+	t.Run("ST-SUP-RP10-LC70-T09 A field of the latest write holds the caller of each create and each update, in a command and in a worker, whatever the fill gives", func(t *testing.T) {
+		s := callerSpec()
+		s.Caller[0].Last = true
+		e := newTreeEnvOf(t, s)
+		person := u7(t).Subject().ID
+		if err := e.do(e.create("n1", "s1", "")); err != nil {
+			t.Fatal(err)
+		}
+		if got := name(e, "n1"); got != person {
+			t.Errorf("after the create of a person the row holds %q, want %q", got, person)
+		}
+		var worker string
+		write := func(ctx context.Context, h *Handle[testProbe]) error {
+			worker = h.st.principal.Subject().ID
+			nodes := repo(t, h, e.nodes)
+			n, err := nodes.GetForUpdate(ctx, "n1")
+			if err != nil {
+				return err
+			}
+			v := n.Value()
+			v.Name = "mallory"
+			updated, err := nodes.Update(ctx, n, v)
+			if err == nil && updated.Value().Name != worker {
+				t.Errorf("the update gave the name %q, want %q", updated.Value().Name, worker)
+			}
+			return err
+		}
+		w := e.worker("sort-tree", "sort", nil, e.spaces, e.nodes)
+		if err := RunWorker(e.ctx, e.rt, w, tick, mustTenant(t, "t1"), nil, tickFill(func(ctx context.Context, h *Handle[testProbe]) error {
+			if err := write(ctx, h); err != nil {
+				return err
+			}
+			space, err := repo(t, h, e.spaces).Get(ctx, "s1")
+			if err != nil {
+				return err
+			}
+			_, err = repo(t, h, e.nodes).Create(ctx, treeNode{ID: "n2", SpaceID: "s1", Name: "u-9"}, space)
+			return err
+		})); err != nil {
+			t.Fatal(err)
+		}
+		if worker == "" || worker == person || name(e, "n1") != worker || name(e, "n2") != worker {
+			t.Errorf("after the worker the rows hold %q and %q, want the worker %q", name(e, "n1"), name(e, "n2"), worker)
+		}
+		if err := e.do(write); err != nil {
+			t.Fatal(err)
+		}
+		if got := name(e, "n1"); got != person {
+			t.Errorf("after the update of a person the row holds %q, want %q", got, person)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC70-T10 An optional field keeps no value on a row that is older than it, and the field of the latest write gets one at the next write", func(t *testing.T) {
+		type note struct{ By, Last *string }
+		e := &Entity[note]{spec: EntitySpec[note]{Name: "Note", Caller: []CallerField[note]{
+			{Field: "by", OfOptional: func(v *note) **string { return &v.By }},
+			{Field: "last", Last: true, OfOptional: func(v *note) **string { return &v.Last }},
+		}}}
+		s := &state{mode: modeCommand, principal: u7(t)}
+		person, mallory := u7(t).Subject().ID, "mallory"
+		if got := e.lastCaller(s, e.keepCaller(note{}, note{By: &mallory, Last: &mallory})); got.By != nil || got.Last == nil || *got.Last != person {
+			t.Errorf("the update of an old row gave %v and %v, want none and the caller", got.By, got.Last)
+		}
+		if got := (&Repository[note]{st: s, entity: e}).byCaller(note{By: &mallory}); got.By == nil || *got.By != person || got.Last == nil || *got.Last != person {
+			t.Errorf("the create gave %v and %v, want the caller in both", got.By, got.Last)
+		}
+	})
+
+	t.Run("ST-SUP-RP10-LC70-T04 A caller field with no name, no place or two places, and one of an entity that a command only reads, is refused", func(t *testing.T) {
 		for what, change := range map[string]func(*EntitySpec[treeNode]){
-			"no name":   func(s *EntitySpec[treeNode]) { s.Caller[0].Field = "" },
-			"no place":  func(s *EntitySpec[treeNode]) { s.Caller[0].Of = nil },
+			"no name":  func(s *EntitySpec[treeNode]) { s.Caller[0].Field = "" },
+			"no place": func(s *EntitySpec[treeNode]) { s.Caller[0].Of = nil },
+			"two places": func(s *EntitySpec[treeNode]) {
+				s.Caller[0].OfOptional = func(v *treeNode) **string { name := &v.Name; return &name }
+			},
 			"read-only": func(s *EntitySpec[treeNode]) { c := s.Caller; *s = readNodeSpec(); s.Caller = c },
 		} {
 			s := callerSpec()

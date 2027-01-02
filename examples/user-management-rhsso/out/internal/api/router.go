@@ -21,6 +21,8 @@ type User struct {
 	Role        string           `json:"role"`
 	OrgID       string           `json:"org_id"`
 	Metadata    *json.RawMessage `json:"metadata,omitempty"`
+	CreatedBy   *string          `json:"created_by,omitempty"`
+	UpdatedBy   *string          `json:"updated_by,omitempty"`
 }
 
 // OrgSetting represents the OrgSetting entity.

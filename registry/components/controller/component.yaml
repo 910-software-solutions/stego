@@ -10,7 +10,9 @@ name: controller
 # Version 2.1.0: telemetry.go imports the telemetry runtime of the runtime library, registry/runtime/tracing, and
 # gives NewTracingRuntime the declared service name, not the generated tracing package (otel-tracing 2.0.0,
 # ST-STD-RUNTIME-R05).
-version: 2.1.0
+# Version 2.2.0 waits at its start, alive and not ready, for an outage that ends by itself, and names the stage and the
+# fault in the line of a failed process. It needs runtime v0.272.0.
+version: 2.2.0
 stage: ga
 output_namespace: controller
 config: {}

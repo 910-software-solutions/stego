@@ -129,6 +129,8 @@ type User struct {
 	Role        string
 	OrgID       string
 	Metadata    []byte
+	CreatedBy   *string
+	UpdatedBy   *string
 }
 
 // LoadedUser is a loaded value of User: only a read or a write through a command handle makes one.
@@ -140,16 +142,16 @@ var UserEntity = command.Must(command.NewEntity(command.EntitySpec[User]{
 	ResourceType:    "member",
 	ReadPermission:  "view",
 	ListPermission:  "view",
-	Select:          "SELECT \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"version\", \"authz_token\" FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid",
-	SelectForUpdate: "SELECT \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"version\", \"authz_token\" FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid FOR NO KEY UPDATE",
-	SelectForDelete: "SELECT \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"version\", \"authz_token\" FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid FOR UPDATE",
-	Insert:          "INSERT INTO public.\"users\" (\"tenant_id\", \"id\", \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\") VALUES ($1, $2::uuid, $3, $4, $5, $6, $7) RETURNING \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"version\", \"authz_token\"",
-	Update:          "UPDATE public.\"users\" SET \"email\" = $5, \"display_name\" = $6, \"role\" = $7, \"org_id\" = $8, \"metadata\" = $9, \"version\" = \"version\" + 1, \"updated_time\" = now() WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid AND \"version\" = $3 AND \"id\" = $4::uuid RETURNING \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"version\", \"authz_token\"",
+	Select:          "SELECT \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"created_by\", \"updated_by\", \"version\", \"authz_token\" FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid",
+	SelectForUpdate: "SELECT \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"created_by\", \"updated_by\", \"version\", \"authz_token\" FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid FOR NO KEY UPDATE",
+	SelectForDelete: "SELECT \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"created_by\", \"updated_by\", \"version\", \"authz_token\" FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid FOR UPDATE",
+	Insert:          "INSERT INTO public.\"users\" (\"tenant_id\", \"id\", \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"created_by\", \"updated_by\") VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9) RETURNING \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"created_by\", \"updated_by\", \"version\", \"authz_token\"",
+	Update:          "UPDATE public.\"users\" SET \"email\" = $5, \"display_name\" = $6, \"role\" = $7, \"org_id\" = $8, \"metadata\" = $9, \"created_by\" = $10, \"updated_by\" = $11, \"version\" = \"version\" + 1, \"updated_time\" = now() WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid AND \"version\" = $3 AND \"id\" = $4::uuid RETURNING \"id\"::text, \"email\", \"display_name\", \"role\", \"org_id\", \"metadata\", \"created_by\", \"updated_by\", \"version\", \"authz_token\"",
 	Delete:          "DELETE FROM public.\"users\" WHERE \"tenant_id\" = $1 AND \"id\" = $2::uuid AND \"version\" = $3",
 	Scan: func(row command.Scanner) (User, command.Meta, error) {
 		var v User
 		var m command.Meta
-		err := row.Scan(&v.ID, &v.Email, &v.DisplayName, &v.Role, &v.OrgID, &v.Metadata, &m.Version, &m.Token)
+		err := row.Scan(&v.ID, &v.Email, &v.DisplayName, &v.Role, &v.OrgID, &v.Metadata, &v.CreatedBy, &v.UpdatedBy, &m.Version, &m.Token)
 		m.ID = v.ID
 		return v, m, err
 	},
@@ -158,16 +160,18 @@ var UserEntity = command.Must(command.NewEntity(command.EntitySpec[User]{
 		if id == "" {
 			id = command.NewID()
 		}
-		return []any{id, v.Email, v.DisplayName, v.Role, v.OrgID, v.Metadata}
+		return []any{id, v.Email, v.DisplayName, v.Role, v.OrgID, v.Metadata, v.CreatedBy, v.UpdatedBy}
 	},
 	State: func(v User) map[string]any {
-		return map[string]any{"id": v.ID, "email": v.Email, "display_name": v.DisplayName, "role": v.Role, "org_id": v.OrgID, "metadata": json.RawMessage(v.Metadata)}
+		return map[string]any{"id": v.ID, "email": v.Email, "display_name": v.DisplayName, "role": v.Role, "org_id": v.OrgID, "metadata": json.RawMessage(v.Metadata), "created_by": command.StateOf(v.CreatedBy), "updated_by": command.StateOf(v.UpdatedBy)}
 	},
 	KeyChanged: func(before, after User) bool {
 		return before.ID != after.ID || before.Email != after.Email
 	},
 	Clone: func(v User) User {
 		v.Metadata = bytes.Clone(v.Metadata)
+		v.CreatedBy = command.ClonePointer(v.CreatedBy)
+		v.UpdatedBy = command.ClonePointer(v.UpdatedBy)
 		return v
 	},
 	ValidID: command.ValidUUID,
@@ -196,6 +200,8 @@ var UserEntity = command.Must(command.NewEntity(command.EntitySpec[User]{
 		"role":                     "role",
 		"org_id":                   "org_id",
 		"metadata":                 "metadata",
+		"created_by":               "created_by",
+		"updated_by":               "updated_by",
 	},
 	Unique: map[string]string{
 		"users_email_key": "email",
@@ -205,6 +211,11 @@ var UserEntity = command.Must(command.NewEntity(command.EntitySpec[User]{
 	},
 	Relations: []string{"organization", "owner"},
 	Cleanup:   true,
+	// The runtime sets these fields to the caller of the create, or with Last to that of each write (ST-SUP-RP10-LC70).
+	Caller: []command.CallerField[User]{
+		{Field: "created_by", OfOptional: func(v *User) **string { return &v.CreatedBy }},
+		{Field: "updated_by", Last: true, OfOptional: func(v *User) **string { return &v.UpdatedBy }},
+	},
 }))
 
 // UserRepository gives the repository of User of a command handle; the handle refuses an entity that its command does

@@ -88,6 +88,8 @@ entities:
     permissions: {read: view, list: view}
     fields:
       - { name: title, type: string, min_length: 1, max_length: 80 }
+      - { name: created_by, type: string, value_from: caller_id }
+      - { name: updated_by, type: string, value_from: last_caller_id }
   - name: DailyTotal
     resource_type: daily_total
     permissions: {read: view, list: view}
@@ -343,12 +345,38 @@ Each field of an entity is one item of `fields`:
 | `writable` | `always`, `create` or `never`: which collection writes can set the field. The default is `always`. See below. |
 | `searchable` | For a `string`, and for a `ref` (equality only): `true` or `false`, whether a list searches and orders the field, so that its table has a search index on it. The default is `false` for a `max_length` over 500 and `true` for each other string. See below. |
 | `max_bytes`, `media_types`, `name_from`, `versions`, `counts_as_view` | For a `file`: its largest size, the types that an upload may have, the field that gives its name at a download, whether an upload keeps the version before it, and `false` for a preview, whose download is no view. See [Files](files.md). |
-| `value_from` | For a string: `caller_id` stores the subject ID of the caller at a create. No request sets or changes it. |
+| `value_from` | For a string: the service stores the permanent ID of a person, a program or a worker. `caller_id` is the one who created the row. `last_caller_id` is the one who wrote it last. No request sets or changes it. A field named `created_by` or `updated_by` must have it. See [Who made and who changed a row](#who-made-and-who-changed-a-row). |
 | `format` | For a string: `file_name` refuses a value that is no safe name of a file, such as a path or `..`. |
 | `attempts` | For a compare-only secret only: `{limit: <1 to 100>, unlock_after: <1m to 24h>}`, the limit of wrong checks and, when you give it, the time after which a locked row opens again. See [Limit the wrong attempts](#limit-the-wrong-attempts). |
 
 An entity can also declare `events`, the fields that its change events carry.
 See [The fields of a change event](#the-fields-of-a-change-event).
+
+### Who made and who changed a row
+
+<!-- excerpt -->
+```yaml
+      - { name: title, type: string, min_length: 1, max_length: 80 }
+      - { name: created_by, type: string, value_from: caller_id }
+      - { name: updated_by, type: string, value_from: last_caller_id }
+```
+
+- The value is the ID of the account: the same one that the audit has as the
+  actor after the colon, and that `activity` gives as `actor.id`. For a change by
+  a worker, `updated_by` is the name of the worker.
+- It is never an e-mail address. A person can change an address, and an address
+  can go to another person. The ID of an account stays.
+- To show a name, look the ID up in your own list of people. Show a neutral text
+  for an ID that is not there. A list can search for one ID. It cannot sort by
+  name.
+- A file whose scan ends is a change of the row by the worker of the scan, as the
+  audit says it. So `updated_by` names that worker after an upload to a field with
+  a scan.
+- An archive, a trash and the way back from each are changes of the row too. A row
+  below it that only goes along keeps who changed it last.
+- For a guest it is the ID of the account of the guest.
+- In a new entity, use the lines above. For an entity that has rows, see
+  [Name people by ID](upgrade.md#name-people-by-id).
 
 ### sensitivity
 

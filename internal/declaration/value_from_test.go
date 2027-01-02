@@ -23,6 +23,11 @@ func TestValueFrom(t *testing.T) {
 			"{name: made_by, type: string, max_length: 250, value_from: caller_id}",
 			"{name: made_by, type: string, sensitivity: public, unique: true, value_from: caller_id}",
 			"{name: made_by, type: string, sensitivity: pii, searchable: false, value_from: caller_id}",
+			"{name: made_by, type: string, optional: true, value_from: caller_id}",
+			"{name: made_by, type: string, value_from: last_caller_id}",
+			"{name: updated_by, type: string, optional: true, value_from: last_caller_id}",
+			"{name: created_by, type: string, value_from: caller_id}",
+			`{name: created_by, type: string, default: "", writable: never}`,
 		} {
 			expectAccepted(t, checkTD03(t, change(t, service, field, accepted), treeSchema))
 		}
@@ -41,7 +46,7 @@ func TestValueFrom(t *testing.T) {
 			{"another source", "{name: made_by, type: string, value_from: caller}", ".value_from", "caller", "caller_id"},
 			{"another type", "{name: made_by, type: int64, value_from: caller_id}", ".type", "int64", "type string"},
 			{"a secret", "{name: made_by, type: string, sensitivity: secret, value_from: caller_id}", ".sensitivity", "secret", "public or pii"},
-			{"an optional field", "{name: made_by, type: string, optional: true, value_from: caller_id}", ".optional", "true", "remove optional"},
+			{"the latest writer in a unique key", "{name: made_by, type: string, unique: true, value_from: last_caller_id}", ".unique", "true", "unique key"},
 			{"a default", "{name: made_by, type: string, default: nobody, value_from: caller_id}", ".default", "nobody", "remove the default"},
 			{"a computed field", "{name: made_by, type: string, computed: true, filled_by: x, value_from: caller_id}", ".computed", "true", "remove computed"},
 			{"a filled_by alone", "{name: made_by, type: string, filled_by: x, value_from: caller_id}", ".computed", "true", "filled_by"},
@@ -56,6 +61,20 @@ func TestValueFrom(t *testing.T) {
 				!strings.Contains(got[0].Message, `"made_by"`) || !strings.Contains(got[0].Message, c.fix) || !strings.Contains(got[0].Message, "ST-DECL-INV119") {
 				t.Errorf("%s: got %+v, want one fault at %s that names made_by and %q", c.name, got, c.path, c.fix)
 			}
+		}
+		// A field whose name says who made a row takes no value of a client.
+		for name, want := range map[string]string{"created_by": "value_from: caller_id", "updated_by": "value_from: last_caller_id"} {
+			for _, rest := range []string{"", ", writable: create", ", optional: true"} {
+				got := faults(t, change(t, service, field, "{name: "+name+", type: string"+rest+"}"))
+				if len(got) != 1 || got[0].Path != "entities[1].fields[4]" || !strings.Contains(got[0].Message, want) || !strings.Contains(got[0].Message, name+"_id") {
+					t.Errorf("a bare %s%s: got %+v, want one fault that says %q", name, rest, got, want)
+				}
+			}
+		}
+		related := readTD03(t, change(t, service, field, "{name: made_by, type: string, value_from: last_caller_id}"))
+		related.Entities[1].Relationships = []types.Relationship{{Relation: "maker", SubjectSource: types.SubjectSourceField, SubjectField: "made_by", SubjectType: "user"}}
+		if got := validateValueFrom(related); len(got) != 1 || !strings.Contains(got[0].Message, "never changes") {
+			t.Errorf("the latest writer as the subject of a relationship: got %+v", got)
 		}
 		ledger := readTD03(t, service)
 		ledger.Entities[1].Kind = "ledger"

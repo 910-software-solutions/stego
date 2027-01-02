@@ -192,7 +192,7 @@ func checkMembership(t *testing.T, p *wiringProject, binary, name string, ids []
 	t.Helper()
 	postgres := tlsPostgres(t)
 	for from, to := range map[string]string{"self_service/check/open_test.go": "open_test.go", "membership_wiring/check/member_test.go": "member_test.go", "membership_wiring/check/roles_test.go": "roles_test.go",
-		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "guests_wiring/check/tree_test.go": "tree_guests_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
+		"membership_wiring/check/guests_test.go": "guests_test.go", "guests_wiring/check/wide_test.go": "wide_test.go", "guests_wiring/check/tree_test.go": "tree_guests_test.go", "guests_wiring/check/caller_test.go": "caller_guests_test.go", "membership_wiring/check/many_rows_test.go": "many_rows_test.go"} {
 		data, err := os.ReadFile(filepath.Join("testdata", filepath.FromSlash(from)))
 		if err != nil {
 			t.Fatal(err)
@@ -424,8 +424,10 @@ func TestTreeGuestsWiring(t *testing.T) {
 	checkMembership(t, p, binary, "TestTreeGuests", treeGuestsChecks)
 }
 
-// trashGuestsService is the service of treeGuestsService whose documents have a trash with an end.
+// trashGuestsService is the service of treeGuestsService whose documents have a trash with an end, and whose new tenants
+// allow no guests until their administrator says so.
 var trashGuestsService = strings.NewReplacer(
+	"guests: {permission: see_guests, max_people: 3}", "guests: {permission: see_guests, max_people: 3, new_tenants: not_allowed}",
 	"    tree: {parent: parent_id, max_depth: 8}\n", "    tree: {parent: parent_id, max_depth: 8}\n    trash: {keep_for: 30d}\n",
 	"permissions: {create: create_document, read: view, update: edit, delete: remove, list: view}", "permissions: {create: create_document, read: view, update: edit, delete: remove, list: view, trash: remove, restore: remove}",
 	"    entity: Document\n    operations: [create, read, update, delete, list]", "    entity: Document\n    operations: [create, read, update, delete, list, trash, restore]",
@@ -433,6 +435,7 @@ var trashGuestsService = strings.NewReplacer(
 
 // trashGuestsChecks are the checks of the generated service that TestTrashGuestsWiring runs.
 var trashGuestsChecks = []string{
+	"ST-SUP-RP04-LC24-T05 In a service whose new tenants allow no guests and that has no members, a tenant starts with none, and who holds the admin relation allows them",
 	"ST-SUP-RP04-LC23-T19 The end of the time in the trash ends the shares, the invitations and the stored answers of the guests of the document, of the document below it and of the note that follows, and a document with time left keeps its share",
 }
 
@@ -445,6 +448,34 @@ func TestTrashGuestsWiring(t *testing.T) {
 	t.Parallel()
 	p, binary := membershipProject(t, treeGuestsSchema, trashGuestsService)
 	checkMembership(t, p, binary, "TestTrashGuests", trashGuestsChecks)
+}
+
+// callerGuestsService is the service of trashGuestsService whose new tenants allow guests, whose documents also have an
+// archive, and whose documents and notes say who made them and who wrote them last.
+var callerGuestsService = strings.NewReplacer(
+	", new_tenants: not_allowed}", "}",
+	"    trash: {keep_for: 30d}\n", "    trash: {keep_for: 30d}\n    archive: true\n",
+	"trash: remove, restore: remove}", "trash: remove, restore: remove, archive: remove, unarchive: remove}",
+	"delete, list, trash, restore]", "delete, list, trash, restore, archive, unarchive]",
+	"      - {name: title, type: string, min_length: 1, max_length: 255}\n", "      - {name: title, type: string, min_length: 1, max_length: 255}\n"+callerFields,
+	"      - {name: text, type: string, min_length: 1, max_length: 255}\n", "      - {name: text, type: string, min_length: 1, max_length: 255}\n"+callerFields,
+).Replace(trashGuestsService)
+
+const callerFields = "      - {name: created_by, type: string, value_from: caller_id}\n      - {name: updated_by, type: string, value_from: last_caller_id}\n"
+
+// callerGuestsChecks are the checks of the generated service that TestCallerGuestsWiring runs.
+var callerGuestsChecks = []string{
+	"ST-SUP-RP10-LC70-T19 A guest and a member each leave their own ID in a row, a guest reads the ID of a member, and no answer holds an address",
+	"ST-SUP-RP10-LC70-T20 An archive, an unarchive, a trash and a restore name who did them, as the audit does, and a row below that only goes along keeps its last person",
+}
+
+func TestCallerGuestsWiring(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs a generated service")
+	}
+	t.Parallel()
+	p, binary := membershipProject(t, treeGuestsSchema, callerGuestsService)
+	checkMembership(t, p, binary, "TestCallerGuests", callerGuestsChecks)
 }
 
 // wideGuestsService and wideGuestsSchema are the service of guestsService with the other parts that a request of a guest can
@@ -504,6 +535,7 @@ var wideGuestsChecks = []string{
 	"ST-SUP-RP04-LC23-T12 A guest reads who changed the shared row only when their share opens it, and who viewed it never, and is a viewer of the row",
 	"ST-SUP-RP04-LC23-T13 An upsert and a command of a guest write under the shared row only, and a message that they left does nothing after the share ended",
 	"ST-SUP-RP04-LC23-T14 A list of a guest is the same with 1,100 hidden rows and with 12,000 rows elsewhere, with a filter, an order and a page size",
+	"ST-SUP-RC27-OC43-T03 An administrator switches the sharing with guests off and on: a guest is out on each replica, a message that they left does nothing, no invitation is made or accepted, and each share is back after",
 	"ST-SUP-RP04-LC23-T15 In a service with members, files, the history, an upsert and a command, no operation gives a guest anything of another row or tells that it is there",
 }
 

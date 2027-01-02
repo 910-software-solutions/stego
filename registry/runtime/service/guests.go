@@ -28,6 +28,10 @@ type Guests struct {
 	Entities map[string]command.SharedEntity
 	// Permission lists all shares of a tenant and ends each one.
 	Permission string
+	// Administrator is the permission, or the relation, of an administrator of the tenant, who alone says whether the tenant
+	// allows guests (ST-SUP-RC27-OC43). NotInNewTenants tells that a new tenant does not until its administrator says so.
+	Administrator   string
+	NotInNewTenants bool
 	// MaxGuests is the most guests of a tenant, and MaxPeople the most people of one row.
 	MaxGuests, MaxPeople int
 	// SignInWithin is the most time since the sign-in of a person who shares a row or ends a share of another person, and
@@ -57,6 +61,7 @@ const (
 	EndSharePath         = SharesPath + "/end"
 	LeaveSharePath       = SharesPath + "/leave"
 	MySharesPath         = "/stego/my-shares"
+	GuestSharingPath     = "/stego/guest-sharing"
 )
 
 // mySharesRoute gives the route of the caller's own shares, under the base path of the provisioning.
@@ -78,7 +83,7 @@ func (g *Guests) serve(svc *Service) (*command.ShareRoutes, error) {
 		return nil, err
 	}
 	p := svc.parts.Provisioning
-	routes, err := command.ServeShares(svc.tenants.rt, command.ShareRoutesSpec{ResourceType: p.ResourceType, SubjectType: svc.parts.SubjectType, Permission: g.Permission,
+	routes, err := command.ServeShares(svc.tenants.rt, command.ShareRoutesSpec{ResourceType: p.ResourceType, SubjectType: svc.parts.SubjectType, Permission: g.Permission, Administrator: g.Administrator,
 		Shares: g.spec(svc.parts.Workers.TenantSchema), Limits: limits, OpenInvitations: g.OpenInvitations, Life: g.Life, Recent: recent,
 		Accounts: svc.accounts, Members: svc.tenants.members, Cursors: svc.queries})
 	if err != nil {
@@ -119,6 +124,10 @@ func (svc *Service) ShareRoute(operation string) http.Handler {
 		return shares.Leave
 	case command.MySharesCommand:
 		return shares.Mine
+	case command.GetGuestSharingCommand:
+		return shares.GuestSharing
+	case command.SetGuestSharingCommand:
+		return shares.SetGuestSharing
 	}
 	return nil
 }
