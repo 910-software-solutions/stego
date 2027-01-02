@@ -51,7 +51,7 @@ require (
 )
 
 require (
-	github.com/910-software-solutions/stego/registry/runtime v0.273.0
+	github.com/910-software-solutions/stego/registry/runtime v0.273.1
 	github.com/felixge/httpsnoop v1.1.0 // indirect
 	github.com/go-openapi/jsonpointer v1.0.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect

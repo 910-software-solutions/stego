@@ -634,8 +634,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 packages="$FAKE_GO_PACKAGES/m_$(printf '%s' "$module" | tr /. __)"
+base=github.com/910-software-solutions/stego
+[ "$module" = . ] || base="$base/$module"
 for name in $named; do
-  if [ "$name" = ... ]; then cat "$packages"; else grep -x -F "github.com/910-software-solutions/stego$name" "$packages" || exit 1; fi
+  if [ "$name" = ... ]; then cat "$packages"; else grep -x -F "$base$name" "$packages" || exit 1; fi
 done
 """
 
