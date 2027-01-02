@@ -124,7 +124,8 @@ type RuntimeArchive struct {
 
 // WriteRuntimeArchive writes the module zip of the folder as module@version to zipPath, as the Go module proxy
 // serves it for the tag registry/runtime/<version>, and gives its go.sum hashes and its go.mod. The folder holds its
-// own LICENSE, so the zip is the same as the one the proxy makes from the tag. It refuses a zip that holds no go.mod,
+// own LICENSE, so the zip is the same as the one the proxy makes from a tag with no BUILD.bazel files, which this zip
+// leaves out (runtimeFiles). It refuses a zip that holds no go.mod,
 // such as one of a folder whose go.mod is a symbolic link, which the zip leaves out. It makes the zip in memory, and
 // hashes it and reads its go.mod from those bytes before it writes them, so no other process can change the zip
 // between the hash and the read (security review of PR #436, L1).
@@ -166,10 +167,42 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 // Bytes gives the bytes written.
 func (b *cappedBuffer) Bytes() []byte { return b.data }
 
+// runtimeFile is one file of a runtime folder for its module zip.
+type runtimeFile struct{ folder, name string }
+
+func (f runtimeFile) Path() string                 { return filepath.ToSlash(f.name) }
+func (f runtimeFile) Lstat() (os.FileInfo, error)  { return os.Lstat(filepath.Join(f.folder, f.name)) }
+func (f runtimeFile) Open() (io.ReadCloser, error) { return os.Open(filepath.Join(f.folder, f.name)) }
+
+// runtimeFiles gives the files that modzip.CreateFromDir would put in the module zip of the folder, without the
+// BUILD.bazel files. They tell Bazel how to build the folder and are no part of a version, so the pins do not count
+// them. Keep it the same as hash in scripts/runtime-h1.go and runtimeFiles in internal/appbuild/download.go.
+func runtimeFiles(folder string) ([]modzip.File, error) {
+	checked, err := modzip.CheckDir(folder)
+	if err != nil {
+		return nil, err
+	}
+	var files []modzip.File
+	for _, full := range checked.Valid {
+		name, err := filepath.Rel(folder, full)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Base(name) != "BUILD.bazel" {
+			files = append(files, runtimeFile{folder: folder, name: name})
+		}
+	}
+	return files, nil
+}
+
 // writeRuntimeArchive is WriteRuntimeArchive with a zip of at most limit bytes.
 func writeRuntimeArchive(folder, modulePath, version, zipPath string, limit int) (RuntimeArchive, error) {
 	zipped := newCappedBuffer(limit)
-	if err := modzip.CreateFromDir(zipped, module.Version{Path: modulePath, Version: version}, folder); err != nil {
+	files, err := runtimeFiles(folder)
+	if err == nil {
+		err = modzip.Create(zipped, module.Version{Path: modulePath, Version: version}, files)
+	}
+	if err != nil {
 		return RuntimeArchive{}, fmt.Errorf("module zip of %s: %w", folder, err)
 	}
 	archive, err := runtimeArchiveOf(zipped.Bytes(), modulePath+"@"+version+"/go.mod")

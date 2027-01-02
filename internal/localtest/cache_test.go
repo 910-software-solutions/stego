@@ -231,6 +231,40 @@ func TestModuleCacheFailsClosed(t *testing.T) {
 	})
 }
 
+func TestModulesFromACheckedFolder(t *testing.T) {
+	t.Run("ST-STD-LOCAL-R03-T37 With STEGO_TEST_MODULES the modules come from the named folder alone, and the check of go.sum still refuses one that no go.sum names", func(t *testing.T) {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		probe := func(folder string) (dir, text string) {
+			dir = generatedModule(t)
+			scratch := t.TempDir()
+			// The go command makes the folders of a module cache read-only.
+			t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+w", scratch).Run() })
+			child := exec.Command(self, "-test.run", "^TestFailClosedProbe$", "-test.v")
+			// A proxy at a closed port: a command that reaches for the network fails.
+			child.Env = append(os.Environ(), "LOCALTEST_PROBE="+dir, ModulesVariable+"="+folder, "TMPDIR="+scratch,
+				"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "STEGO_TEST_RUNS=/dev/null/none")
+			output, _ := child.CombinedOutput()
+			return dir, string(output)
+		}
+		proxy := t.TempDir()
+		plantedModule(t, proxy)
+		download := filepath.Join(proxy, "cache", "download")
+		dir, text := probe(download)
+		if !strings.Contains(text, "probe tidy err=<nil>") || !strings.Contains(text, "probe env GOPROXY=file://"+filepath.ToSlash(download)+",off") {
+			t.Fatalf("the modules did not come from the named folder:\n%s", text)
+		}
+		if err := SumsChecked(dir); err == nil || !strings.Contains(err.Error(), "example.com/lib v1.0.0") {
+			t.Errorf("the check of go.sum gave %v, want a refusal that names example.com/lib v1.0.0", err)
+		}
+		if _, text := probe("relative"); strings.Contains(text, "probe tidy err=<nil>") || !strings.Contains(text, "probe env GOPROXY=off") {
+			t.Errorf("a folder with no absolute path was taken:\n%s", text)
+		}
+	})
+}
+
 func TestModuleFoldersAreHashedAgain(t *testing.T) {
 	t.Run("ST-STD-LOCAL-R03-T13 A file put into the folder of a checked module fails the fill of localtest", func(t *testing.T) {
 		// The fill of this test binary hashed the folders of the module cache of localtest. No other code of the binary

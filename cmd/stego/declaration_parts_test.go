@@ -417,7 +417,9 @@ type partAnswer struct {
 
 var partAnswers = []partAnswer{
 	{part: "base_path", project: "shop", from: "base_path: /api/shop/v1", to: "base_path: /api/store/v1"},
+	{part: "api_version", project: "folders", from: "\napi_version: 5.2.0", to: "\napi_version: 5.3.0"},
 	{part: "earlier_versions.version", project: "folders", from: "{version: 3, ", to: "{version: 4, "},
+	{part: "earlier_versions.api_version", project: "folders", from: "api_version: 2.4.1", to: "api_version: 2.5.0"},
 	{part: "collections.old_operations.name", project: "folders", from: "{name: delete, last_version: 2}", to: "{name: activity, last_version: 2}"},
 	{part: "collections.old_patchable.name", project: "folders", from: "{name: color, last_version: 1}", to: "{name: fax, last_version: 1}"},
 	{part: "entities.fields.old_names.last_version", project: "albums", from: "heading, last_version: 3", to: "heading, last_version: 2"},

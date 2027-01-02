@@ -702,7 +702,10 @@ func stageRuntimeFolder(ctx context.Context, folder string, pin *moduleVersion, 
 	if err != nil {
 		return nil, err
 	}
-	err = modzip.CreateFromDir(file, module.Version{Path: pin.path, Version: pin.version}, folder)
+	files, err := runtimeFiles(folder)
+	if err == nil {
+		err = modzip.Create(file, module.Version{Path: pin.path, Version: pin.version}, files)
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
@@ -805,6 +808,35 @@ func checkPlainTree(folder string) error {
 		}
 		return fmt.Errorf("the runtime folder %s holds %s, a link or a special file; expected only files and folders", RuntimeFolder, filepath.ToSlash(relative))
 	})
+}
+
+// runtimeFile is one file of the runtime folder for its module zip.
+type runtimeFile struct{ folder, name string }
+
+func (f runtimeFile) Path() string                 { return filepath.ToSlash(f.name) }
+func (f runtimeFile) Lstat() (os.FileInfo, error)  { return os.Lstat(filepath.Join(f.folder, f.name)) }
+func (f runtimeFile) Open() (io.ReadCloser, error) { return os.Open(filepath.Join(f.folder, f.name)) }
+
+// runtimeFiles gives the files that modzip.CreateFromDir would put in the
+// module zip of the folder, without the BUILD.bazel files, which the pins do
+// not count. Keep it the same as runtimeFiles in internal/registry/runtime.go
+// and hash in scripts/runtime-h1.go; Building may not import Supplying.
+func runtimeFiles(folder string) ([]modzip.File, error) {
+	checked, err := modzip.CheckDir(folder)
+	if err != nil {
+		return nil, err
+	}
+	var files []modzip.File
+	for _, full := range checked.Valid {
+		name, err := filepath.Rel(folder, full)
+		if err != nil {
+			return nil, err
+		}
+		if filepath.Base(name) != "BUILD.bazel" {
+			files = append(files, runtimeFile{folder: folder, name: name})
+		}
+	}
+	return files, nil
 }
 
 // zipGoMod reads the go.mod of a module zip, the bytes whose hash go.sum

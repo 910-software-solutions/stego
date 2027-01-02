@@ -191,6 +191,7 @@ func prepareComponents(input ReconcilerInput, source *compilationSource, baselin
 			OutDirName:      outDirName,
 			AuthPackage:     authPackage,
 			BasePath:        svcDecl.BasePath,
+			APIVersion:      svcDecl.APIVersion,
 			EarlierVersions: svcDecl.EarlierVersions,
 			ServiceName:     svcDecl.Name,
 			ErrorTypeBase:   svcDecl.ErrorTypeBase,

@@ -12,6 +12,7 @@
 // The version is the one that registry/archetypes/rest-crud/archetype.yaml pins when -version is not given. The zip
 // holds the files of registry/runtime that git tracks, with their content in the working tree, as the tag of the
 // version will hold them: a file that git does not track (build output, a scratch file) does not change the hash.
+// It leaves out the BUILD.bazel files, which only tell Bazel how to build the folder.
 //
 // -check fails when the three archetypes do not pin one version and sum, when the sum is not the h1 of
 // registry/runtime, or when internal/appbuild/download.go or internal/migrationidentity/migration_identity.go has no
@@ -153,7 +154,8 @@ func hash(root, version string) (string, error) {
 	}
 	var files []zip.File
 	for _, name := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		if name == "" {
+		if name == "" || filepath.Base(name) == "BUILD.bazel" {
+			// Keep it the same as runtimeFiles in internal/registry/runtime.go and in internal/appbuild/download.go.
 			continue
 		}
 		full := filepath.Join(root, filepath.FromSlash(name))

@@ -80,7 +80,7 @@ func routeOpenAPIDocument(command gen.Context, version int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, nil, limited, noRelations, routes)
+	file, err := generateOpenAPI(command.OutputNamespace, nil, nil, nil, ctx.BasePath, ctx.DocumentVersion(), ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, nil, nil, nil, limited, noRelations, routes)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +122,7 @@ func serviceOpenAPIFile(service gen.Context, version int) (gen.File, error) {
 			return gen.File{}, fmt.Errorf("rest-api: %w", err)
 		}
 	}
-	file, err := generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, relations, routes)
+	file, err := generateOpenAPI(ctx.OutputNamespace, ctx.Entities, ctx.Collections, collectionMap, ctx.BasePath, ctx.DocumentVersion(), ctx.Conventions.ResponseFormat, ctx.ErrorTypeBase, ctx.Tenancy, idempotencyKeys(ctx), ctx.PrefixIndexed, trees, limited, relations, routes)
 	if err != nil || version == 0 {
 		return file, err
 	}

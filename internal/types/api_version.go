@@ -10,9 +10,11 @@ import (
 
 // EarlierVersion is an earlier major version of the API that the one binary serves beside the current one, which the
 // last segment of base_path gives (ST-DECL-INV129): the day from which it is deprecated, and the last day, in UTC, on
-// which a client can count on it.
+// which a client can count on it. APIVersion is the version that its OpenAPI document states, such as 1.4.7
+// (ST-SUP-RC20-OC53).
 type EarlierVersion struct {
 	Version    int    `yaml:"version"`
+	APIVersion string `yaml:"api_version,omitempty" json:",omitempty"`
 	Deprecated string `yaml:"deprecated"`
 	Until      string `yaml:"until"`
 }

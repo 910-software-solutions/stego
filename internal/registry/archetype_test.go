@@ -3,23 +3,21 @@ package registry_test
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"github.com/910-software-solutions/stego/internal/registry"
 )
 
-// repoRoot returns the absolute path to the repository root. It works by
-// locating this source file at compile time and walking up to the repo root.
+// repoRoot returns the root of the STEGO source.
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("unable to determine repo root via runtime.Caller")
+	// A test runs in its package's directory, internal/registry.
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
 	}
-	// thisFile is internal/registry/archetype_test.go — go up 3 levels.
-	return filepath.Join(filepath.Dir(thisFile), "..", "..")
+	return root
 }
 
 func TestRestCrudArchetypeParsesFromLiveRegistry(t *testing.T) {
@@ -40,8 +38,8 @@ func TestRestCrudArchetypeParsesFromLiveRegistry(t *testing.T) {
 	if a.Language != "go" {
 		t.Errorf("Language = %q, want %q", a.Language, "go")
 	}
-	if a.Version != "3.369.0" {
-		t.Errorf("Version = %q, want %q", a.Version, "3.369.0")
+	if a.Version != "3.370.0" {
+		t.Errorf("Version = %q, want %q", a.Version, "3.370.0")
 	}
 	if a.DefaultAuth != "jwt-auth" {
 		t.Errorf("DefaultAuth = %q, want %q", a.DefaultAuth, "jwt-auth")
@@ -117,8 +115,8 @@ func TestLiveRegistryLoadsAllArchetypeComponents(t *testing.T) {
 	if restAPI == nil {
 		t.Fatal("Component(rest-api) returned nil")
 	}
-	if restAPI.Version != "6.0.0" {
-		t.Errorf("rest-api Version = %q, want %q", restAPI.Version, "6.0.0")
+	if restAPI.Version != "6.1.0" {
+		t.Errorf("rest-api Version = %q, want %q", restAPI.Version, "6.1.0")
 	}
 
 	pg := reg.Component("postgres-adapter")

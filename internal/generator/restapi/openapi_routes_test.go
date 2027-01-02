@@ -657,3 +657,35 @@ func mustJSON(t *testing.T, v any) []byte {
 	}
 	return data
 }
+
+func TestDocumentVersion(t *testing.T) {
+	t.Run("ST-SUP-RC20-OC53-T02 Each OpenAPI document states the version that the declaration gives its API, or the first of its major version", func(t *testing.T) {
+		for _, c := range []struct {
+			base, stated string
+			earlier      []types.EarlierVersion
+			version      int
+			want         string
+		}{
+			{base: "/api/v1", want: "1.0.0"},
+			{base: "/api/v1", stated: "1.4.7", want: "1.4.7"},
+			{base: "/api/v2", want: "2.0.0"},
+			{base: "/api/v2", stated: "2.3.0", earlier: []types.EarlierVersion{{Version: 1, APIVersion: "1.4.7"}}, want: "2.3.0"},
+			{base: "/api/v2", stated: "2.3.0", earlier: []types.EarlierVersion{{Version: 1, APIVersion: "1.4.7"}}, version: 1, want: "1.4.7"},
+			{base: "/api/v2", stated: "2.3.0", earlier: []types.EarlierVersion{{Version: 1}}, version: 1, want: "1.0.0"},
+		} {
+			ctx := onRuntime(routesContext())
+			ctx.BasePath, ctx.APIVersion, ctx.EarlierVersions = c.base, c.stated, c.earlier
+			file, err := serviceOpenAPIFile(ctx, c.version)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document struct{ Info openAPIInfo }
+			if err := json.Unmarshal(file.Bytes(), &document); err != nil {
+				t.Fatal(err)
+			}
+			if document.Info.Version != c.want {
+				t.Errorf("version %d of %s with api_version %q states %q, want %q", c.version, c.base, c.stated, document.Info.Version, c.want)
+			}
+		}
+	})
+}

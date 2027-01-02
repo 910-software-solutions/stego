@@ -37,6 +37,7 @@ var declarationKeys = map[string]string{
 	"JoinByDomain.roles":                           "none",
 	"TenantGuests.invitation_life":                 "none",
 	"Collection.can":                               "none",
+	"EarlierVersion.api_version":                   "none",
 	"EarlierVersion.deprecated":                    "none",
 	"EarlierVersion.until":                         "none",
 	"VersionedName.name":                           "reference", // of old_patchable; one of old_operations is no field
@@ -219,6 +220,7 @@ var declarationKeys = map[string]string{
 	"SchemaChange.relation":                        "none",
 	"SchemaStep.change":                            "none",
 	"SchemaStep.phase":                             "none",
+	"ServiceDeclaration.api_version":               "none",
 	"ServiceDeclaration.archetype":                 "none",
 	"ServiceDeclaration.base_path":                 "none",
 	"ServiceDeclaration.component_namespaces":      "none",

@@ -1400,8 +1400,24 @@ func CompileTests(t testing.TB, dir string, env []string, buildFlags ...string) 
 // ModulesFolder is the folder of the module whose go.sum pins each module that the code STEGO generates can import.
 func ModulesFolder() string {
 	_, source, _, _ := runtime.Caller(0)
+	if !filepath.IsAbs(source) {
+		// A build with trimmed paths. The test starts in its own folder of the repository.
+		return filepath.Join(startRoot, "internal", "localtest", "testdata", "modules")
+	}
 	return filepath.Join(filepath.Dir(source), "testdata", "modules")
 }
+
+// startRoot is the folder above the start folder of the test that holds internal/localtest.
+var startRoot = func() string {
+	dir, _ := os.Getwd()
+	for dir != filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "internal", "localtest")); err == nil {
+			return dir
+		}
+		dir = filepath.Dir(dir)
+	}
+	return ""
+}()
 
 // The generator tests need the same list of packages of the two test
 // modules. Include the selection of module paths in their test binaries.
@@ -1474,6 +1490,24 @@ func selectedArchives(encoded, name, inputs string) (map[string]bool, error) {
 	return zip, nil
 }
 
+// ModulesVariable names a download folder of modules that were checked against testdata/modules/go.sum. A build
+// without a network sets it. No fill runs then.
+const ModulesVariable = "STEGO_TEST_MODULES"
+
+// useModules takes the modules from folder into a new module cache. The go command checks each one against the go.sum
+// of the generated module, and CheckSums accepts only lines that a go.sum of the repository holds.
+func useModules(folder string) error {
+	if !filepath.IsAbs(folder) {
+		return fmt.Errorf("%s must be an absolute path", ModulesVariable)
+	}
+	var err error
+	if moduleCache, err = os.MkdirTemp("", "localtest-modules-"); err != nil {
+		return err
+	}
+	cacheProxy = (&url.URL{Scheme: "file", Path: filepath.ToSlash(folder)}).String()
+	return os.WriteFile(filepath.Join(moduleCache, checkedSumsFile), nil, 0o600)
+}
+
 // downloadModules downloads each module that testdata/modules needs, with the go command of the test binary and the
 // proxy of the environment, and checks that its go.mod and go.sum are tidy. It sets modulesWhy on a failure.
 func downloadModules() {
@@ -1490,6 +1524,12 @@ func downloadModules() {
 		return
 	}
 	goRoot = pinned
+	if folder := os.Getenv(ModulesVariable); folder != "" {
+		if err := useModules(folder); err != nil {
+			modulesWhy = err.Error()
+		}
+		return
+	}
 	folder, err := cacheFolder(goTool)
 	if err != nil {
 		modulesWhy = err.Error()

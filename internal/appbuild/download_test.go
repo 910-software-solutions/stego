@@ -220,6 +220,39 @@ func TestRuntimeFolderSuppliesOnlyTheMatchingPin(t *testing.T) {
 			t.Fatalf("a pin that go.sum states no hash for was served %v: %v", served, err)
 		}
 	})
+	t.Run("ST-BLD-UC02-R05-T14 The runtime folder of the registry with BUILD.bazel files is staged at its pin, and one with another changed file is refused", func(t *testing.T) {
+		folder := filepath.Join(t.TempDir(), "runtime")
+		if err := os.CopyFS(folder, os.DirFS(filepath.Join("..", "..", "registry", "runtime"))); err != nil {
+			t.Fatal(err)
+		}
+		put(t, folder, "BUILD.bazel", "# one\n")
+		put(t, filepath.Join(folder, "authz"), "BUILD.bazel", "# two\n")
+		goMod, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) { return os.Open(filepath.Join(folder, "go.mod")) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := runtimePins[version]
+		pinned := runtimeTrust{pins: runtimePins, lookup: trust.lookup}
+		stage := func(proxy string) (*moduleVersion, error) {
+			return stageRuntimeFolder(context.Background(), folder, pin, map[moduleVersion]string{*pin: sum}, map[moduleVersion]string{*pin: goMod}, proxy, t.TempDir(), pinned)
+		}
+		proxy := filepath.Join(t.TempDir(), "proxy")
+		if served, err := stage(proxy); err != nil || served == nil {
+			t.Fatalf("the folder with BUILD.bazel files served %v: %v", served, err)
+		}
+		found, err := dirhash.HashZip(filepath.Join(proxy, "github.com", "910-software-solutions", "stego", "registry", "runtime", "@v", version+".zip"), dirhash.Hash1)
+		if err != nil || found != sum {
+			t.Fatalf("the served zip hashes to %s, not the pin %s: %v", found, sum, err)
+		}
+		put(t, filepath.Join(folder, "authz"), "BUILD.bazel.go", "package authz\n")
+		refused := filepath.Join(t.TempDir(), "proxy")
+		if served, err := stage(refused); err == nil || served != nil || !strings.Contains(err.Error(), sum) {
+			t.Fatalf("the folder with a new Go file served %v: %v", served, err)
+		}
+		if _, err := os.Lstat(refused); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a refused folder left the proxy folder")
+		}
+	})
 	t.Run("ST-BLD-UC02-R05-T13 A file of the runtime folder that is changed or swapped for a link during the stage is never staged in place of the pin", func(t *testing.T) {
 		outside := t.TempDir()
 		for name, swap := range map[string]func(t *testing.T, file string){

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # runtime-bump.sh gives the runtime library in registry/runtime its next version after a change to it, also to a test
 # of it: the module zip of a version holds each file of the folder, so any change gives a new h1, and the sdlc.yaml
-# check runtime-h1 (scripts/runtime-h1.go -check) refuses the old pin.
+# check runtime-h1 (scripts/runtime-h1.go -check) refuses the old pin. The h1 leaves out files with the name BUILD.bazel,
+# so the folder of a tag holds none: the module proxy of Go counts each file of the tag.
 #
 # Usage, from the root of a checkout: scripts/runtime-bump.sh [--level auto|patch|minor|major] "NOTE" [SCRATCH_DIR]
 #

@@ -2,6 +2,7 @@ package declaration
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,6 +43,10 @@ func validateAPIBreaks(service *types.ServiceDeclaration) []ValidationError {
 func validateAPIVersions(service *types.ServiceDeclaration) []ValidationError {
 	v := &apiVersions{service: service, served: map[int]bool{}}
 	v.current()
+	if service.APIVersion != "" {
+		_, current, _ := types.SplitVersion(service.BasePath)
+		v.stated("api_version", service.APIVersion, current)
+	}
 	v.earlier()
 	for i, entity := range service.Entities {
 		for j, field := range entity.Fields {
@@ -93,6 +98,20 @@ func (v *apiVersions) current() {
 	v.fault("base_path", v.service.BasePath, "the base_path of a service with HTTP routes ends in /v and the number of its API version; with no number, a later version that breaks a client would have no address beside this one. Write base_path: %s/v1. When clients use the present address, move them first as docs/upgrade.md says (Give the base path a version)", path)
 }
 
+// statedVersion is a version of an API: three numbers with no zero in front (Semantic Versioning 2.0.0, item 2).
+var statedVersion = regexp.MustCompile(`^([1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+// stated checks the version that the OpenAPI document of a major version states (ST-SUP-RC20-OC53).
+func (v *apiVersions) stated(path, version string, major int) {
+	if major == 0 {
+		v.fault(path, version, "api_version is the version of the HTTP API of the service, so it needs a base_path that ends in /v and a number, such as /api/orders/v1")
+		return
+	}
+	if match := statedVersion.FindStringSubmatch(version); match == nil || match[1] != strconv.Itoa(major) {
+		v.fault(path, version, "the version of the API is three numbers, and the first is the number of its address, such as %d.2.0. A change that breaks a client is a new major version with an address of its own (docs/api-versions.md)", major)
+	}
+}
+
 // earlier checks the list of the earlier versions.
 func (v *apiVersions) earlier() {
 	versions := v.service.EarlierVersions
@@ -115,6 +134,9 @@ func (v *apiVersions) earlier() {
 			continue
 		}
 		v.served[earlier.Version] = true
+		if earlier.APIVersion != "" {
+			v.stated(path+".api_version", earlier.APIVersion, earlier.Version)
+		}
 		deprecated, err := earlier.DeprecatedDay()
 		if err != nil {
 			v.fault(path+".deprecated", earlier.Deprecated, "deprecated is the day from which the version %d is deprecated, such as 2027-01-10", earlier.Version)

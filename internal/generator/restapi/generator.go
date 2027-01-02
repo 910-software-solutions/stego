@@ -1402,7 +1402,7 @@ func generateValidation(ns string, withFiles bool, earlier []int) (gen.File, err
 }
 
 // generateOpenAPI produces an OpenAPI 3.0 spec as JSON.
-func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath string, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, relations command.Relations, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
+func generateOpenAPI(ns string, entities []types.Entity, collections []types.Collection, collectionMap map[string]types.Collection, basePath, documentVersion, responseFormat, errorTypeBase string, tenants *gen.Tenancy, keys *idempotencyHeader, prefixed func(entity, field string) bool, trees map[string]*query.TreeRead, limited func(pattern string) bool, relations command.Relations, routes ...map[string]map[string]openAPIOperation) (gen.File, error) {
 	entityMap := make(map[string]types.Entity, len(entities))
 	for _, e := range entities {
 		entityMap[e.Name] = e
@@ -1413,7 +1413,7 @@ func generateOpenAPI(ns string, entities []types.Entity, collections []types.Col
 		OpenAPI: "3.0.3",
 		Info: openAPIInfo{
 			Title:   "Generated API",
-			Version: "1.0.0",
+			Version: documentVersion,
 		},
 		Paths:      make(map[string]openAPIPathItem),
 		Components: openAPIComponents{Schemas: make(map[string]openAPISchema)},

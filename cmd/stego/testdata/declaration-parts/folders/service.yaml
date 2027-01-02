@@ -3,9 +3,10 @@ name: folders
 archetype: rest-crud
 language: go
 base_path: /api/folders/v5
+api_version: 5.2.0
 earlier_versions:
   - {version: 1, deprecated: 2026-02-10, until: 2027-09-30}
-  - {version: 2, deprecated: 2026-08-10, until: 2027-12-31}
+  - {version: 2, api_version: 2.4.1, deprecated: 2026-08-10, until: 2027-12-31}
   - {version: 3, deprecated: 2026-11-10, until: 2028-03-31}
 tenancy:
   kind: pooled

@@ -2,6 +2,7 @@ package registry_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -108,5 +109,79 @@ func TestRuntimeReleasedWithTheCommonRegistry(t *testing.T) {
 		if pins[0].Module != module || sum != pins[0].Sum {
 			t.Fatalf("the archetypes pin %s %s %s, but registry/runtime is %s with the sum %s at that version. A runtime change is a new runtime version: set runtime.version and runtime.sum of every archetype in registry/archetypes, and give each archetype a new version (ST-SUP-INV10)", pins[0].Module, pins[0].Version, pins[0].Sum, module, sum)
 		}
+	})
+}
+
+func TestRuntimeSumWithoutBuildFiles(t *testing.T) {
+	t.Run("ST-STD-RUNTIME-R04-T09 The checksum of the runtime folder leaves out its BUILD.bazel files and counts every other file", func(t *testing.T) {
+		// A checkout with the files that scripts/runtime-h1.go reads, whose runtime folder holds BUILD.bazel files.
+		root := t.TempDir()
+		folder := filepath.Join(root, "registry", "runtime")
+		if err := os.CopyFS(filepath.Join(root, "registry"), os.DirFS(filepath.Join(repoRoot(t), "registry"))); err != nil {
+			t.Fatal(err)
+		}
+		write := func(name, text string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, name := range []string{"internal/appbuild/download.go", "internal/migrationidentity/migration_identity.go"} {
+			data, err := os.ReadFile(filepath.Join(repoRoot(t), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			write(filepath.Join(root, name), string(data))
+		}
+		common, err := registry.Load(filepath.Join(root, "registry"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pin := common.Archetype("rest-crud").Runtime
+		// Bazel builds the script first. A run of go test has the go command.
+		script := []string{"go", "run", "-mod=readonly", filepath.Join(repoRoot(t), "scripts", "runtime-h1.go")}
+		if built := os.Getenv("STEGO_TEST_RUNTIME_H1"); built != "" {
+			script = []string{built}
+		}
+		run := func(args ...string) string {
+			t.Helper()
+			out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %v: %s", args, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		run("git", "init", "-q", root)
+		expect := func(what string, same bool) {
+			t.Helper()
+			run("git", "-C", root, "add", "-A", "-f")
+			sum, err := registry.RuntimeSum(folder, pin.Module, pin.Version, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if printed := run(append(script, "-root", root)...); printed != sum {
+				t.Errorf("%s: runtime-h1.go gives %s, and RuntimeSum gives %s", what, printed, sum)
+			}
+			if (sum == pin.Sum) != same {
+				t.Errorf("%s: the sum is %s and the pin is %s; want them the same: %t", what, sum, pin.Sum, same)
+			}
+		}
+		write(filepath.Join(folder, "BUILD.bazel"), "# one\n")
+		write(filepath.Join(folder, "authz", "BUILD.bazel"), "# two\n")
+		expect("with BUILD.bazel files", true)
+		write(filepath.Join(folder, "authz", "BUILD.bazel"), "# three\n")
+		expect("with a changed BUILD.bazel file", true)
+		added := filepath.Join(folder, "authz", "BUILD.bazel.go")
+		write(added, "package authz\n")
+		expect("with a new Go file", false)
+		if err := os.Remove(added); err != nil {
+			t.Fatal(err)
+		}
+		expect("without the new Go file", true)
+		write(filepath.Join(folder, "LICENSE"), "changed\n")
+		expect("with a changed file", false)
 	})
 }

@@ -106,6 +106,12 @@ queries:
 		{"an upsert key that goes before its collection", "{name: code, type: string}", "{name: code, type: string, optional: true, last_version: 1}", "the collection codes takes the field Order.code"},
 		{"an upsert key that goes with its collection", "{name: code, type: string}", "{name: code, type: string, optional: true, last_version: 2}", ""},
 		{"a parent that goes before its child", "    old_operations: [{name: delete, last_version: 1}]\n", "    last_version: 2\n", "the path of the collection orders holds that of customers"},
+		{"the version that each document states", "base_path: /api/shop/v3\nearlier_versions:\n  - {version: 1, dep", "base_path: /api/shop/v3\napi_version: 3.0.12\nearlier_versions:\n  - {version: 1, api_version: 1.4.7, dep", ""},
+		{"an API version of another address", "base_path: /api/shop/v3", "base_path: /api/shop/v3\napi_version: 2.1.0", "such as 3.2.0"},
+		{"an API version with two numbers", "base_path: /api/shop/v3", "base_path: /api/shop/v3\napi_version: '3.1'", "the version of the API is three numbers"},
+		{"an API version with a zero in front", "base_path: /api/shop/v3", "base_path: /api/shop/v3\napi_version: 3.01.0", "the version of the API is three numbers"},
+		{"an API version with a name behind it", "base_path: /api/shop/v3", "base_path: /api/shop/v3\napi_version: 3.1.0-beta", "the version of the API is three numbers"},
+		{"an earlier version that states the version of another address", "{version: 2, dep", "{version: 2, api_version: 3.0.0, dep", "such as 2.2.0"},
 		{"an old operation with no last version", "{name: delete, last_version: 1}", "{name: delete}", "gives the operation and its last_version"},
 	} {
 		t.Run("ST-DECL-INV129-T "+c.name, func(t *testing.T) {

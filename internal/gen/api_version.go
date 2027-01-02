@@ -86,11 +86,28 @@ func MemberLastVersions(field types.Field, last, earliest, current int) map[stri
 // one.
 func EarlierDocument(version int) string { return fmt.Sprintf("openapi.v%d.json", version) }
 
+// DocumentVersion gives the version that the OpenAPI document of the context states (ST-SUP-RC20-OC53): the one that
+// the declaration states, or the first of the major version of the base path, such as 2.0.0.
+func (c Context) DocumentVersion() string {
+	if c.APIVersion != "" {
+		return c.APIVersion
+	}
+	major, _ := MajorVersion(c.BasePath)
+	return fmt.Sprintf("%d.0.0", major)
+}
+
 // APIView gives the context as one major version of the API shows it: its base path, and only the collections, the
 // operations, the fields, the commands and the queries that this version has (ST-DECL-INV129). The version 0 is the
 // current one. Of two commands or queries with one route, a version has the one whose last version is the nearest.
 func APIView(ctx Context, version int) Context {
-	ctx.BasePath = types.VersionBase(ctx.BasePath, version)
+	if base := types.VersionBase(ctx.BasePath, version); base != ctx.BasePath {
+		ctx.BasePath, ctx.APIVersion = base, ""
+		for _, earlier := range ctx.EarlierVersions {
+			if earlier.Version == version {
+				ctx.APIVersion = earlier.APIVersion
+			}
+		}
+	}
 	var collections []types.Collection
 	for _, c := range ctx.Collections {
 		if view, ok := c.View(version); ok {

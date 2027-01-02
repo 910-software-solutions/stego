@@ -696,6 +696,9 @@ type ServiceDeclaration struct {
 	// (ST-GEN-UC10, ST-GEN-Q56).
 	DeclarationVersion string `yaml:"declaration_version,omitempty"`
 	BasePath           string `yaml:"base_path,omitempty"`
+	// APIVersion is the version of the API that the OpenAPI document of the current major version states, such as 2.3.0
+	// (ST-SUP-RC20-OC53).
+	APIVersion string `yaml:"api_version,omitempty" json:",omitempty"`
 	// EarlierVersions are the earlier major versions of the API that the binary serves beside the one of BasePath
 	// (ST-DECL-INV129).
 	EarlierVersions []EarlierVersion `yaml:"earlier_versions,omitempty"`
@@ -976,6 +979,9 @@ func (sd ServiceDeclaration) MarshalYAML() (any, error) {
 	}
 	if sd.BasePath != "" {
 		addField("base_path", sd.BasePath)
+	}
+	if sd.APIVersion != "" {
+		addField("api_version", sd.APIVersion)
 	}
 	if len(sd.EarlierVersions) > 0 {
 		node := &yaml.Node{}

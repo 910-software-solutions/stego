@@ -37,6 +37,12 @@ collections:
     patchable: [name, fax]
 ```
 
+- `api_version` is optional. It is the version that the OpenAPI document states
+  (`info.version`), three numbers with the number of the address first, such as
+  `api_version: 2.1.0` beside `base_path` and `{version: 1, api_version: 1.4.7, ...}`
+  in `earlier_versions`. Raise the second number when you add something, and the
+  third when only the behavior changes. With none, a document states the first
+  version of its address, such as `2.0.0`.
 - `deprecated` is the day from which version 1 is old. `until` is the last day,
   in UTC, on which an app can count on it.
 - When you change the number and forget version 1, `stego compat` refuses the

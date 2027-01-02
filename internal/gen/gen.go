@@ -273,6 +273,9 @@ type Context struct {
 	// "/api/hyperfleet/v1"). Empty string means paths are served from root.
 	BasePath string
 
+	// APIVersion is the version of the API that the declaration states, or empty. DocumentVersion gives the one to write.
+	APIVersion string
+
 	// EarlierVersions are the earlier major versions of the API that the binary serves beside the one of BasePath
 	// (ST-DECL-INV129). Generators must not change them.
 	EarlierVersions []types.EarlierVersion

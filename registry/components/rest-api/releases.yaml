@@ -165,3 +165,21 @@ releases:
         second:internal/api/openapi.json: sha256:93e368527936a5b3ae519110ef348c2ab7146642ae8ad1d56fb29a6cbdd56e94
         second:internal/api/router.go: sha256:043822fe1ebb81b53cd5d20bae436e28f0616c73aea5d7dce05e4ed76d9e6661
         second:internal/api/runtime.go: sha256:1318a4b9a8f2ca835d13359169c0c7420692274f433cb615f5039501380b3e68
+    - version: 6.1.0
+      emitted:
+        first:internal/api/data/entities.go: sha256:2e289669496d954f685677a2ed98d24a4ef62450a917ce2daede6ddd6a1c85c7
+        first:internal/api/data/views.go: sha256:8de9f8c5ee1cdda86f70f72ea478ced63a7fbefb6f2432dd7dadec45f55cea59
+        first:internal/api/discovery.go: sha256:44152097cf08a3c8094b26c4295c28c3b6230b57030f8b87699ea1a34bd436fe
+        first:internal/api/errors.go: sha256:2454cb094ce7848dd566245879534200d270e2d4d86aaeabc162bb1a691fec06
+        first:internal/api/openapi.json: sha256:39900587cf3a77a85713cd69f9f088ca4de62b4b906f8c6a62f0a5fc1deaf9dc
+        first:internal/api/orders_handler.go: sha256:5463d356162584b6c6ce50df5e2c11891c3a26aa5406398485d64831b45ed74a
+        first:internal/api/router.go: sha256:c5245e4645a14242939c3fe469fb27730a74a143a80e7d78497a1cb747de2cd9
+        first:internal/api/runtime.go: sha256:9d4b3b37715d96d2b051dd409b465ea4cec2a13e6b1f5481e80036d2a63f1321
+        second:internal/api/data/entities.go: sha256:2ef2ab582d94f8c6436e159530a7b5c883a0d836179c7f31fab224a7f74f3b19
+        second:internal/api/data/views.go: sha256:c15c0d480a5aec4b1a0f70c1f364fcd0311faf887e84df7dc5a7791749a88576
+        second:internal/api/discovery.go: sha256:71d15c8016bc844ca043c3fe511430a3a708150ede7ed033c0fffca7347e6649
+        second:internal/api/errors.go: sha256:78a33e457bab8a1c1511db1d35635d04a37d26f6bb1a2a7d74a63dec53546481
+        second:internal/api/open_tickets_handler.go: sha256:99b51cb7c7698c1029c2491f3ec2e262958043df2a2f8ee43a948ee1d69c4132
+        second:internal/api/openapi.json: sha256:93e368527936a5b3ae519110ef348c2ab7146642ae8ad1d56fb29a6cbdd56e94
+        second:internal/api/router.go: sha256:043822fe1ebb81b53cd5d20bae436e28f0616c73aea5d7dce05e4ed76d9e6661
+        second:internal/api/runtime.go: sha256:1318a4b9a8f2ca835d13359169c0c7420692274f433cb615f5039501380b3e68
