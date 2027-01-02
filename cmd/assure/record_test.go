@@ -662,10 +662,11 @@ func runPredicateCheck(t *testing.T, commit, about string) error {
 
 // partPackages are the parts of the tests jobs, each with the package it runs in the files of partFiles. The parts
 // of one package run top-level tests of other names.
-var partPackages = map[string]string{"rest": "root/a", "generators": "root/b", "stego-build": "root/stego",
+var partPackages = map[string]string{"rest": "root/a", "rest-long": "root/c", "generators": "root/b", "stego-build": "root/stego",
 	"stego-scaffold": "root/stego", "stego-fill": "root/stego", "stego-records": "root/stego", "stego": "root/stego",
-	"compiler-wiring": "root/compiler", "compiler-guests": "root/compiler", "compiler-runtime": "root/compiler", "compiler": "root/compiler",
-	"assure-local-a": "assure", "assure-local-b": "assure", "assure": "assure", "runtime": "runtime"}
+	"compiler-wiring": "root/compiler", "compiler-moves": "root/compiler", "compiler-guests": "root/compiler", "compiler-runtime": "root/compiler", "compiler": "root/compiler",
+	"assure-local-a": "assure", "assure-local-b": "assure", "assure": "assure",
+	"runtime-command": "runtime/command", "runtime-service": "runtime/service", "runtime": "runtime/a"}
 
 // pythonParts are the parts of the tests jobs that run no Go suite: compiler-builds runs only ST-DIS-INV09-T, a
 // Python test of minutes, and writes its Python output, which the suites job joins with the assure part's.
@@ -674,7 +675,7 @@ var pythonParts = []string{"compiler-builds"}
 // partLists are the parts that write the go test -list output of a package that runs in parts, each with the
 // parts that run its top-level tests.
 var partLists = map[string][]string{"stego": {"stego-build", "stego-scaffold", "stego-fill", "stego-records", "stego"},
-	"compiler": {"compiler-wiring", "compiler-guests", "compiler-runtime", "compiler"}, "assure": {"assure-local-a", "assure-local-b", "assure"}}
+	"compiler": {"compiler-wiring", "compiler-moves", "compiler-guests", "compiler-runtime", "compiler"}, "assure": {"assure-local-a", "assure-local-b", "assure"}}
 
 // listOutput is a line of go test -list -json output: the package gives the line.
 func listOutput(pkg, line string) string {
@@ -693,7 +694,8 @@ func listOutput(pkg, line string) string {
 // part.
 func partFiles() map[string]string {
 	files := map[string]string{
-		"tests-rest/packages-root.txt":                            "example.test/root/a\nexample.test/root/b\nexample.test/root/compiler\nexample.test/root/stego\n",
+		"tests-rest/packages-root.txt":                            "example.test/root/a\nexample.test/root/b\nexample.test/root/c\nexample.test/root/compiler\nexample.test/root/stego\n",
+		"tests-runtime/packages-runtime-module.txt":               "example.test/runtime/a\nexample.test/runtime/command\nexample.test/runtime/service\n",
 		"tests-assure/python-tests.json":                          `{"format": 1, "tests": [{"test": "t.T.test_x", "name": "test_x", "result": "passed"}]}` + "\n",
 		"tests-compiler-builds/python-tests-compiler-builds.json": `{"format": 1, "tests": [{"test": "t.B.test_b", "name": "test_b", "result": "passed"}]}` + "\n",
 	}
@@ -733,7 +735,8 @@ var partCommands = []string{
 	`if [ "$module" = internal/assure ]; then select=(-skip "$ASSURE_LOCAL_A_TESTS|$ASSURE_LOCAL_B_TESTS"); fi`,
 	`go test -C "$module" -json "${race[@]}" -count=1 -mod=readonly -timeout=11m "${select[@]}" ./... >> "$out" || true`,
 	`go test -C "$module" -json "${race[@]}" -vet=off -mod=readonly -list '.*' ./... >> "$RUNNER_TEMP/part/list-$PART.json" || true`,
-	`go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m ./... > "$out" || true`,
+	`go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m $(cat "$list") > "$out" || true`,
+	`go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m $(cat "$list") > "$out" || true`,
 	`select=()`,
 	`stego-build) select=(-run "$STEGO_BUILD_TESTS") ;;`,
 	`stego-scaffold) select=(-run "$STEGO_SCAFFOLD_TESTS") ;;`,
@@ -741,9 +744,10 @@ var partCommands = []string{
 	`stego-records) select=(-run "$STEGO_RECORDS_TESTS") ;;`,
 	`stego) select=(-skip "$STEGO_BUILD_TESTS|$STEGO_SCAFFOLD_TESTS|$STEGO_FILL_TESTS|$STEGO_RECORDS_TESTS") ;;`,
 	`compiler-wiring) select=(-run "$COMPILER_WIRING_TESTS") ;;`,
+	`compiler-moves) select=(-run "$COMPILER_MOVES_TESTS") ;;`,
 	`compiler-guests) select=(-run "$COMPILER_GUESTS_TESTS") ;;`,
 	`compiler-runtime) select=(-run "$COMPILER_RUNTIME_TESTS") ;;`,
-	`compiler) select=(-skip "$COMPILER_WIRING_TESTS|$COMPILER_GUESTS_TESTS|$COMPILER_RUNTIME_TESTS") ;;`,
+	`compiler) select=(-skip "$COMPILER_WIRING_TESTS|$COMPILER_MOVES_TESTS|$COMPILER_GUESTS_TESTS|$COMPILER_RUNTIME_TESTS") ;;`,
 	`go test -json "${race[@]}" -count=1 -mod=readonly -timeout=20m "${select[@]}" $(cat "$list") > "$out" || true`,
 	`stego | compiler) go test -json "${race[@]}" -vet=off -mod=readonly -list '.*' $(cat "$list") > "$RUNNER_TEMP/part/list-$PART.json" || true ;;`,
 }
@@ -752,7 +756,7 @@ var partCommands = []string{
 var commandLine = regexp.MustCompile(`go test|[ (]-(run|skip|list)\b|select|pattern|GOFLAGS`)
 
 // splitPatterns are the variables of the patterns that select top-level tests of a package that runs in parts.
-var splitPatterns = []string{"STEGO_BUILD_TESTS", "STEGO_SCAFFOLD_TESTS", "STEGO_FILL_TESTS", "STEGO_RECORDS_TESTS", "COMPILER_WIRING_TESTS", "COMPILER_GUESTS_TESTS", "COMPILER_RUNTIME_TESTS", "ASSURE_LOCAL_A_TESTS", "ASSURE_LOCAL_B_TESTS"}
+var splitPatterns = []string{"STEGO_BUILD_TESTS", "STEGO_SCAFFOLD_TESTS", "STEGO_FILL_TESTS", "STEGO_RECORDS_TESTS", "COMPILER_WIRING_TESTS", "COMPILER_MOVES_TESTS", "COMPILER_GUESTS_TESTS", "COMPILER_RUNTIME_TESTS", "ASSURE_LOCAL_A_TESTS", "ASSURE_LOCAL_B_TESTS"}
 
 // commandsOutsideStop gives each line of a step's output that GitHub Actions takes as a workflow command, other
 // than ::error::, outside a block that ::stop-commands::<token> starts and ::<token>:: ends.
@@ -1057,6 +1061,10 @@ func TestSuitesJob(t *testing.T) {
 				f["tests-rest/go-test-rest.json"] = `{"Action":"run","Package":"example.test/root/a","Test":"TestX"}` + "\n"
 			},
 			"a root package in no part": func(f map[string]string) { f["tests-rest/packages-root.txt"] += "example.test/root/new\n" },
+			"a package of the runtime library in no part": func(f map[string]string) {
+				f["tests-runtime/packages-runtime-module.txt"] += "example.test/runtime/new\n"
+			},
+			"no list of the packages of the runtime library": func(f map[string]string) { delete(f, "tests-runtime/packages-runtime-module.txt") },
 			"a top-level test in two parts": func(f map[string]string) {
 				f["tests-stego/go-test-stego.json"] += `{"Action":"run","Package":"example.test/root/stego","Test":"TestXstegobuild"}` + "\n" +
 					`{"Action":"pass","Package":"example.test/root/stego","Test":"TestXstegobuild","Elapsed":0.1}` + "\n"

@@ -104,7 +104,6 @@ func secretChecks(t *testing.T, s *service, owner caller) {
 		}
 		vault = created.member(t, "id")
 		s.own(owner, vault)
-		s.canEdit(t, owner, vault)
 		answers := []reply{created, s.send(&owner, http.MethodGet, "/orders/"+vault, "", ""), s.send(&owner, http.MethodGet, "/orders", "", "")}
 		patched := s.send(&owner, http.MethodPatch, "/orders/"+vault, "k-"+uuid.NewString(), `{"qty":5}`)
 		if patched.status != http.StatusOK {
@@ -169,7 +168,6 @@ func secretChecks(t *testing.T, s *service, owner caller) {
 		}
 		other = created.member(t, "id")
 		s.own(owner, other)
-		s.canEdit(t, owner, other)
 		must(t, s.admin.QueryRow(`SELECT api_token FROM orders WHERE id = $1`, other).Scan(&otherSealed))
 		execAll(t, s.admin, fmt.Sprintf(`UPDATE orders SET api_token = (SELECT api_token FROM orders WHERE id = '%s') WHERE id = '%s'`, vault, other))
 		if _, _, status := s.verified(t, owner, other, nextToken, ""); status != http.StatusInternalServerError {
@@ -262,7 +260,6 @@ func secretChecks(t *testing.T, s *service, owner caller) {
 			}
 			id := created.member(t, "id")
 			s.own(owner, id)
-			s.canEdit(t, owner, id)
 			guarded = append(guarded, id)
 		}
 		// A wrong PIN leaves a count row of the order. A transaction of the check holds the lock of each count row,

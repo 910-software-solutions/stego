@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -91,45 +92,49 @@ func TestObservationChecksLateCommitSuccess(t *testing.T) {
 	}
 }
 
+// The clock of synctest moves only while every goroutine waits, so the callback always starts within its time. With the
+// real clock, a pause of 5 ms before the start leaves no time, and RunObservation then rightly calls no callback.
 func TestObservationWaitsForCallbacksToReturn(t *testing.T) {
 	for _, phase := range []string{"work", "commit"} {
 		t.Run(phase, func(t *testing.T) {
-			canceled, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-			call := func(ctx context.Context) error { <-ctx.Done(); close(canceled); <-release; return nil }
-			go func() {
-				done <- RunObservation(context.Background(), func(ctx context.Context) error {
-					if phase == "work" {
-						return call(ctx)
-					}
-					return nil
-				}, func(ctx context.Context, _ error) error {
-					if phase == "commit" {
-						return call(ctx)
-					}
-					return nil
-				}, ObservationOptions{5 * time.Millisecond, 5 * time.Millisecond})
-			}()
-			select {
-			case <-canceled:
-			case <-time.After(time.Second):
-				close(release)
-				t.Fatal("callback was not canceled")
-			}
-			select {
-			case <-done:
-				close(release)
-				t.Fatal("callback was detached")
-			case <-time.After(5 * time.Millisecond):
-			}
-			close(release)
-			select {
-			case err := <-done:
-				if !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatal(err)
+			synctest.Test(t, func(t *testing.T) {
+				canceled, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+				call := func(ctx context.Context) error { <-ctx.Done(); close(canceled); <-release; return nil }
+				go func() {
+					done <- RunObservation(context.Background(), func(ctx context.Context) error {
+						if phase == "work" {
+							return call(ctx)
+						}
+						return nil
+					}, func(ctx context.Context, _ error) error {
+						if phase == "commit" {
+							return call(ctx)
+						}
+						return nil
+					}, ObservationOptions{5 * time.Millisecond, 5 * time.Millisecond})
+				}()
+				select {
+				case <-canceled:
+				case <-time.After(time.Second):
+					close(release)
+					t.Fatal("callback was not canceled")
 				}
-			case <-time.After(time.Second):
-				t.Fatal("callback did not join")
-			}
+				select {
+				case <-done:
+					close(release)
+					t.Fatal("callback was detached")
+				case <-time.After(5 * time.Millisecond):
+				}
+				close(release)
+				select {
+				case err := <-done:
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatal(err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("callback did not join")
+				}
+			})
 		})
 	}
 }

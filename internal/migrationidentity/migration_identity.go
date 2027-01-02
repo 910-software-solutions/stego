@@ -276,6 +276,10 @@ var partsClassifiedFor = map[string]string{
 	// (ST-SUP-RP14-LC29). Parts and WorkerParts have no new field. The migration job also reads RelayRole of Parts, for
 	// the rights on the new schema; partsNotRead does not hold it.
 	"v0.273.0": "h1:tvqgTxYvDv+Xw3jwl1wRnta4ztNZr/Q2agRUhcCgZkI=",
+	// v0.273.1 is v0.273.0 with a test of the package controller changed (the check that an observation waits for its
+	// callbacks runs on the clock of testing/synctest); no package source changes. Parts and WorkerParts are those of
+	// v0.273.0.
+	"v0.273.1": "h1:/en9MfaMPWFN6MG/UQJO+RjBM9ID4j6xxic5Gz4/cvE=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
