@@ -180,7 +180,7 @@ func newOutsideEnv(t *testing.T, to string, outside ...*memory) *outsideEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []string{text, text, lease.LeasesTable, "GRANT SELECT, UPDATE ON public.leases TO " + e.role} {
+	for _, statement := range []string{text, text, lease.LeasesTable, "GRANT SELECT, UPDATE ON stego.leases TO " + e.role} {
 		if _, err := e.admin.ExecContext(ctx, statement); err != nil {
 			t.Fatalf("%v in %.300s", err, statement)
 		}
@@ -222,7 +222,7 @@ func newOutsideEnv(t *testing.T, to string, outside ...*memory) *outsideEnv {
 
 func (e *outsideEnv) newMover(t *testing.T, to, takeOver string) *Mover {
 	t.Helper()
-	m, err := NewMover(MoveConfig{DB: e.db, Schema: "public", Store: e.store, To: to, Above: PieceBytes, TakeOver: takeOver,
+	m, err := NewMover(MoveConfig{DB: e.db, Schema: "stego", Store: e.store, To: to, Above: PieceBytes, TakeOver: takeOver,
 		Leave: func(_ context.Context, _ *sql.Tx, objects []Object) error {
 			e.left = append(e.left, objects...)
 			return nil
@@ -597,15 +597,15 @@ func TestRemoval(t *testing.T) {
 		// The file of the row 2 is on its way to a second object.
 		e.must(t, `UPDATE stego_files.files SET next_store = store, next_object = 'files/next' WHERE row_id = $1`, row(2))
 		entity := Entity{ID: owner("").EntityID, Table: "photos"}
-		if n, err := Clean(ctx, e.db, "public", Cleaning{}, entity); err != nil || n != 1 || e.count(t, `SELECT count(*) FROM stego_files.files`) != 3 {
+		if n, err := Clean(ctx, e.db, "stego", Cleaning{}, entity); err != nil || n != 1 || e.count(t, `SELECT count(*) FROM stego_files.files`) != 3 {
 			t.Errorf("with no way to remove an object the cleaning removed %d files, %v", n, err)
 		}
 		stop := errors.New("the queue does not answer")
-		if _, err := Clean(ctx, e.db, "public", Cleaning{Leave: func(context.Context, *sql.Tx, []Object) error { return stop }}, entity); !errors.Is(err, stop) || e.count(t, `SELECT count(*) FROM stego_files.files`) != 3 {
+		if _, err := Clean(ctx, e.db, "stego", Cleaning{Leave: func(context.Context, *sql.Tx, []Object) error { return stop }}, entity); !errors.Is(err, stop) || e.count(t, `SELECT count(*) FROM stego_files.files`) != 3 {
 			t.Errorf("a removal that is not queued gives %v, and leaves %d records", err, e.count(t, `SELECT count(*) FROM stego_files.files`))
 		}
 		var left []Object
-		n, err := Clean(ctx, e.db, "public", Cleaning{Leave: func(_ context.Context, _ *sql.Tx, objects []Object) error {
+		n, err := Clean(ctx, e.db, "stego", Cleaning{Leave: func(_ context.Context, _ *sql.Tx, objects []Object) error {
 			left = append(left, objects...)
 			return nil
 		}}, entity)

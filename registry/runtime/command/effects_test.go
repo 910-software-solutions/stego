@@ -463,7 +463,7 @@ func charge(ctx context.Context, h *command.Handle[struct{}], c gen.LoadedCharge
 		}
 		var action, actor, resource, row string
 		if err := e.admin.QueryRowContext(e.ctx, `SELECT action, actor_id, resource_type || ':' || resource_id, to_jsonb(a)::text
- FROM audit_event a WHERE tenant_id = 't1' ORDER BY seq DESC LIMIT 1`).Scan(&action, &actor, &resource, &row); err != nil {
+ FROM stego.audit_event a WHERE tenant_id = 't1' ORDER BY seq DESC LIMIT 1`).Scan(&action, &actor, &resource, &row); err != nil {
 			t.Fatal(err)
 		}
 		if action != "read" || actor != "user:u-7" || resource != "charge:c2" || holdsValue(t, row, "1881") {

@@ -190,7 +190,7 @@ func TestAttempts(t *testing.T) {
 	}
 	count := func() int {
 		t.Helper()
-		return e.count(`SELECT coalesce(sum(checks), 0) FROM attempt_counts WHERE counter = 'PinWallet.pin' AND row_id = $1`, walletID)
+		return e.count(`SELECT coalesce(sum(checks), 0) FROM stego.attempt_counts WHERE counter = 'PinWallet.pin' AND row_id = $1`, walletID)
 	}
 	state := func() (balance, version int64) {
 		t.Helper()
@@ -326,8 +326,8 @@ func TestAttempts(t *testing.T) {
 		setPIN(right)
 	})
 	t.Run("ST-SUP-RP10-LC54-T01 A charge that cannot commit fails the check and answers 503", func(t *testing.T) {
-		e.exec("REVOKE INSERT, UPDATE ON attempt_counts FROM " + e.roles[0])
-		defer e.exec("GRANT INSERT, UPDATE ON attempt_counts TO " + e.roles[0])
+		e.exec("REVOKE INSERT, UPDATE ON stego.attempt_counts FROM " + e.roles[0])
+		defer e.exec("GRANT INSERT, UPDATE ON stego.attempt_counts TO " + e.roles[0])
 		matched, err := withdraw(locked, right)
 		if matched || !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("matched %v, error %v; want false and ErrUnavailable", matched, err)
@@ -343,8 +343,8 @@ func TestAttempts(t *testing.T) {
 		// A new log, so the line of the failed charge of the test before is not held back.
 		statementLog = authz.NewCauseLog(nil)
 		defer func() { rt.logger, statementLog = nil, held }()
-		e.exec("REVOKE INSERT, UPDATE ON attempt_counts FROM " + e.roles[0])
-		defer e.exec("GRANT INSERT, UPDATE ON attempt_counts TO " + e.roles[0])
+		e.exec("REVOKE INSERT, UPDATE ON stego.attempt_counts FROM " + e.roles[0])
+		defer e.exec("GRANT INSERT, UPDATE ON stego.attempt_counts TO " + e.roles[0])
 		if _, err := withdraw(locked, right); !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("a failed charge gave %v, want ErrUnavailable", err)
 		}
@@ -385,8 +385,8 @@ func TestAttempts(t *testing.T) {
 		held := statementLog
 		statementLog = authz.NewCauseLog(func() time.Time { return tick })
 		defer func() { rt.logger, statementLog = nil, held }()
-		e.exec("REVOKE INSERT, UPDATE ON attempt_counts FROM " + e.roles[0])
-		defer e.exec("GRANT INSERT, UPDATE ON attempt_counts TO " + e.roles[0])
+		e.exec("REVOKE INSERT, UPDATE ON stego.attempt_counts FROM " + e.roles[0])
+		defer e.exec("GRANT INSERT, UPDATE ON stego.attempt_counts TO " + e.roles[0])
 		failed := func() []sdklog.Record {
 			var lines []sdklog.Record
 			for _, r := range logs.all() {
@@ -459,8 +459,8 @@ func TestAttempts(t *testing.T) {
 		}
 		key := "action=withdraw,cause=internal,entity=PinWallet"
 		before := failures()
-		e.exec("REVOKE INSERT, UPDATE ON attempt_counts FROM " + e.roles[0])
-		defer e.exec("GRANT INSERT, UPDATE ON attempt_counts TO " + e.roles[0])
+		e.exec("REVOKE INSERT, UPDATE ON stego.attempt_counts FROM " + e.roles[0])
+		defer e.exec("GRANT INSERT, UPDATE ON stego.attempt_counts TO " + e.roles[0])
 		for range 3 {
 			if _, err := withdraw(locked, right); !errors.Is(err, ErrUnavailable) {
 				t.Fatalf("a failed charge gave %v, want ErrUnavailable", err)
@@ -598,7 +598,7 @@ func TestAttempts(t *testing.T) {
 				if _, err := e.admin.ExecContext(e.ctx, `UPDATE pin_wallets SET pin = $2, version = version + 1 WHERE id = $1`, walletID, newHash); err != nil {
 					return idempotency.Response{}, err
 				}
-				e.exec(`DELETE FROM attempt_counts WHERE row_id = '` + walletID + `'`)
+				e.exec(`DELETE FROM stego.attempt_counts WHERE row_id = '` + walletID + `'`)
 				if _, err := r.Update(ctx, w, v); err != nil {
 					return idempotency.Response{}, err
 				}
@@ -796,7 +796,7 @@ func TestAttemptPools(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := hold.ExecContext(e.ctx, `DELETE FROM attempt_counts WHERE row_id = $1`, walletID); err != nil {
+		if _, err := hold.ExecContext(e.ctx, `DELETE FROM stego.attempt_counts WHERE row_id = $1`, walletID); err != nil {
 			t.Fatal(err)
 		}
 		err = check("lock-1", "0000")
@@ -1050,24 +1050,24 @@ func newDecayWallet(t *testing.T, counter *Counter, walletID, right string) deca
 	}
 	w.count = func() int {
 		t.Helper()
-		return e.count(`SELECT coalesce(sum(checks), 0) FROM attempt_counts WHERE counter = 'PinWallet.pin' AND row_id = $1`, walletID)
+		return e.count(`SELECT coalesce(sum(checks), 0) FROM stego.attempt_counts WHERE counter = 'PinWallet.pin' AND row_id = $1`, walletID)
 	}
 	w.failures = func() int {
 		t.Helper()
 		// The checks since the last match or new value: the checks of the windows before and of this one.
-		return e.count(`SELECT coalesce(sum(coalesce(failures, 0) + checks), 0) FROM attempt_counts WHERE counter = 'PinWallet.pin' AND row_id = $1`, walletID)
+		return e.count(`SELECT coalesce(sum(coalesce(failures, 0) + checks), 0) FROM stego.attempt_counts WHERE counter = 'PinWallet.pin' AND row_id = $1`, walletID)
 	}
 	w.chargedAt = func() string {
 		t.Helper()
 		var at sql.NullString
-		if err := e.admin.QueryRowContext(e.ctx, `SELECT charged_at::text FROM attempt_counts WHERE counter = 'PinWallet.pin' AND row_id = $1`, walletID).Scan(&at); err != nil {
+		if err := e.admin.QueryRowContext(e.ctx, `SELECT charged_at::text FROM stego.attempt_counts WHERE counter = 'PinWallet.pin' AND row_id = $1`, walletID).Scan(&at); err != nil {
 			t.Fatal(err)
 		}
 		return at.String
 	}
 	w.age = func(interval string) {
 		t.Helper()
-		e.exec(`UPDATE attempt_counts SET charged_at = pg_catalog.statement_timestamp() - interval '` + interval + `' WHERE row_id = '` + walletID + `'`)
+		e.exec(`UPDATE stego.attempt_counts SET charged_at = pg_catalog.statement_timestamp() - interval '` + interval + `' WHERE row_id = '` + walletID + `'`)
 	}
 	return w
 }
@@ -1118,7 +1118,7 @@ func TestAttemptDecay(t *testing.T) {
 		// A count with no time, as a charge of a release before the decay leaves it, counts as charged now: the row at
 		// its limit stays locked, gets the time of the check, and opens one window after it (security review of PR
 		// #489, L1).
-		w.e.exec(`INSERT INTO attempt_counts (tenant_id, counter, row_id, checks) VALUES ('t1', 'PinWallet.pin', '` + walletID + `', 3)`)
+		w.e.exec(`INSERT INTO stego.attempt_counts (tenant_id, counter, row_id, checks) VALUES ('t1', 'PinWallet.pin', '` + walletID + `', 3)`)
 		if w.check(right) || w.count() != 3 || w.chargedAt() == "" {
 			t.Fatalf("the right PIN on a count of 3 with no time matched, or left the count %d and the time %q; want no match, 3 and a time", w.count(), w.chargedAt())
 		}
@@ -1162,7 +1162,7 @@ func TestAttemptDecay(t *testing.T) {
 			t.Fatal("the right PIN at the cap matched after a day")
 		}
 		// The delete of the count, which a new value and a reset command make at commit, opens the row.
-		w.e.exec(`DELETE FROM attempt_counts WHERE row_id = '` + walletID + `'`)
+		w.e.exec(`DELETE FROM stego.attempt_counts WHERE row_id = '` + walletID + `'`)
 		if !w.check(right) {
 			t.Fatal("the right PIN after the reset gave no match")
 		}
@@ -1173,12 +1173,12 @@ func TestAttemptDecay(t *testing.T) {
 		w := newDecayWallet(t, counter, walletID, right)
 		// A row of failures 18 whose two checks of this window a pod of a release before charged, which raises only
 		// checks: 20 checks since the last match, the cap of the limit 2.
-		w.e.exec(`INSERT INTO attempt_counts (tenant_id, counter, row_id, checks, failures, charged_at) VALUES ('t1', 'PinWallet.pin', '` + walletID + `', 2, 18, pg_catalog.statement_timestamp() - interval '61 seconds')`)
+		w.e.exec(`INSERT INTO stego.attempt_counts (tenant_id, counter, row_id, checks, failures, charged_at) VALUES ('t1', 'PinWallet.pin', '` + walletID + `', 2, 18, pg_catalog.statement_timestamp() - interval '61 seconds')`)
 		if w.check(right) || w.failures() != 20 {
 			t.Fatalf("the right PIN after the window of a row at the cap matched, or left the checks %d, want no match and 20", w.failures())
 		}
 		// Below the cap, the decay keeps the checks of the window before in failures.
-		w.e.exec(`UPDATE attempt_counts SET failures = 10 WHERE row_id = '` + walletID + `'`)
+		w.e.exec(`UPDATE stego.attempt_counts SET failures = 10 WHERE row_id = '` + walletID + `'`)
 		w.age("61 seconds")
 		if w.check("0000") || w.failures() != 13 || w.count() != 1 {
 			t.Fatalf("a wrong PIN after the window left the checks %d and the count %d, want 13 and 1", w.failures(), w.count())
@@ -1314,7 +1314,7 @@ func TestAttemptResets(t *testing.T) {
 		}
 		count := func() int {
 			t.Helper()
-			return e.count(`SELECT coalesce(sum(checks), 0) FROM attempt_counts WHERE counter = 'LockedWallet.pin' AND row_id = $1`, a)
+			return e.count(`SELECT coalesce(sum(checks), 0) FROM stego.attempt_counts WHERE counter = 'LockedWallet.pin' AND row_id = $1`, a)
 		}
 		check("0000")
 		check("0000")
@@ -1327,7 +1327,7 @@ func TestAttemptResets(t *testing.T) {
 		}
 		resets := func() int {
 			t.Helper()
-			return e.count(`SELECT count(*) FROM audit_event WHERE action = 'unlock' AND resource_id = $1`, a)
+			return e.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'unlock' AND resource_id = $1`, a)
 		}
 		// u-2 may unlock b, and may only view a: the reset of a is decided with unlock on a, and denied.
 		if err := call(unlock, "user:u-2", b, reset); !errors.Is(err, ErrNotFound) || count() != 2 || resets() != 0 {
@@ -1362,7 +1362,7 @@ func TestAttemptResets(t *testing.T) {
 			t.Fatalf("the reset of the support desk gave %v, left the count %d, charged %d checks and wrote %d audit rows, want nil, 0, none and 1", err, count(), charges.Load()-before, resets())
 		}
 		var marker string
-		if err := e.admin.QueryRowContext(e.ctx, `SELECT after::text FROM audit_event WHERE action = 'unlock' AND resource_id = $1`, a).Scan(&marker); err != nil || !strings.Contains(marker, `"attempts_reset": "LockedWallet.pin"`) || strings.Contains(marker, right) {
+		if err := e.admin.QueryRowContext(e.ctx, `SELECT after::text FROM stego.audit_event WHERE action = 'unlock' AND resource_id = $1`, a).Scan(&marker); err != nil || !strings.Contains(marker, `"attempts_reset": "LockedWallet.pin"`) || strings.Contains(marker, right) {
 			t.Fatalf("the audit row of the reset holds %q (%v), want the marker attempts_reset LockedWallet.pin and no PIN", marker, err)
 		}
 		// The answer of a reset is the same for a row with no count: it tells nothing of the secret.
@@ -1455,11 +1455,11 @@ func TestAttemptResetsByID(t *testing.T) {
 		}
 		count := func() int {
 			t.Helper()
-			return e.count(`SELECT coalesce(sum(checks), 0) FROM attempt_counts WHERE counter = 'LockedWallet.pin' AND row_id = $1`, a)
+			return e.count(`SELECT coalesce(sum(checks), 0) FROM stego.attempt_counts WHERE counter = 'LockedWallet.pin' AND row_id = $1`, a)
 		}
 		resets := func() int {
 			t.Helper()
-			return e.count(`SELECT count(*) FROM audit_event WHERE action = 'unlock' AND resource_id = $1 AND after::text LIKE '%attempts_reset%'`, a)
+			return e.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'unlock' AND resource_id = $1 AND after::text LIKE '%attempts_reset%'`, a)
 		}
 		byID := func(id string) func(ctx context.Context, h *Handle[testProbe]) error {
 			return func(ctx context.Context, h *Handle[testProbe]) error {
@@ -1686,7 +1686,7 @@ func TestAttemptResetChecks(t *testing.T) {
 		}
 		count := func() int {
 			t.Helper()
-			return e.count(`SELECT coalesce(sum(checks), 0) FROM attempt_counts WHERE counter = 'GuardedWallet.pin' AND row_id = $1`, a)
+			return e.count(`SELECT coalesce(sum(checks), 0) FROM stego.attempt_counts WHERE counter = 'GuardedWallet.pin' AND row_id = $1`, a)
 		}
 		reset := func(ctx context.Context, h *Handle[testProbe], w Loaded[lockedWallet]) error {
 			return ResetAttempts(ctx, h, guardedCounter, w)
@@ -1960,7 +1960,7 @@ func TestAttemptsPurge(t *testing.T) {
 	cmd := e.command("close-wallet", nil, wallets)
 	counts := func(tenantID, rowID string) map[string]int {
 		t.Helper()
-		rows, err := e.admin.QueryContext(e.ctx, `SELECT counter, checks FROM attempt_counts WHERE tenant_id = $1 AND row_id = $2`, tenantID, rowID)
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT counter, checks FROM stego.attempt_counts WHERE tenant_id = $1 AND row_id = $2`, tenantID, rowID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1980,7 +1980,7 @@ func TestAttemptsPurge(t *testing.T) {
 	// charges and a release before leave them (ST-SUP-RP10-LC54).
 	for _, row := range [][3]string{{"t1", "PinWallet.pin", walletID}, {"t1", "PinWallet.pin", otherID}, {"t1", "PinCard.pin", walletID},
 		{"t2", "PinWallet.pin", walletID}} {
-		if _, err := e.admin.ExecContext(e.ctx, `INSERT INTO attempt_counts (tenant_id, counter, row_id, checks, failures) VALUES ($1, $2, $3, 2, 4)`, row[0], row[1], row[2]); err != nil {
+		if _, err := e.admin.ExecContext(e.ctx, `INSERT INTO stego.attempt_counts (tenant_id, counter, row_id, checks, failures) VALUES ($1, $2, $3, 2, 4)`, row[0], row[1], row[2]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2056,7 +2056,7 @@ func TestAttemptsPurge(t *testing.T) {
 	}
 	t.Run("ST-SUP-RP10-LC54-T25 A delete and a create of the same ID in one command cannot carry the stored PIN of a locked row to a count of 0", func(t *testing.T) {
 		// The wallet otherID is locked: its count is at the cap of its failures (FailureCap(3) = 30).
-		if _, err := e.admin.ExecContext(e.ctx, `UPDATE attempt_counts SET checks = 3, failures = 27 WHERE tenant_id = 't1' AND counter = 'PinWallet.pin' AND row_id = $1`, otherID); err != nil {
+		if _, err := e.admin.ExecContext(e.ctx, `UPDATE stego.attempt_counts SET checks = 3, failures = 27 WHERE tenant_id = 't1' AND counter = 'PinWallet.pin' AND row_id = $1`, otherID); err != nil {
 			t.Fatal(err)
 		}
 		before := hash()

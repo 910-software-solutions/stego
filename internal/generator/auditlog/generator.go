@@ -26,13 +26,13 @@ import (
 // audit.sink names another port binding in its place.
 const SinkPort = "audit-sink"
 
-// The tables of the audit runtime (ST-SUP-RP05-LC10), in the schema of the service.
+// The tables of the audit runtime (ST-SUP-RP05-LC10), in the schema of the runtime.
 const (
 	EventsTable      = "audit_event"
 	HeadsTable       = "audit_chain_heads"
 	BoundariesTable  = "audit_anchor_boundaries"
 	CheckpointsTable = "audit_retention_checkpoints"
-	schema           = "public"
+	schema           = "stego"
 )
 
 // MaxRetentionMonths is the longest retention that generation takes, 100 years, so that a huge value is refused here

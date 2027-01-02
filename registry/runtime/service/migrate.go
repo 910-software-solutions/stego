@@ -21,6 +21,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
 	"github.com/910-software-solutions/stego/registry/runtime/command"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
@@ -167,7 +168,7 @@ type Migration struct {
 	// Grants are the GRANT statements of the runtime role, each without its grantee.
 	Grants []string
 	// TenantSchema is the schema of the tenant list stego_tenants, which the tables step makes with the migration
-	// text of the tenant runtime (ST-SUP-RP04-LC07); empty is public.
+	// text of the tenant runtime (ST-SUP-RP04-LC07); empty is stego, the schema of the runtime.
 	TenantSchema string
 	// WorkerLeases are the names of the declared single workers: the audit step makes the row of the lease
 	// stego.worker.<name> of each (ST-SUP-RC35-OC05). Each is a worker name in lower kebab case.
@@ -364,8 +365,9 @@ const (
 // Migrate runs the migration job of a service (tenant.MigrationJob) on one connection, with a time limit
 // (ST-SUP-RP14-LC03). It opens the database with the migration settings through pgconn.OpenOwner and the adapter's
 // connection configuration, and runs, as the owner role and in this order: the read-only ledger check, which
-// refuses a database whose tables this release did not make and writes nothing; WriteSchema, which SpiceDB refuses
-// for a schema that removes what has relationships, so a refused schema leaves the database as it was; the ledger of
+// refuses a database whose tables this release did not make and writes nothing; the schema stego of the shared tables
+// of the runtime (StepRuntimeSchema); WriteSchema, which SpiceDB refuses
+// for a schema that removes what has relationships, so a refused schema leaves each table as it was; the ledger of
 // the adapter and then the tenant list of the tenant runtime (tenant.Migration) in TenantSchema; the foreign key of
 // each owned table to the tenant list that the joined schema manifest names (manifest.Table.TenantKey), added NOT
 // VALID (StepTenantKeys) and then validated (StepTenantKeysValidate); the outbox, audit, idempotency and authorization migrations, each in one transaction, the audit step
@@ -426,9 +428,9 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 		return failed(StepOpen, err)
 	}
 	defer conn.Close()
-	// The owner role runs each step with the search path public, pg_temp, so a name with no schema in a migration
-	// text, such as the key table of the idempotency migration, resolves in public, never in a schema named after
-	// the owner role ("$user") or the login of the job (ST-STD-TXN-R19).
+	// The owner role runs each step with the search path public, pg_temp. Each text names its tables with their
+	// schema. A name with no schema never resolves in a schema named after the owner role ("$user") or the login of the
+	// job (ST-STD-TXN-R19).
 	asOwner := "SET ROLE " + quote(m.OwnerRole) + "; SET search_path = public, pg_temp"
 	step := func(name string, run func() error) error {
 		if stepped != nil {
@@ -477,22 +479,32 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	defer unlock()
 	tenants := plan.tenants
 	guard := schemaGuard{mark: m.ServiceMark, takeOver: s.SpiceDBTakeOver}
-	if err := step(StepLedgerCheck, func() error {
-		if err := m.LedgerCheck(ctx, conn); err != nil {
+	if err := step(StepLedgerCheck, func() error { return m.LedgerCheck(ctx, conn) }); err != nil {
+		return err
+	}
+	// The schema of the runtime, before the first text that names a table of it. holdsRelease reads the table of the
+	// release identity in it, which this step does not make, so the rows of the job itself never count. A database whose
+	// tables still have to move has them in public until the move, which comes after the last check that can refuse the job.
+	move, stored := false, tenants
+	if err := step(StepRuntimeSchema, func() error {
+		var err error
+		if move, err = runtimeSchema(ctx, conn, m, s.MoveTables); err != nil {
 			return err
 		}
-		var err error
-		guard.released, err = holdsRelease(ctx, conn, tenants)
+		if move {
+			stored = "public"
+		}
+		guard.released, err = holdsRelease(ctx, conn, stored)
 		return err
 	}); err != nil {
 		return err
 	}
-	// Before the job changes anything: a release that takes a background job out runs only when the last release of
+	// Before the job changes a table: a release that takes a background job out runs only when the last release of
 	// this environment sends it nothing more and no message of it is open.
 	if m.Parts.Senders != nil {
 		if err := step(StepJobsDrained, func() error {
 			return ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error {
-				retired, err := tenant.Retired(ctx, tx, tenants)
+				retired, err := tenant.Retired(ctx, tx, stored)
 				if err != nil {
 					return err
 				}
@@ -522,11 +534,19 @@ func migrate(parent context.Context, s MigrationSettings, m Migration) error {
 	}); err != nil {
 		return err
 	}
+	if move {
+		if err := step(StepRuntimeSchemaMove, func() error { return moveRuntimeSchema(ctx, conn, m) }); err != nil {
+			return err
+		}
+	}
 	if err := step(StepTables, func() error {
 		if _, err := conn.ExecContext(ctx, asOwner); err != nil {
 			return err
 		}
 		if err := m.Ledger(ctx, conn); err != nil {
+			return err
+		}
+		if err := ownerStep(ctx, conn, m.OwnerRole, func(tx *sql.Tx) error { return recordRuntimeSchema(ctx, tx) }); err != nil {
 			return err
 		}
 		// The tenant list is the same for every service, and its text runs again on a database that it made
@@ -945,17 +965,17 @@ var betweenSequenceReads func()
 // jobs run (ST-SUP-RP14-LC04), with SELECT and UPDATE on the table for the runtime role, the role of the lease
 // client; the table belongs to no tenant. Each statement runs again with no error on a database that it made.
 func controllerLease(runtimeRole string, workers, seals []string) string {
-	text := lease.LeasesTable + ";\nINSERT INTO public.leases (name) VALUES ('" + ControllerLease + "') ON CONFLICT (name) DO NOTHING;\n"
+	text := lease.LeasesTable + ";\nINSERT INTO stego.leases (name) VALUES ('" + ControllerLease + "') ON CONFLICT (name) DO NOTHING;\n"
 	// The lease of each single worker (ST-SUP-RC35-OC05); Migrate checked each name against workerName.
 	for _, name := range workers {
-		text += "INSERT INTO public.leases (name) VALUES ('" + WorkerLeasePrefix + name + "') ON CONFLICT (name) DO NOTHING;\n"
+		text += "INSERT INTO stego.leases (name) VALUES ('" + WorkerLeasePrefix + name + "') ON CONFLICT (name) DO NOTHING;\n"
 	}
 	// The backfill lease of each open seal change, under which the seal job of the controller runs
 	// (ST-SUP-RP10-LC50); Migrate checked each change ID against workerName.
 	for _, change := range seals {
-		text += "INSERT INTO public.leases (name) VALUES ('" + BackfillLeaseName(change) + "') ON CONFLICT (name) DO NOTHING;\n"
+		text += "INSERT INTO stego.leases (name) VALUES ('" + BackfillLeaseName(change) + "') ON CONFLICT (name) DO NOTHING;\n"
 	}
-	return text + "GRANT SELECT, UPDATE ON TABLE public.leases TO " + quote(runtimeRole) + ";\n"
+	return text + "GRANT SELECT, UPDATE ON TABLE stego.leases TO " + quote(runtimeRole) + ";\n"
 }
 
 // workerName is the form of a declared worker name: lower kebab case, at most 63 characters (ST-DECL-INV65).
@@ -1241,7 +1261,7 @@ func maintainAudit(ctx context.Context, conn *sql.Conn, owner string) error {
 		var more bool
 		if err := ownerStep(ctx, conn, owner, func(tx *sql.Tx) error {
 			// By its schema, so no function of the same name earlier on the search path runs in its place.
-			return tx.QueryRowContext(ctx, "SELECT step_left FROM public."+audit.MaintainFunction+"()").Scan(&more)
+			return tx.QueryRowContext(ctx, "SELECT step_left FROM "+audit.RecordSchema+"."+audit.MaintainFunction+"()").Scan(&more)
 		}); err != nil {
 			return err
 		}
@@ -1339,12 +1359,12 @@ func dropUnserved(ctx context.Context, conn *sql.Conn, owner, feature string, dr
 func quote(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 
 // CopyBackfills gives the backfill of each copy, the batch of a retype at expand, over the tenant list stego_tenants
-// in tenantSchema (empty is public), with the default batch settings of the lease runtime, a pause of
-// BackfillPause between batches, and the validation of the completeness CHECK of each before it is marked complete
+// in tenantSchema (empty is stego, the schema of the runtime), with the default batch settings of the lease runtime,
+// a pause of BackfillPause between batches, and the validation of the completeness CHECK of each before it is marked complete
 // (decision on ST-SUP-Q120 (c), orchestrator under the owner's delegation, 2026-11-14).
 func CopyBackfills(copies []lease.Copy, tenantSchema string) ([]Backfill, error) {
 	if tenantSchema == "" {
-		tenantSchema = "public"
+		tenantSchema = runtimeschema.Schema
 	}
 	var out []Backfill
 	for _, c := range copies {

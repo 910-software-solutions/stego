@@ -50,6 +50,8 @@ func TestReadAuditCode(t *testing.T) {
 			t.Fatalf("the read whose decision fails gave %v, want ErrUndecided", err)
 		}
 		rows, err := e.admin.QueryContext(context.Background(), "SELECT resource_id, outcome, error_code, coalesce(after::text, '') FROM "+
+			audit.RecordSchema+
+			"."+
 			audit.EventsTable+" WHERE action = 'read' ORDER BY seq")
 		if err != nil {
 			t.Fatal(err)
@@ -81,7 +83,7 @@ func TestReadAuditCode(t *testing.T) {
 		}
 		// The card value holds #, which no hex, base64 or UUID text of a random row value can hold, so only a leak of
 		// the value matches.
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE row_to_json("+audit.EventsTable+")::text LIKE '%down%' OR row_to_json("+audit.EventsTable+")::text LIKE '%#18#%'"); n != 0 {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE row_to_json("+audit.EventsTable+")::text LIKE '%down%' OR row_to_json("+audit.EventsTable+")::text LIKE '%#18#%'"); n != 0 {
 			t.Fatalf("%d audit rows hold the error text or the row data", n)
 		}
 		// A list page whose batch decision fails writes a failed read row for each row of personal data it read.
@@ -97,7 +99,7 @@ func TestReadAuditCode(t *testing.T) {
 			}); err == nil {
 			t.Fatal("the list whose decision fails gave a result")
 		}
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE action = 'read' AND operation = 'list-charges' AND outcome = 'failed' AND error_code = $1", audit.ErrorCodeUndecided); n != 2 {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE action = 'read' AND operation = 'list-charges' AND outcome = 'failed' AND error_code = $1", audit.ErrorCodeUndecided); n != 2 {
 			t.Fatalf("the failed list wrote %d failed read rows, want one for each of the 2 rows", n)
 		}
 		if _, err := e.writer.RecordRead(context.Background(), e.auditDB, mustTenant(t, "t1"), audit.Event{ActorID: "user:u-7",
@@ -196,7 +198,7 @@ func readPeople(t *testing.T, rt *Runtime, people *Entity[Person], name string, 
 // readStates gives the after state of each read audit row of the operation, by resource ID.
 func readStates(t *testing.T, e *env, operation string) map[string]map[string]any {
 	t.Helper()
-	rows, err := e.admin.QueryContext(context.Background(), "SELECT resource_id, after::text FROM "+audit.EventsTable+
+	rows, err := e.admin.QueryContext(context.Background(), "SELECT resource_id, after::text FROM "+audit.RecordSchema+"."+audit.EventsTable+
 		" WHERE action = 'read' AND operation = $1 ORDER BY seq", operation)
 	if err != nil {
 		t.Fatal(err)
@@ -266,7 +268,7 @@ func TestReadAuditTypes(t *testing.T) {
 				}
 			}
 		}
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE row_to_json("+audit.EventsTable+")::text LIKE '%#11@%' OR row_to_json("+audit.EventsTable+")::text LIKE '%#22@%'"); n != 0 {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE row_to_json("+audit.EventsTable+")::text LIKE '%#11@%' OR row_to_json("+audit.EventsTable+")::text LIKE '%#22@%'"); n != 0 {
 			t.Fatalf("%d audit rows hold a pii value", n)
 		}
 	})
@@ -365,7 +367,7 @@ func TestReadAuditTypes(t *testing.T) {
 		if !errors.Is(err, errAudit) || strings.Contains(err.Error(), "#11") || strings.Contains(err.Error(), "p-1") {
 			t.Fatalf("the read gave the error %q, want a read audit error that holds no value and no ID", err)
 		}
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE action = 'read'"); n != 0 {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE action = 'read'"); n != 0 {
 			t.Fatalf("the failed read wrote %d read rows, want none", n)
 		}
 		// A fill that does not return the error of its Get or List still gives no result: the failed conversion
@@ -395,7 +397,7 @@ func TestReadAuditTypes(t *testing.T) {
 					name, got, err)
 			}
 		}
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE action = 'read'"); n != 0 {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE action = 'read'"); n != 0 {
 			t.Fatalf("the failed reads wrote %d read rows, want none", n)
 		}
 	})

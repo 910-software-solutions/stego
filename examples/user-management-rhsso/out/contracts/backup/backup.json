@@ -2,46 +2,6 @@
   "format": 1,
   "objects": [
     {
-      "component": "audit-log",
-      "object": {
-        "schema": "public",
-        "name": "audit_anchor_boundaries",
-        "kind": "table"
-      }
-    },
-    {
-      "component": "audit-log",
-      "object": {
-        "schema": "public",
-        "name": "audit_chain_heads",
-        "kind": "table"
-      }
-    },
-    {
-      "component": "audit-log",
-      "object": {
-        "schema": "public",
-        "name": "audit_event",
-        "kind": "table"
-      }
-    },
-    {
-      "component": "audit-log",
-      "object": {
-        "schema": "public",
-        "name": "audit_maintain",
-        "kind": "function"
-      }
-    },
-    {
-      "component": "audit-log",
-      "object": {
-        "schema": "public",
-        "name": "audit_retention_checkpoints",
-        "kind": "table"
-      }
-    },
-    {
       "component": "postgres-adapter",
       "object": {
         "schema": "public",
@@ -62,6 +22,46 @@
       "object": {
         "schema": "public",
         "name": "users",
+        "kind": "table"
+      }
+    },
+    {
+      "component": "audit-log",
+      "object": {
+        "schema": "stego",
+        "name": "audit_anchor_boundaries",
+        "kind": "table"
+      }
+    },
+    {
+      "component": "audit-log",
+      "object": {
+        "schema": "stego",
+        "name": "audit_chain_heads",
+        "kind": "table"
+      }
+    },
+    {
+      "component": "audit-log",
+      "object": {
+        "schema": "stego",
+        "name": "audit_event",
+        "kind": "table"
+      }
+    },
+    {
+      "component": "audit-log",
+      "object": {
+        "schema": "stego",
+        "name": "audit_maintain",
+        "kind": "function"
+      }
+    },
+    {
+      "component": "audit-log",
+      "object": {
+        "schema": "stego",
+        "name": "audit_retention_checkpoints",
         "kind": "table"
       }
     },

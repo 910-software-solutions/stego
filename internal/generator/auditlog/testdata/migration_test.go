@@ -97,9 +97,9 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setup := ddl + lease.LeasesTable + `;
-INSERT INTO leases (name) VALUES ('` + leaseName + `');
-GRANT SELECT, UPDATE ON leases TO ` + runtimeRole + `;`
+	setup := "CREATE SCHEMA stego;\n" + ddl + lease.LeasesTable + `;
+INSERT INTO stego.leases (name) VALUES ('` + leaseName + `');
+GRANT SELECT, UPDATE ON stego.leases TO ` + runtimeRole + `;`
 	if _, err := f.owner.ExecContext(ctx, setup); err != nil {
 		t.Fatalf("apply the emitted migration: %v", err)
 	}
@@ -251,7 +251,7 @@ func (f *fixture) rows(id string) int64 {
 	f.t.Helper()
 	var n int64
 	if err := f.inTx(f.owner, id, func(tx *sql.Tx) error {
-		return tx.QueryRowContext(f.ctx, "SELECT count(*) FROM audit_event").Scan(&n)
+		return tx.QueryRowContext(f.ctx, "SELECT count(*) FROM stego.audit_event").Scan(&n)
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestMigration(t *testing.T) {
 		// The service declares three entities; there is still one audit table.
 		var tables int
 		if err := f.owner.QueryRowContext(f.ctx, `SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
- WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND NOT c.relispartition
+ WHERE n.nspname IN ('public', 'stego') AND c.relkind IN ('r', 'p') AND NOT c.relispartition
    AND c.relname NOT IN ('audit_chain_heads', 'audit_anchor_boundaries', 'audit_retention_checkpoints', 'leases')`).Scan(&tables); err != nil {
 			t.Fatal(err)
 		}
@@ -276,14 +276,14 @@ func TestMigration(t *testing.T) {
 		var strategy, column string
 		if err := f.owner.QueryRowContext(f.ctx, `SELECT p.partstrat::text, a.attname FROM pg_partitioned_table p
  JOIN pg_attribute a ON a.attrelid = p.partrelid AND a.attnum = p.partattrs[0]
- WHERE p.partrelid = 'public.audit_event'::regclass`).Scan(&strategy, &column); err != nil {
+ WHERE p.partrelid = 'stego.audit_event'::regclass`).Scan(&strategy, &column); err != nil {
 			t.Fatalf("audit_event is not a partitioned table: %v", err)
 		}
 		if strategy != "r" || column != "recorded_at" {
 			t.Fatalf("audit_event is partitioned by %s on %s, want RANGE on recorded_at", strategy, column)
 		}
 		rows, err := f.owner.QueryContext(f.ctx, `SELECT pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i
- JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'public.audit_event'::regclass`)
+ JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = 'stego.audit_event'::regclass`)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -318,10 +318,10 @@ func TestMigration(t *testing.T) {
 		f.change(f.writer(), "t1", "c1", nil, map[string]any{"plan": "free"})
 		err := f.inTx(f.runtime, "t1", func(tx *sql.Tx) error {
 			var n int
-			if err := tx.QueryRowContext(f.ctx, "SELECT count(*) FROM audit_event").Scan(&n); err != nil {
+			if err := tx.QueryRowContext(f.ctx, "SELECT count(*) FROM stego.audit_event").Scan(&n); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(f.ctx, `INSERT INTO audit_event (tenant_id, seq, id, occurred_at, recorded_at, actor_id,
+			_, err := tx.ExecContext(f.ctx, `INSERT INTO stego.audit_event (tenant_id, seq, id, occurred_at, recorded_at, actor_id,
  actor_kind, actor_ip, user_agent, action, resource_type, resource_id, outcome, error_code, request_id, trace_id,
  span_id, idempotency_key, service, service_version, declaration_version, prev_hash, hash)
  VALUES ('t1', 99, gen_random_uuid(), now(), now(), 'u1', 'user', '', '', 'create', 'Customer', 'c9', 'ok', '', '',
@@ -331,7 +331,7 @@ func TestMigration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SELECT and INSERT as the runtime role: %v", err)
 		}
-		for _, q := range []string{"UPDATE audit_event SET action = 'x'", "DELETE FROM audit_event", "TRUNCATE audit_event"} {
+		for _, q := range []string{"UPDATE stego.audit_event SET action = 'x'", "DELETE FROM stego.audit_event", "TRUNCATE stego.audit_event"} {
 			if text := f.rejected(f.runtime, q); !strings.Contains(text, "permission denied") {
 				t.Errorf("%s as the runtime role: %s, want a permission error", q, text)
 			}
@@ -342,14 +342,14 @@ func TestMigration(t *testing.T) {
 		f := newFixture(t)
 		f.change(f.writer(), "t1", "c1", nil, map[string]any{"plan": "free"})
 		before := f.rows("t1")
-		for _, q := range []string{"UPDATE audit_event SET action = 'x'", "DELETE FROM audit_event", "TRUNCATE audit_event"} {
+		for _, q := range []string{"UPDATE stego.audit_event SET action = 'x'", "DELETE FROM stego.audit_event", "TRUNCATE stego.audit_event"} {
 			if text := f.rejected(f.owner, q); !strings.Contains(text, "the audit table rejects") {
 				t.Errorf("%s as the owner role: %s, want the error of the trigger", q, text)
 			}
 		}
 		var action string
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT action FROM audit_event WHERE resource_id = 'c1'").Scan(&action)
+			return tx.QueryRowContext(f.ctx, "SELECT action FROM stego.audit_event WHERE resource_id = 'c1'").Scan(&action)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +367,7 @@ func TestMigration(t *testing.T) {
 		var tenants []string
 		err := f.inTx(f.runtime, "t1", func(tx *sql.Tx) error {
 			for _, table := range []string{"audit_event", "audit_chain_heads"} {
-				rows, err := tx.QueryContext(f.ctx, "SELECT tenant_id FROM "+table)
+				rows, err := tx.QueryContext(f.ctx, "SELECT tenant_id FROM stego."+table)
 				if err != nil {
 					return err
 				}

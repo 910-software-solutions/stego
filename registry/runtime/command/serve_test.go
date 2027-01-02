@@ -146,7 +146,7 @@ func TestServe(t *testing.T) {
 		}
 		lastAudit := func() (outcome, code string) {
 			t.Helper()
-			if err := e.admin.QueryRowContext(e.ctx, `SELECT outcome, coalesce(error_code, '') FROM audit_event
+			if err := e.admin.QueryRowContext(e.ctx, `SELECT outcome, coalesce(error_code, '') FROM stego.audit_event
  WHERE tenant_id = 't1' AND action = 'reserve' ORDER BY seq DESC LIMIT 1`).Scan(&outcome, &code); err != nil {
 				t.Fatal(err)
 			}
@@ -397,7 +397,7 @@ func TestServeHelpers(t *testing.T) {
 		}
 		var outcome, code, resource string
 		if err := e.admin.QueryRowContext(e.ctx, `SELECT outcome, coalesce(error_code, ''), resource_type || ':' || resource_id
- FROM audit_event WHERE tenant_id = 't1' AND action = 'reserve' ORDER BY seq DESC LIMIT 1`).Scan(&outcome, &code, &resource); err != nil {
+ FROM stego.audit_event WHERE tenant_id = 't1' AND action = 'reserve' ORDER BY seq DESC LIMIT 1`).Scan(&outcome, &code, &resource); err != nil {
 			t.Fatal(err)
 		}
 		if e.auditRows("t1", "reserve") != before+1 || outcome != "failed" || code != audit.ErrorCodeCommitOutcomeUnknown || resource != "order:o9" {

@@ -16,7 +16,7 @@ import (
 func (f *rolesFixture) shared(t *testing.T, sub, row string, member bool) {
 	t.Helper()
 	account := accounttest.ID(memberIssuer, sub)
-	if _, err := f.env.admin.ExecContext(f.ctx, "INSERT INTO stego_shares (tenant_id, entity, row_id, person, relation, member, invitation_id) VALUES ($1, 'ent-order', $2, $3, 'viewer', $4, gen_random_uuid())",
+	if _, err := f.env.admin.ExecContext(f.ctx, "INSERT INTO stego.stego_shares (tenant_id, entity, row_id, person, relation, member, invitation_id) VALUES ($1, 'ent-order', $2, $3, 'viewer', $4, gen_random_uuid())",
 		team, row, "user:"+account, member); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestSharesFollow(t *testing.T) {
 		if got := f.viewers(t, "o1"); got != "user:dan" {
 			t.Errorf("after the change of the administrators the viewers are %q", got)
 		}
-		if n := f.count("SELECT count(*) FROM stego_shares"); n != 1 {
+		if n := f.count("SELECT count(*) FROM stego.stego_shares"); n != 1 {
 			t.Errorf("%d shares stay, want that of dan", n)
 		}
 	})
@@ -93,9 +93,9 @@ func TestSharesFollow(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC12-T09 A Retire deletes the shares of the tenant and its invitations to a row", func(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		f.shared(t, "bob", "o1", false)
-		f.exec("INSERT INTO stego_share_invitations (invitation_id, tenant_id, digest, entity, row_id, relation, inviter, expires_at) VALUES (gen_random_uuid(), '" + team + "', sha256('x'), 'ent-order', 'o1', 'viewer', 'user:a', now() + interval '1 hour')")
+		f.exec("INSERT INTO stego.stego_share_invitations (invitation_id, tenant_id, digest, entity, row_id, relation, inviter, expires_at) VALUES (gen_random_uuid(), '" + team + "', sha256('x'), 'ent-order', 'o1', 'viewer', 'user:a', now() + interval '1 hour')")
 		f.want(t, http.StatusOK, "", "op", "POST /stego/tenants/"+team+"/retire", "r-1", "")
-		if n := f.count("SELECT (SELECT count(*) FROM stego_shares) + (SELECT count(*) FROM stego_share_invitations)"); n != 0 {
+		if n := f.count("SELECT (SELECT count(*) FROM stego.stego_shares) + (SELECT count(*) FROM stego.stego_share_invitations)"); n != 0 {
 			t.Errorf("the retired tenant keeps %d shares and invitations", n)
 		}
 	})
@@ -105,12 +105,12 @@ func TestSharesFollow(t *testing.T) {
 		f.exec("INSERT INTO orders (tenant_id, id, status) VALUES ('team', 'o1', 'open'), ('team', 'o2', 'old'), ('team', 'o3', 'old'), ('team', 'o4', 'open')")
 		for _, row := range []string{"o1", "o2", "o3", "o4"} {
 			f.shared(t, "bob", row, false)
-			f.exec("INSERT INTO stego_share_invitations (invitation_id, tenant_id, digest, entity, row_id, relation, inviter, expires_at) VALUES (gen_random_uuid(), 'team', sha256('" + row + "'), 'ent-order', '" + row + "', 'viewer', 'user:a', now() + interval '1 hour')")
+			f.exec("INSERT INTO stego.stego_share_invitations (invitation_id, tenant_id, digest, entity, row_id, relation, inviter, expires_at) VALUES (gen_random_uuid(), 'team', sha256('" + row + "'), 'ent-order', '" + row + "', 'viewer', 'user:a', now() + interval '1 hour')")
 		}
 		s := f.orders.spec
 		s.Name, s.LockAtMost, s.DeleteRows = "SharedOrder", 10, "DELETE FROM orders WHERE tenant_id = $1 AND id = ANY($2)"
 		var err error
-		if s.EndShares, err = tenant.EndSharesOf("public", "ent-order"); err != nil {
+		if s.EndShares, err = tenant.EndSharesOf("stego", "ent-order"); err != nil {
 			t.Fatal(err)
 		}
 		orders, err := NewEntity(s)
@@ -129,7 +129,7 @@ func TestSharesFollow(t *testing.T) {
 		cmd := f.command("clear", func(s *CommandSpec[testProbe]) { s.Lists = []AnyList{old} }, orders)
 		left := func() string {
 			var text string
-			if err := f.env.admin.QueryRowContext(f.ctx, "SELECT coalesce(string_agg(row_id, ' ' ORDER BY row_id), '') || '|' || (SELECT coalesce(string_agg(row_id, ' ' ORDER BY row_id), '') FROM stego_share_invitations) FROM stego_shares").Scan(&text); err != nil {
+			if err := f.env.admin.QueryRowContext(f.ctx, "SELECT coalesce(string_agg(row_id, ' ' ORDER BY row_id), '') || '|' || (SELECT coalesce(string_agg(row_id, ' ' ORDER BY row_id), '') FROM stego.stego_share_invitations) FROM stego.stego_shares").Scan(&text); err != nil {
 				t.Fatal(err)
 			}
 			return text
@@ -154,10 +154,10 @@ func TestSharesFollow(t *testing.T) {
 		// Each guest who loses a share with the row gets none of their stored answers again, and a member keeps theirs.
 		bob := accounttest.ID(memberIssuer, "bob")
 		stored := func(principal string) int {
-			return f.count("SELECT response_code FROM idempotency_keys WHERE key = 'old' AND principal_id = '" + principal + "'")
+			return f.count("SELECT response_code FROM stego.idempotency_keys WHERE key = 'old' AND principal_id = '" + principal + "'")
 		}
 		for _, principal := range []string{"guest:" + bob, "user:" + bob, "guest:" + accounttest.ID(memberIssuer, "cid")} {
-			f.exec("INSERT INTO idempotency_keys (tenant_id, principal_id, key, fingerprint, status, response_code, response_headers, response_body, locked_at, expires_at) VALUES ('team', '" + principal +
+			f.exec("INSERT INTO stego.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, response_code, response_headers, response_body, locked_at, expires_at) VALUES ('team', '" + principal +
 				"', 'old', 'f', 'completed', 201, '{}', 'a row', now(), now() + interval '1 hour')")
 		}
 		if _, err := f.runOn(rt, cmd, f.env.request(team, by, "k-5", `{}`), fillOf(one(failed))); err == nil || stored("guest:"+bob) != 201 {

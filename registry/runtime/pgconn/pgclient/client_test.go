@@ -326,13 +326,13 @@ func TestVerifiedReadAgainstPostgres(t *testing.T) {
 		if err := ReadRow(context.Background(), o, "SHOW default_transaction_read_only", nil, &text); err != nil || text != "on" {
 			t.Fatal("not read-only", err, text)
 		}
-		err := ReadRow(context.Background(), o, "CREATE TABLE public.stego_read_must_not_write(id int)", nil, &text)
+		err := ReadRow(context.Background(), o, "CREATE TABLE stego.stego_read_must_not_write(id int)", nil, &text)
 		var failure *Error
 		if !errors.As(err, &failure) || failure.SQLState != "25006" {
 			t.Fatal("write was not rejected as read-only", err)
 		}
 		var absent bool
-		if err := ReadRow(context.Background(), o, "SELECT to_regclass('public.stego_read_must_not_write') IS NULL", nil, &absent); err != nil || !absent {
+		if err := ReadRow(context.Background(), o, "SELECT to_regclass('stego.stego_read_must_not_write') IS NULL", nil, &absent); err != nil || !absent {
 			t.Fatal("read changed database state", err)
 		}
 		if err := ReadRow(context.Background(), o, "SELECT repeat('x',70000)", nil, &text); err == nil {

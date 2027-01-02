@@ -58,8 +58,12 @@ const RevocationRoute = "GET /authz/revocations/{id}"
 // RevocationOperation is the name of the revocation status operation in the operation-to-permission table.
 const RevocationOperation = "revocation-status"
 
-// databaseSchema is the SQL schema of the protected tables and of the authorization tables.
-const databaseSchema = "public"
+// databaseSchema is the SQL schema of the authorization tables, the schema of the runtime, and entitySchema that of the
+// protected tables.
+const (
+	databaseSchema = "stego"
+	entitySchema   = "public"
+)
 
 // Generator is the generator of the spicedb-authz component.
 type Generator struct{}
@@ -491,7 +495,7 @@ func goText(text string) string {
 }
 
 // render writes the source of the authorization wiring package.
-// tokenStatements gives the statements of the migration for the protected table table in databaseSchema: the one
+// tokenStatements gives the statements of the migration for the protected table table in entitySchema: the one
 // that adds authz_token when the catalog does not hold it, and the start of the grant of the worker role, which the
 // emitted code ends with the quoted role. The table name is a quoted identifier (sqlIdentifier), and in the regclass
 // literal a string literal of it (sqlString), so no name can end either (review of PR #292, L1). The column is added
@@ -505,7 +509,7 @@ func tokenStatements(table string) (column, grant string, err error) {
 	if strings.Contains(table, "$") {
 		return "", "", fmt.Errorf("spicedb-authz: the table name %q holds a $, which could end the dollar quote $authz$ of the migration", table)
 	}
-	name := databaseSchema + "." + sqlIdentifier(table)
+	name := entitySchema + "." + sqlIdentifier(table)
 	column = "DO $authz$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = " + sqlString(name) +
 		"::regclass AND attname = " + sqlString(TokenColumn) + " AND NOT attisdropped) THEN ALTER TABLE " + name +
 		" ADD COLUMN IF NOT EXISTS " + TokenColumn + " text NOT NULL DEFAULT '' CHECK (octet_length(" + TokenColumn + ") <= 4096); END IF; END $authz$;\n"
@@ -563,8 +567,10 @@ func render(p plan) []byte {
 		fmt.Fprintf(&b, "{ResourceType: %q, Name: %q}", r.ResourceType, r.Name)
 	}
 	b.WriteString("}\n\n")
-	b.WriteString("// DatabaseSchema is the SQL schema of the protected tables and of the authorization tables.\n")
+	b.WriteString("// DatabaseSchema is the SQL schema of the authorization tables.\n")
 	fmt.Fprintf(&b, "const DatabaseSchema = %q\n\n", databaseSchema)
+	b.WriteString("// EntitySchema is the SQL schema of the protected tables.\n")
+	fmt.Fprintf(&b, "const EntitySchema = %q\n\n", entitySchema)
 	b.WriteString("// RelayName is the name of the relay's service account, service_account:<RelayName> (ST-SUP-RP06-LC07).\n")
 	fmt.Fprintf(&b, "const RelayName = %q\n\n", p.RelayName)
 	fmt.Fprintf(&b, "// AlertBound is the delivery alert bound of a revocation, the component setting alert_bound: %s\n// (ST-SUP-RP06-LC16).\n", p.AlertBound)
@@ -596,7 +602,7 @@ func render(p plan) []byte {
 	b.WriteString("// Owners maps each protected resource type to the table of its rows, whose authz_token holds the token of the\n// row's last tuple write; the relay stores it there (ST-SUP-RC29-OC06).\n")
 	b.WriteString("var Owners = map[string]stegoauthz.Owner{\n")
 	for _, e := range p.Entities {
-		fmt.Fprintf(&b, "\t%q: {Schema: DatabaseSchema, Table: %q, Key: \"id\"},\n", e.ResourceType, e.Table)
+		fmt.Fprintf(&b, "\t%q: {Schema: EntitySchema, Table: %q, Key: \"id\"},\n", e.ResourceType, e.Table)
 	}
 	b.WriteString("}\n\n")
 

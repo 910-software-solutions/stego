@@ -26,8 +26,8 @@ func newRetiringService(t *testing.T) *parkedService {
 	if err := Migrate(ctx, MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1'), ('t2'), ('t3');
-		INSERT INTO public.stego_tenants (tenant_id, retired_at) VALUES ('gone', now())`); err != nil {
+	if _, err := f.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'), ('t2'), ('t3');
+		INSERT INTO stego.stego_tenants (tenant_id, retired_at) VALUES ('gone', now())`); err != nil {
 		t.Fatal(err)
 	}
 	// The operator and the other person have an account, and belong to no tenant.
@@ -71,7 +71,7 @@ func newRetiringService(t *testing.T) *parkedService {
 		KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
 		CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}
 	declared := parts(nil, nil)
-	declared.Workers.TenantSchema = "public"
+	declared.Workers.TenantSchema = "stego"
 	declared.Destinations = []outbox.Rules{{Name: "billing", MustLand: true, Idempotent: true}, {Name: "orders", MustLand: true, Idempotent: true}, {Name: "loose"}}
 	route := "POST " + parkedBase + TenantsPath
 	declared.Provisioning = &Provisioning{ResourceType: "service", Provision: "create_order", Retire: "create_order", AdminRelation: "admin", ProvisionRoute: route,

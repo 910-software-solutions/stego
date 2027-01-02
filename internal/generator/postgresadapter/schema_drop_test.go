@@ -123,9 +123,9 @@ func TestDropSteps(t *testing.T) {
 		// (decision ST-SUP-Q216 (a)); the body before it is the body of an adapter before that delete, whose digest
 		// the ledger accepts as an earlier digest of the step.
 		purge := func(where string) string {
-			return "DO $purge$ DECLARE t text; BEGIN IF pg_catalog.to_regclass('public.attempt_counts') IS NULL OR pg_catalog.to_regclass('public.stego_tenants') IS NULL THEN RETURN; END IF; " +
-				"FOR t IN SELECT s.tenant_id FROM public.stego_tenants s ORDER BY s.tenant_id COLLATE \"C\" LOOP PERFORM pg_catalog.set_config('app.tenant', t, true); " +
-				"DELETE FROM public.attempt_counts WHERE tenant_id = t AND " + where + "; END LOOP; PERFORM pg_catalog.set_config('app.tenant', '', true); END $purge$;\n"
+			return "DO $purge$ DECLARE t text; BEGIN IF pg_catalog.to_regclass('stego.attempt_counts') IS NULL OR pg_catalog.to_regclass('stego.stego_tenants') IS NULL THEN RETURN; END IF; " +
+				"FOR t IN SELECT s.tenant_id FROM stego.stego_tenants s ORDER BY s.tenant_id COLLATE \"C\" LOOP PERFORM pg_catalog.set_config('app.tenant', t, true); " +
+				"DELETE FROM stego.attempt_counts WHERE tenant_id = t AND " + where + "; END LOOP; PERFORM pg_catalog.set_config('app.tenant', '', true); END $purge$;\n"
 		}
 		migrate := generated(t, contractFiles, "dropc/migrate.go")
 		for file, before := range map[string][2]string{
@@ -138,8 +138,10 @@ func TestDropSteps(t *testing.T) {
 				t.Errorf("%s.sql is\n%s\nwant\n%s", file, got, want)
 			}
 			sum := sha256.Sum256([]byte(before[0]))
-			if want := fmt.Sprintf("RegisterEarlierDigests(%q, %q)", file, hex.EncodeToString(sum[:])); !strings.Contains(migrate, want) {
-				t.Errorf("migrate.go of the contract does not register the digest of the body before the delete of the counts: %s", want)
+			// Each release before the schema stego had the counts and the tenant list in public.
+			public := sha256.Sum256([]byte(before[0] + strings.NewReplacer("stego.attempt_counts", "public.attempt_counts", "stego.stego_tenants", "public.stego_tenants").Replace(purge(before[1]))))
+			if want := fmt.Sprintf("RegisterEarlierDigests(%q, %q, %q)", file, hex.EncodeToString(sum[:]), hex.EncodeToString(public[:])); !strings.Contains(migrate, want) {
+				t.Errorf("migrate.go of the contract does not register the digests of the body before the delete of the counts and of the body with the counts in public: %s", want)
 			}
 		}
 		for _, want := range []string{

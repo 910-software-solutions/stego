@@ -461,6 +461,8 @@ archetype does not have the change.
 | 3.367.0 | 1.367.0 | 1.367.0 | **Breaking.** A person is an ID, never an e-mail address (ST-SUP-Q354). `created_by` and `updated_by` get the permanent ID of the account, and only a field with `value_from` gets it: `caller_id` for who made the row, and the new `last_caller_id` for who wrote it last. Before, STEGO filled a field of one of these two names with the verified e-mail address of the caller. Checking refuses a field of one of these names that has neither `value_from` nor `writable: never`, and `stego compat` refuses `value_from` on a field that has rows. | For a service that declares `created_by` or `updated_by`: see [Name people by ID](#name-people-by-id). None for other services. |
 | 3.367.0 | 1.367.0 | 1.367.0 | A gRPC process and a controller wait at their start, alive and not ready, while an outage that ends by itself lasts, such as a database that restarts; before, they stopped and Kubernetes started them again. A process that stops writes one line with the stage and the fault. The startup probe of a gRPC process asks `/livez`, so a process that waits is not restarted. | No change of the declaration is needed. `Open` of a gRPC process and the callback of a controller can run more than once: close what they opened when they return an error, and return the error of the database or the network as it is, or wrap it with `%w`. An alert on restarts does not see such an outage now: watch the readiness too. See [A start that waits and a start that stops](delivery.md#a-start-that-waits-and-a-start-that-stops). |
 | 3.367.0 | 1.367.0 | 1.367.0 | An administrator of a tenant can stop and allow the sharing with guests, with two new routes, `GET` and `POST /stego/guest-sharing` (ST-SUP-RC27-OC43). `tenancy.guests.new_tenants` says how a new tenant starts. The migration job stores a choice for each tenant, and a tenant that has a share or an open invitation allows guests. The worker role gets the right to ask whether its tenant allows guests. A service that does not declare guests does not change. | None, when new tenants may have guests. Else write `new_tenants: not_allowed`. Show the choice to your administrators only when each replica and each worker runs the new release: until then a worker of before does not ask for it. See [Let a company forbid guests](guests.md#let-a-company-forbid-guests). |
+| 3.368.0 | 1.368.0 | 1.368.0 | Runtime v0.273.0. It holds each change of 3.367.0 too. The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` v0.273.0 at h1:tvqgTxYvDv+Xw3jwl1wRnta4ztNZr/Q2agRUhcCgZkI=. The packages audit, authz, command, idempotency, lease, ledger, manifest, pgconn, service and tenant of the runtime change. The components audit-log 1.4.0, command 1.44.0, ledger 0.3.0, postgres-adapter 7.5.0 and spicedb-authz 1.14.0 go with it. | Do the action of the row below, then run `stego apply`. |
+| 3.368.0 | 1.368.0 | 1.368.0 | **Breaking for each database: the service stops for a short time while the tables move, and the release before refuses a moved database.** The tables of stego move from the schema `public` to the schema `stego`, and `public` holds only your entities. So an entity can have any name, such as `Lease`. The migration Job of this version stops on a database of a release before, with the fault `runtime_schema.not_moved`, before it changes anything. | Stop the service for a short time and let the Job move the tables, once for each database. See [Move the tables of stego to their own schema](#move-the-tables-of-stego-to-their-own-schema). A new database needs nothing. |
 | each release | each release | - | A release that adds a subscription. | [Add a subscription to a running service](#add-a-subscription-to-a-running-service) |
 
 ## Drop the search index of a long text field
@@ -845,6 +847,71 @@ membership of the administrator is accepted.
 When the Job still stops, its failure record names the fault class. See the
 list of what the check needs in the README of the component
 [browser-backend](../registry/components/browser-backend/README.md).
+
+## Move the tables of stego to their own schema
+
+**The service stops for a short time, and after the move no release before can
+use the database: to go back, you restore a backup.**
+
+Do this once for each database that a release before the schema `stego` made.
+A new database needs no step.
+
+Why: stego had its own tables, such as the tenant list, the members and the
+audit log, in the schema `public` beside the tables of your entities. An entity
+could not have the name of one of them. They are now in the schema `stego`
+(ST-SUP-RP14-LC29), and `public` holds only your entities. See [The schemas of
+the database](delivery.md#the-schemas-of-the-database).
+
+Without this step the migration Job stops before it changes anything, also in
+SpiceDB. Its failure record has the fault `runtime_schema.not_moved`, and the
+line `migrate.step.refused` before it names each table. The new pods stay alive
+and not ready, and the pods of the release before go on.
+
+Generate the service again with this release, as the procedure says. Do not raise
+the version of the runtime library alone: the code of an older generator refuses
+the row that the move writes into the migration ledger.
+
+The service must stop for the move, because the release before reads the tables
+at their old place. The move itself copies no row, so it takes seconds, also for
+a large database. Do the steps in this order:
+
+1. Find the SQL of your own that names a table of stego in `public`, such as a
+   report, a dashboard or a fill. Write the new schema there:
+   `public.audit_event` becomes `stego.audit_event`. A login of your own also
+   needs `GRANT USAGE ON SCHEMA stego TO <login>` after the move. Its grants on
+   the tables stay.
+   Do the same for a replication or a change stream that names the schema
+   `public`.
+2. Make a backup of the database, and make sure that you can restore it. See
+   [Restore from a backup](operations.md#restore-from-a-backup).
+3. Scale each Deployment of the service to zero, and wait until its pods are
+   gone. A pooler between, such as PgBouncer, keeps its connections open: stop
+   it too, or close the connections of the service in it.
+4. Set `STEGO_MIGRATION_MOVE_TABLES` to `1` in the ConfigMap `<service>-config`,
+   and run the migration Job of the new release. It writes the line
+   `migrate.runtime_schema.moved` with the count of the tables. The Job moves all
+   tables in one transaction, after it has checked the ledger, SpiceDB and the
+   background jobs. When it fails before that line, no table has moved, and you
+   can start the release before again. After that line, go forward only.
+   The warning `migrate.runtime_schema.own_sql` names each function of your own
+   whose text still has the old place.
+5. Deploy the new release. You can take the setting away or keep it: on a
+   database that is moved, it changes nothing.
+
+To go back to the release before, restore the backup. The move leaves a row in
+the migration ledger, `tables_in_stego`, by which the pods and the migration Job
+of each release before refuse the moved database and change nothing in it. Do not
+remove the row: such a release would make empty tables in `public` and use them.
+
+The Job can refuse the move, with no change of the database:
+
+| Fault | What it means | What to do |
+|---|---|---|
+| `runtime_schema.release_running` | A process of the service runs. | Do step 3 again. A pod that ended without a clean stop counts for three more report periods, which is less than a minute. |
+| `runtime_schema.unknown_table` | A table or a view in `public` has the name of a table of stego. It is not one, and it is not the table of an entity. | Look who made it. Rename it or move it to another schema. |
+| `runtime_schema.two_places` | A table is in `public` and in `stego`, such as after somebody restored a part of a backup. | Compare the rows, keep the table that the service uses, and remove the other one. |
+| `runtime_schema.not_granted` | The owner role may not make a schema. | As the database administrator, run `GRANT CREATE ON DATABASE <database> TO <owner role>`. |
+| `runtime_schema.foreign_owner` | A schema `stego` of another owner is there. | Give it to the owner role of the service, or remove it when it is empty. |
 
 ## Give the base path a version
 

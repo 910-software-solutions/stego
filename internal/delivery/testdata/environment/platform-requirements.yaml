@@ -1160,6 +1160,16 @@ environment:
     secret: false
     read_by_mode: migrate
     one_of: migration-database-url
+  - name: STEGO_MIGRATION_MOVE_TABLES
+    read_by:
+      - postgres-adapter
+    type: boolean
+    required: false
+    default: "0"
+    description: Set to 1 to let the migration job move the tables of stego of an older release from the schema public to the schema stego. Stop the service first; it changes no other database.
+    secret: false
+    allowed: 0, 1
+    read_by_mode: migrate
   - name: STEGO_MODE
     read_by:
       - command

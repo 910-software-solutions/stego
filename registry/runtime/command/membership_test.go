@@ -132,7 +132,7 @@ func (l *landed) land(t *testing.T) {
 
 // orderShares are the shares of a service whose orders can be shared for viewing.
 func orderShares() *SharesSpec {
-	return &SharesSpec{Schema: "public", Entities: map[string]SharedEntity{"ent-order": {ResourceType: "order", Relations: []string{"viewer"}}}}
+	return &SharesSpec{Schema: "stego", Entities: map[string]SharedEntity{"ent-order": {ResourceType: "order", Relations: []string{"viewer"}}}}
 }
 
 // memberFixture is a command runtime with each route of the tenant provisioning.
@@ -154,19 +154,19 @@ type memberFixture struct {
 func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *memberFixture {
 	t.Helper()
 	e := newEnv(t)
-	list, err := tenant.Migration("public", e.roles[0])
+	list, err := tenant.Migration("stego", e.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	members, err := tenant.MembersMigration("public", e.roles[0])
+	members, err := tenant.MembersMigration("stego", e.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	shares, err := tenant.SharesMigration("public", e.roles[0], true)
+	shares, err := tenant.SharesMigration("stego", e.roles[0], true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answers, err := idempotency.GuestAnswersMigration("public", e.roles[0], e.roles[1], false)
+	answers, err := idempotency.GuestAnswersMigration("stego", e.roles[0], e.roles[1], false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 	f.rt = e.runtime(func(c *Config) {
 		c.Entities, c.Service, c.Logger = nil, memberService, sdklog.NewLoggerProvider(sdklog.WithProcessor(sdklog.NewSimpleProcessor(f.logs)))
 	})
-	if f.members, err = tenant.NewMembersAndGuests(e.pool, "public", tenant.MaxMembersAge); err != nil {
+	if f.members, err = tenant.NewMembersAndGuests(e.pool, "stego", tenant.MaxMembersAge); err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
@@ -188,7 +188,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 		}
 		mux.Handle(route, h)
 	}
-	base := TenantSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{memberIssuer},
+	base := TenantSpec{ResourceType: "service", Schema: "stego", SubjectType: "user", AdminRelation: "admin", TrustedIssuers: []string{memberIssuer},
 		Members: f.members, Accounts: accounts, Holders: f.provider, Roles: roles, Shares: orderShares()}
 	for route, c := range map[string]struct {
 		action     tenant.RequestAction
@@ -211,7 +211,7 @@ func newMemberFixture(t *testing.T, perPerson, perHour int, roles ...string) *me
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err = ServeTenantList(f.rt, TenantListSpec{ResourceType: "service", Schema: "public", SubjectType: "user", Cursors: cursors})
+	h, err = ServeTenantList(f.rt, TenantListSpec{ResourceType: "service", Schema: "stego", SubjectType: "user", Cursors: cursors})
 	f.list = h
 	handle("GET /stego/tenants", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { f.list.ServeHTTP(w, r) }), err)
 	f.signing = authntest.NewKey(t, "k1")
@@ -296,7 +296,7 @@ func (f *memberFixture) admins(t *testing.T, id string) []string {
 
 func (f *memberFixture) memberOf(t *testing.T, id string) []string {
 	t.Helper()
-	rows, err := f.env.admin.QueryContext(f.ctx, `SELECT person FROM public.stego_members WHERE tenant_id = $1`, id)
+	rows, err := f.env.admin.QueryContext(f.ctx, `SELECT person FROM stego.stego_members WHERE tenant_id = $1`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,7 +355,7 @@ func TestMembershipOpening(t *testing.T) {
 		if got := f.admins(t, id); !slices.Equal(got, subjectsOf("ann")) || !slices.Equal(f.memberOf(t, id), subjectsOf("ann")) {
 			t.Errorf("the administrators are %v and the members %v, want ann alone", got, f.memberOf(t, id))
 		}
-		if n := f.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'open-tenant' AND actor_id = $2`, id, memberSubject("ann")); n != 1 {
+		if n := f.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'open-tenant' AND actor_id = $2`, id, memberSubject("ann")); n != 1 {
 			t.Errorf("%d audit rows of the opening, want 1", n)
 		}
 		f.want(t, http.StatusOK, mine("ann", id), "ann", "GET /stego/my-tenants", "", "")
@@ -376,12 +376,12 @@ func TestMembershipOpening(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC27-OC20-T01 The list gives the active tenants of the caller only, with no-store, whatever the request names", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
-		f.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('b'), ('a'), ('other')`)
-		f.exec(`INSERT INTO public.stego_tenants (tenant_id, retired_at) VALUES ('gone', now())`)
+		f.exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('b'), ('a'), ('other')`)
+		f.exec(`INSERT INTO stego.stego_tenants (tenant_id, retired_at) VALUES ('gone', now())`)
 		for _, id := range []string{"b", "a", "gone"} {
-			f.exec(`INSERT INTO public.stego_members (person, tenant_id) VALUES ('` + memberSubject("ann") + `', '` + id + `')`)
+			f.exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ('` + memberSubject("ann") + `', '` + id + `')`)
 		}
-		f.exec(`INSERT INTO public.stego_members (person, tenant_id) VALUES ('` + memberSubject("bob") + `', 'other')`)
+		f.exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ('` + memberSubject("bob") + `', 'other')`)
 		for _, route := range []string{"GET /stego/my-tenants", "GET /stego/my-tenants?person=bob&tenant_id=other&limit=1"} {
 			if got := f.want(t, http.StatusOK, "", "ann", route, "", "", tenant.Header, "other"); got != mine("ann", "a", "b") {
 				t.Errorf("%s gave %s, want a and b", route, got)
@@ -404,11 +404,11 @@ func TestMembershipOpening(t *testing.T) {
 		if again := f.opened(t, "ann", "k-1"); again != id {
 			t.Errorf("the repeat gave %q, want %q", again, id)
 		}
-		f.exec(`DELETE FROM idempotency_keys`)
+		f.exec(`DELETE FROM stego.idempotency_keys`)
 		if again := f.opened(t, "ann", "k-1"); again != id {
 			t.Errorf("the repeat after the purge gave %q, want %q", again, id)
 		}
-		if n := f.count(`SELECT count(*) FROM public.stego_tenants`); n != 1 {
+		if n := f.count(`SELECT count(*) FROM stego.stego_tenants`); n != 1 {
 			t.Errorf("the list holds %d tenants, want 1", n)
 		}
 		f.want(t, http.StatusOK, "retired", "op", "POST /stego/tenants/"+id+"/retire", "k-r", "")
@@ -431,7 +431,7 @@ func TestMembershipOpening(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if got[http.StatusCreated] != 4 || got[http.StatusConflict] != 12 || f.count(`SELECT count(*) FROM public.stego_tenants`) != 1 {
+		if got[http.StatusCreated] != 4 || got[http.StatusConflict] != 12 || f.count(`SELECT count(*) FROM stego.stego_tenants`) != 1 {
 			t.Errorf("the calls answered %v, want 201 for the four with the key that opened the one tenant", got)
 		}
 		f.opened(t, "bob", "k-1")
@@ -441,7 +441,7 @@ func TestMembershipOpening(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
 		f.decision.setAllow(func(string, string, string) bool { return false })
 		f.want(t, http.StatusNotFound, ErrorCodeDenied, "ann", "POST /stego/my-tenants", "k-1", "")
-		if n := f.count(`SELECT count(*) FROM public.stego_tenants`) + f.count(`SELECT count(*) FROM audit_event`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.stego_tenants`) + f.count(`SELECT count(*) FROM stego.audit_event`); n != 0 {
 			t.Errorf("the refused opening left %d rows", n)
 		}
 		f.lines(t, [4]string{OpenTenantCommand, "denied", ErrorCodeDenied, memberSubject("ann")})
@@ -490,10 +490,10 @@ func TestMembershipProvisioning(t *testing.T) {
 			f.want(t, http.StatusBadRequest, `"tenant_id"`, "op", "POST /stego/tenants", "k-2", adminsBody(id, "ann"))
 		}
 		f.want(t, http.StatusBadRequest, `"admins"`, "op", "POST /stego/tenants", "k-3", `{"tenant_id":"org-d"}`)
-		f.exec(`INSERT INTO public.stego_tenants (tenant_id) SELECT 'm' || n FROM generate_series(1, 100) AS n`)
-		f.exec(`INSERT INTO public.stego_members (person, tenant_id) SELECT '` + memberSubject("full") + `', 'm' || n FROM generate_series(1, 100) AS n`)
+		f.exec(`INSERT INTO stego.stego_tenants (tenant_id) SELECT 'm' || n FROM generate_series(1, 100) AS n`)
+		f.exec(`INSERT INTO stego.stego_members (person, tenant_id) SELECT '` + memberSubject("full") + `', 'm' || n FROM generate_series(1, 100) AS n`)
 		f.want(t, http.StatusConflict, ErrorCodeMemberLimit, "op", "POST /stego/tenants", "k-4", adminsBody("org-e", "bob", "full"))
-		if n := f.count(`SELECT count(*) FROM public.stego_tenants WHERE tenant_id = 'org-e'`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 'org-e'`); n != 0 {
 			t.Error("the refused Provision left its tenant")
 		}
 	})
@@ -504,7 +504,7 @@ func TestMembershipProvisioning(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.want(t, http.StatusOK, "retired", "op", "POST /stego/tenants/"+id+"/retire", "k-2", "")
-		if len(f.memberOf(t, id)) != 0 || f.count(`SELECT count(*) FROM public.stego_openings WHERE tenant_id = $1`, id) != 1 {
+		if len(f.memberOf(t, id)) != 0 || f.count(`SELECT count(*) FROM stego.stego_openings WHERE tenant_id = $1`, id) != 1 {
 			t.Error("the Retire did not delete the members alone")
 		}
 		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "", id); !errors.Is(err, tenant.ErrNotMember) {
@@ -534,10 +534,10 @@ func TestMembershipProvisioning(t *testing.T) {
 			}
 		}
 		f.lines(t, want...)
-		if n := f.count(`SELECT count(*) FROM audit_event WHERE action <> 'open-tenant'`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.audit_event WHERE action <> 'open-tenant'`); n != 0 {
 			t.Errorf("the refused calls wrote %d audit rows", n)
 		}
-		if !slices.Equal(f.memberOf(t, id), subjectsOf("ann")) || f.count(`SELECT count(*) FROM public.stego_tenants WHERE retired_at IS NULL`) != 1 {
+		if !slices.Equal(f.memberOf(t, id), subjectsOf("ann")) || f.count(`SELECT count(*) FROM stego.stego_tenants WHERE retired_at IS NULL`) != 1 {
 			t.Error("a refused call changed the list")
 		}
 		// The decision of each took the caller and the resource of the whole service, and no tenant.
@@ -549,7 +549,7 @@ func TestMembershipProvisioning(t *testing.T) {
 	})
 	t.Run("ST-SUP-RC27-OC16-T05 The operator with no tenant lists the tenants in pages, and the log line names the operator", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
-		f.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('a'), ('b'), ('c')`)
+		f.exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('a'), ('b'), ('c')`)
 		first := f.want(t, http.StatusOK, `"next"`, "op", "GET /stego/tenants?limit=2", "", "")
 		var page struct {
 			Items []tenantItem `json:"items"`
@@ -562,7 +562,7 @@ func TestMembershipProvisioning(t *testing.T) {
 		// The cursor opens for no other person.
 		f.want(t, http.StatusBadRequest, ErrorCodeInvalid, "ann", "GET /stego/tenants?limit=2&cursor="+page.Next, "", "")
 		f.lines(t, [4]string{ListTenantsCommand, "ok", "", memberSubject("op")}, [4]string{ListTenantsCommand, "ok", "", memberSubject("op")})
-		if n := f.count(`SELECT count(*) FROM audit_event`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.audit_event`); n != 0 {
 			t.Errorf("the list wrote %d audit rows", n)
 		}
 	})
@@ -653,7 +653,7 @@ func TestSetAdmins(t *testing.T) {
 		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "", "org-a"); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("right after the change the removed person got %v", err)
 		}
-		if n := f.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 'org-a' AND action = 'set-admins' AND after::text LIKE '%2%'`); n != 1 {
+		if n := f.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 'org-a' AND action = 'set-admins' AND after::text LIKE '%2%'`); n != 1 {
 			t.Errorf("%d audit rows with the count of the administrators, want 1", n)
 		}
 		// A repeat of the key changes nothing, also after a later change.
@@ -684,9 +684,9 @@ func TestSetAdmins(t *testing.T) {
 		// A COMMIT that gives an error, as when the connection breaks at it. Here the server took nothing back or in; the
 		// delete after it stands for the change that a server can have kept.
 		f.exec(`CREATE FUNCTION public.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$`)
-		f.exec(`CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON public.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
+		f.exec(`CREATE CONSTRAINT TRIGGER fail_commit AFTER INSERT ON stego.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
 		f.want(t, http.StatusInternalServerError, "", "op", route, "k-1", adminsBody("", "bob", "cid"))
-		f.exec(`DELETE FROM public.stego_members WHERE person = '` + memberSubject("ann") + `'`)
+		f.exec(`DELETE FROM stego.stego_members WHERE person = '` + memberSubject("ann") + `'`)
 		if _, err := f.members.Select(f.ctx, f.principal(t, "ann"), "", "org-a"); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("after the failed COMMIT the removed person got %v, want a new read of the list", err)
 		}
@@ -801,7 +801,7 @@ func (f *memberFixture) realAccounts(t *testing.T) {
 func TestAccountsOfTenants(t *testing.T) {
 	const nobody = `{"account":null,"items":[]}`
 	known := func(f *memberFixture, sub string) int {
-		return f.count(`SELECT count(*) FROM public.stego_sign_ins WHERE subject = $1`, sub)
+		return f.count(`SELECT count(*) FROM stego.stego_sign_ins WHERE subject = $1`, sub)
 	}
 	t.Run("ST-SUP-RC27-OC19-T14 The opening of a tenant makes the account of a person who has none, and a refused one makes none", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
@@ -816,7 +816,7 @@ func TestAccountsOfTenants(t *testing.T) {
 			t.Fatalf("the members are %v, with %d sign-ins of ann", f.memberOf(t, id), known(f, "ann"))
 		}
 		// The same request again gives the tenant that it made, and no second account.
-		if again := f.opened(t, "ann", "k-1"); again != id || f.count(`SELECT count(*) FROM public.stego_accounts`) != 1 {
+		if again := f.opened(t, "ann", "k-1"); again != id || f.count(`SELECT count(*) FROM stego.stego_accounts`) != 1 {
 			t.Fatalf("the request again gave %s, want %s", again, id)
 		}
 		// The decision refuses bob, and the limit of the hour refuses cid: neither gets an account.
@@ -838,7 +838,7 @@ func TestAccountsOfTenants(t *testing.T) {
 		f.realAccounts(t)
 		// Also when the decision allows everyone: a person with no account holds no grant of an operator.
 		f.decision.setAllow(func(string, string, string) bool { return true })
-		f.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('org-a')`)
+		f.exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('org-a')`)
 		for route, body := range map[string]string{"POST /stego/tenants": adminsBody("org-n", "ann"), "POST /stego/tenants/org-a/retire": "",
 			"POST /stego/tenants/org-a/admins": adminsBody("", "ann"), "GET /stego/tenants": ""} {
 			key := "k-" + NewID()
@@ -847,13 +847,13 @@ func TestAccountsOfTenants(t *testing.T) {
 			}
 			f.want(t, http.StatusNotFound, "", "ann", route, key, body)
 		}
-		if f.count(`SELECT count(*) FROM public.stego_accounts`) != 0 || f.count(`SELECT count(*) FROM public.stego_tenants WHERE retired_at IS NULL`) != 1 {
+		if f.count(`SELECT count(*) FROM stego.stego_accounts`) != 0 || f.count(`SELECT count(*) FROM stego.stego_tenants WHERE retired_at IS NULL`) != 1 {
 			t.Error("a refused call made an account or changed the list")
 		}
 	})
 	t.Run("ST-SUP-RC27-OC21-T08 An operator names an administrator by a sign-in, which makes the account, or by an account", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
-		if _, err := f.admin.Exec(`SELECT public.stego_ensure_account($1, 'op')`, memberIssuer); err != nil {
+		if _, err := f.admin.Exec(`SELECT stego.stego_ensure_account($1, 'op')`, memberIssuer); err != nil {
 			t.Fatal(err)
 		}
 		f.realAccounts(t)

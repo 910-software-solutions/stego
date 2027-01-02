@@ -138,7 +138,7 @@ func (e *removalEnv) removeSpace(ctx context.Context, h *Handle[testProbe]) erro
 // onceEach checks that each of the rows has one audit row of its delete and one change event, n rows in all.
 func (e *removalEnv) onceEach(t *testing.T, n int) {
 	t.Helper()
-	const deletes = ` FROM audit_event WHERE tenant_id = 't1' AND actor_id = 'user:u-7' AND action = 'change-tree' AND outcome = 'ok' AND before IS NOT NULL AND after IS NULL`
+	const deletes = ` FROM stego.audit_event WHERE tenant_id = 't1' AND actor_id = 'user:u-7' AND action = 'change-tree' AND outcome = 'ok' AND before IS NOT NULL AND after IS NULL`
 	const events = ` FROM stego_outbox.messages WHERE tenant_id = 't1' AND destination = 'kafka' AND kind LIKE 'orders.%.deleted'`
 	for what, query := range map[string]string{"audit rows": "SELECT count(*)" + deletes, "rows with an audit row": "SELECT count(DISTINCT (resource_type, resource_id))" + deletes,
 		"change events": "SELECT count(*)" + events, "rows with a change event": "SELECT count(DISTINCT (kind, convert_from(payload, 'UTF8')::jsonb ->> 'id'))" + events} {

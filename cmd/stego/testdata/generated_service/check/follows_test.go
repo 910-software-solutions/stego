@@ -258,7 +258,7 @@ func TestFollows(t *testing.T) {
 		}
 		for kind, id := range map[string]string{"project": gone.project, "task": gone.task, "comment": gone.comment, "folder": gone.folder, "inner": gone.inner, "paper": gone.paper} {
 			var deletes int
-			must(t, s.admin.QueryRow(`SELECT count(*) FROM public.audit_event WHERE resource_id = $1 AND before IS NOT NULL AND after IS NULL`, id).Scan(&deletes))
+			must(t, s.admin.QueryRow(`SELECT count(*) FROM stego.audit_event WHERE resource_id = $1 AND before IS NOT NULL AND after IS NULL`, id).Scan(&deletes))
 			if deletes != 1 {
 				t.Errorf("the audit holds %d deletes of the %s, want one", deletes, kind)
 			}

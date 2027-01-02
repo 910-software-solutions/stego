@@ -35,7 +35,7 @@ func (e *env) runtimeRoleOf(t *testing.T) string {
 func (e *env) auditRelations(t *testing.T) []string {
 	t.Helper()
 	rows, err := e.admin.QueryContext(context.Background(), `SELECT $1::text UNION ALL
-SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = $1::regclass`, audit.EventsTable)
+SELECT c.oid::regclass::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE i.inhparent = $1::regclass`, audit.RecordSchema+"."+audit.EventsTable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestAuditStandard(t *testing.T) {
 		e := newEnv(t)
 		ctx := context.Background()
 		runtimeRole := e.runtimeRoleOf(t)
-		relations := e.auditRelations(t)
+		relations, table := e.auditRelations(t), audit.RecordSchema+"."+audit.EventsTable
 		if len(relations) < 2 {
 			t.Fatalf("the audit table has the relations %v, want the table and at least one partition", relations)
 		}
@@ -77,9 +77,9 @@ func TestAuditStandard(t *testing.T) {
 				if err := e.admin.QueryRowContext(ctx, "SELECT has_table_privilege($1, $2::regclass, $3)", runtimeRole, relation, privilege).Scan(&held); err != nil {
 					t.Fatal(err)
 				}
-				if want := privilege == "SELECT" || privilege == "INSERT"; relation == audit.EventsTable && held != want {
+				if want := privilege == "SELECT" || privilege == "INSERT"; relation == table && held != want {
 					t.Errorf("the runtime role holds %s on %s: %t, want %t", privilege, relation, held, want)
-				} else if relation != audit.EventsTable && held && privilege != "SELECT" && privilege != "INSERT" {
+				} else if relation != table && held && privilege != "SELECT" && privilege != "INSERT" {
 					t.Errorf("the runtime role holds %s on the partition %s, want SELECT and INSERT at most", privilege, relation)
 				}
 			}
@@ -125,7 +125,7 @@ func TestAuditStandard(t *testing.T) {
 		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
-		if n := e.count(t, "SELECT count(*) FROM stego_outbox.messages") + e.count(t, "SELECT count(*) FROM "+audit.EventsTable); n != 0 {
+		if n := e.count(t, "SELECT count(*) FROM stego_outbox.messages") + e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable); n != 0 {
 			t.Fatalf("a rolled back Record left %d audit and outbox rows, want none", n)
 		}
 		var events []audit.Event
@@ -146,7 +146,7 @@ func TestAuditStandard(t *testing.T) {
 FROM stego_outbox.messages WHERE id = $1::uuid`, stored.ID.String()).Scan(&key, &destination, &tenantID, &idempotent, &xminRow); err != nil {
 				t.Fatalf("no outbox message keyed by the audit event ID %s: %v", stored.ID, err)
 			}
-			if err := e.admin.QueryRowContext(ctx, "SELECT xmin::text FROM "+audit.EventsTable+" WHERE id = $1", stored.ID.String()).Scan(&xminEvent); err != nil {
+			if err := e.admin.QueryRowContext(ctx, "SELECT xmin::text FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE id = $1", stored.ID.String()).Scan(&xminEvent); err != nil {
 				t.Fatal(err)
 			}
 			if destination != audit.SinkDestination || tenantID != "t1" || !idempotent {
@@ -163,14 +163,14 @@ FROM stego_outbox.messages WHERE id = $1::uuid`, stored.ID.String()).Scan(&key, 
 		// Part 1, by its effect: the runtime role may read and add rows, and every change is refused.
 		var seen int
 		if err := tenantTx(ctx, e.runtime, t1, func(tx *sql.Tx) error {
-			return tx.QueryRowContext(ctx, "SELECT count(*) FROM "+audit.EventsTable).Scan(&seen)
+			return tx.QueryRowContext(ctx, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable).Scan(&seen)
 		}); err != nil || seen != len(events) {
 			t.Fatalf("the runtime role reads %d audit rows (%v), want %d: SELECT serves the entity history query", seen, err, len(events))
 		}
 		changes := []string{
-			"UPDATE " + audit.EventsTable + " SET action = 'edited'",
-			"DELETE FROM " + audit.EventsTable,
-			"TRUNCATE " + audit.EventsTable,
+			"UPDATE " + audit.RecordSchema + "." + audit.EventsTable + " SET action = 'edited'",
+			"DELETE FROM " + audit.RecordSchema + "." + audit.EventsTable,
+			"TRUNCATE " + audit.RecordSchema + "." + audit.EventsTable,
 		}
 		for _, change := range changes {
 			err := tenantTx(ctx, e.runtime, t1, func(tx *sql.Tx) error { _, err := tx.ExecContext(ctx, change); return err })
@@ -181,7 +181,7 @@ FROM stego_outbox.messages WHERE id = $1::uuid`, stored.ID.String()).Scan(&key, 
 
 		// Part 2: the trigger refuses UPDATE, DELETE and TRUNCATE also for a role that holds every privilege, on
 		// the table and on each partition, and the rows stay as they were.
-		before := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE action = 'update'")
+		before := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE action = 'update'")
 		for _, relation := range relations {
 			for _, op := range []string{"UPDATE", "DELETE", "TRUNCATE"} {
 				statement := map[string]string{
@@ -194,7 +194,7 @@ FROM stego_outbox.messages WHERE id = $1::uuid`, stored.ID.String()).Scan(&key, 
 				}
 			}
 		}
-		if after := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE action = 'update'"); after != before || before != len(events) {
+		if after := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE action = 'update'"); after != before || before != len(events) {
 			t.Fatalf("the audit table holds %d rows after the refused changes, want the %d rows as they were", after, before)
 		}
 

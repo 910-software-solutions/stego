@@ -100,7 +100,7 @@ CREATE OR REPLACE FUNCTION stego_schema.seal_checkpoint(text, text, uuid, bigint
  RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
  AS $stego_seal$DECLARE n bigint;
 BEGIN
-  PERFORM 1 FROM public.leases l WHERE l.name = $7 AND $7 = 'stego.backfill.' || $1 AND l.holder = $8 AND l.token = $9 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
+  PERFORM 1 FROM stego.leases l WHERE l.name = $7 AND $7 = 'stego.backfill.' || $1 AND l.holder = $8 AND l.token = $9 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN
     RETURN 0;
   END IF;
@@ -130,7 +130,7 @@ CREATE OR REPLACE FUNCTION stego_schema.seal_complete(text, text, text, bigint)
  RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
  AS $stego_seal$DECLARE n bigint;
 BEGIN
-  PERFORM 1 FROM public.leases l WHERE l.name = $2 AND $2 = 'stego.backfill.' || $1 AND l.holder = $3 AND l.token = $4 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
+  PERFORM 1 FROM stego.leases l WHERE l.name = $2 AND $2 = 'stego.backfill.' || $1 AND l.holder = $3 AND l.token = $4 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN
     RETURN 0;
   END IF;
@@ -513,7 +513,7 @@ func sealContractSQL(ctx gen.Context, before, after []tableModel, change types.S
 		tenant = tenantColumn(ctx)
 	}
 	out := &contractStep{change: change.ID, table: table, schema: "public", tableName: name, from: clear, seal: true, check: complete,
-		old: sqlIdentifier(clear), new: sqlIdentifier(sealed), tenant: tenant, tenantSchema: "public"}
+		old: sqlIdentifier(clear), new: sqlIdentifier(sealed), tenant: tenant, tenantSchema: runtimeSchema}
 	out.statements = []contractStatement{
 		{sql: fmt.Sprintf("ALTER TABLE %s ADD CONSTRAINT %s CHECK (%s) NOT VALID", table, sqlIdentifier(complete), completeExpression(clear, sealed)),
 			when: "SELECT " + column + " AND NOT EXISTS (" + constraint(complete) + ")", guard: true},
@@ -671,7 +671,8 @@ func sealsBefore(ctx gen.Context, change, body string) ([]string, error) {
 // release reports makes release_stop delete the report of a stopped process, and the seal checkpoints need
 // release_stop to keep the report of a release before an open seal (ST-SUP-RP09-LC15). The body holds it no more:
 // the migration job runs the seal checkpoints at its start, after each migration in the same transaction, and at its
-// end (sealCheckpoints).
+// end (sealCheckpoints). Those versions made the shared tables of the runtime in public, so the body names them there
+// (PublicSchemaBody).
 func sealsAgain(ctx gen.Context, change, runtime, body string) []string {
 	kinds := map[string]string{}
 	for _, c := range ctx.SchemaChanges {
@@ -684,7 +685,7 @@ func sealsAgain(ctx gen.Context, change, runtime, body string) []string {
 		if kinds[step.Change] == "seal" && step.Phase == "expand" {
 			var earlier []string
 			for _, text := range sealsHistory {
-				earlier = append(earlier, ledgerDigest(body+fmt.Sprintf(text, sqlIdentifier(runtime))))
+				earlier = append(earlier, ledgerDigest(PublicSchemaBody(body)+fmt.Sprintf(text, sqlIdentifier(runtime))))
 			}
 			return earlier
 		}

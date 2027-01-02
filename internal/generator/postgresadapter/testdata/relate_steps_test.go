@@ -12,7 +12,6 @@ import (
 
 	"example.com/tables-check/relate"
 	"example.com/tables-check/tenancy"
-	runtimetenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -25,7 +24,7 @@ func TestRelatePlans(t *testing.T) {
 	t.Run("ST-SUP-RC01-OC52-T03 The page statement of the relate job reads the page from the primary key index with no sort", func(t *testing.T) {
 		own, db := database(t, cfg, admin)
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return relate.Migrate(ctx, conn) }, "relate_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -34,7 +33,7 @@ func TestRelatePlans(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list,
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"} {
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"} {
 			if _, err := tx.Exec(statement); err != nil {
 				_ = tx.Rollback()
 				t.Fatalf("%.60s: %v", statement, err)

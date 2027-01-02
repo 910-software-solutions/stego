@@ -755,7 +755,7 @@ func TestCreatedRows(t *testing.T) {
 		}
 		slog.SetDefault(previous)
 		rows, err := c.admin.QueryContext(c.ctx, `SELECT resource_id, action, actor_id, operation, request_id, before IS NULL AND after IS NOT NULL, seq
- FROM audit_event WHERE tenant_id = 't1' AND resource_id IN ('p1', 'h1') ORDER BY seq`)
+ FROM stego.audit_event WHERE tenant_id = 't1' AND resource_id IN ('p1', 'h1') ORDER BY seq`)
 		if err != nil {
 			t.Fatal(err)
 		}

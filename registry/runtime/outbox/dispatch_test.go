@@ -25,6 +25,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/audit"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/pgtest"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -1396,7 +1397,7 @@ func TestDispatchTenantSteps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := a.Exec(ddl); err != nil {
+		if _, err := a.Exec(pgtest.RuntimeSchema() + ddl); err != nil {
 			t.Fatal(err)
 		}
 		for i := 0; i < 64; i++ {
@@ -1404,7 +1405,7 @@ func TestDispatchTenantSteps(t *testing.T) {
 			var tid sql.NullString
 			var seq sql.NullInt64
 			var hash []byte
-			if err := db.QueryRow(`SELECT step_left, checkpoint_tenant, checkpoint_seq, checkpoint_hash FROM `+audit.MaintainFunction+`()`).
+			if err := db.QueryRow(`SELECT step_left, checkpoint_tenant, checkpoint_seq, checkpoint_hash FROM `+audit.RecordSchema+"."+audit.MaintainFunction+`()`).
 				Scan(&more, &tid, &seq, &hash); err != nil {
 				t.Fatal(err)
 			}
@@ -1443,7 +1444,7 @@ func TestDispatchTenantSteps(t *testing.T) {
 		}
 		for id, want := range map[uuid.UUID]string{m1.ID: "t1", m2.ID: "t2"} {
 			var tid string
-			if err := a.QueryRow(`SELECT tenant_id FROM `+audit.EventsTable+` WHERE resource_id = $1`, id.String()).Scan(&tid); err != nil || tid != want {
+			if err := a.QueryRow(`SELECT tenant_id FROM `+audit.RecordSchema+"."+audit.EventsTable+` WHERE resource_id = $1`, id.String()).Scan(&tid); err != nil || tid != want {
 				t.Fatalf("the audit row of %s is in the chain of %q: %v", id, tid, err)
 			}
 		}

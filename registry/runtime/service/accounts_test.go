@@ -43,7 +43,7 @@ func TestAccounts(t *testing.T) {
 	signing := authntest.NewKey(t, "k1")
 	start := func() (*Service, error) {
 		declared := parts(nil, new(int))
-		declared.Provisioning, declared.Workers.TenantSchema = provisioning, "public"
+		declared.Provisioning, declared.Workers.TenantSchema = provisioning, "stego"
 		return New(ctx, Settings{DatabaseURL: f.runtimeURL(), Issuer: issuer, Audience: "todo",
 			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
 			CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}, declared)
@@ -76,7 +76,7 @@ func TestAccounts(t *testing.T) {
 	}
 	accounts := func(t *testing.T) (n int) {
 		t.Helper()
-		if err := db.QueryRow("SELECT count(*) FROM stego_accounts").Scan(&n); err != nil {
+		if err := db.QueryRow("SELECT count(*) FROM stego.stego_accounts").Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -104,10 +104,10 @@ func TestAccounts(t *testing.T) {
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("INSERT INTO stego_tenants (tenant_id) VALUES ('t1')"); err != nil {
+		if _, err := db.Exec("INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ('user:' || $1::text, 't1')", ann); err != nil {
+		if _, err := db.Exec("INSERT INTO stego.stego_members (person, tenant_id) VALUES ('user:' || $1::text, 't1')", ann); err != nil {
 			t.Fatal(err)
 		}
 		if w := get("ann"); w.Code != http.StatusOK || len(reached) != 1 {
@@ -136,7 +136,7 @@ func TestAccounts(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP33-LC03-T07 An account that cannot be read is no refusal of the sign-in, over HTTP and gRPC", func(t *testing.T) {
-		if _, err := db.Exec("ALTER FUNCTION stego_account_of(text, text) RENAME TO moved"); err != nil {
+		if _, err := db.Exec("ALTER FUNCTION stego.stego_account_of(text, text) RENAME TO moved"); err != nil {
 			t.Fatal(err)
 		}
 		served := len(reached)

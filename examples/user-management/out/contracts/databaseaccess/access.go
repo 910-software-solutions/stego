@@ -38,19 +38,19 @@ type object struct{ schema, name, kind, privileges string }
 
 var objects = []object{
 	{"public", "activity_entries", "table", "DELETE,INSERT,SELECT,UPDATE"},
-	{"public", "audit_anchor_boundaries", "table", "INSERT,SELECT,UPDATE"},
-	{"public", "audit_chain_heads", "table", "INSERT,SELECT,UPDATE"},
-	{"public", "audit_event", "table", "INSERT,SELECT"},
-	{"public", "audit_retention_checkpoints", "table", "SELECT"},
 	{"public", "org_settings", "table", "DELETE,INSERT,SELECT,UPDATE"},
 	{"public", "organizations", "table", "DELETE,INSERT,SELECT,UPDATE"},
 	{"public", "users", "table", "DELETE,INSERT,SELECT,UPDATE"},
+	{"stego", "audit_anchor_boundaries", "table", "INSERT,SELECT,UPDATE"},
+	{"stego", "audit_chain_heads", "table", "INSERT,SELECT,UPDATE"},
+	{"stego", "audit_event", "table", "INSERT,SELECT"},
+	{"stego", "audit_retention_checkpoints", "table", "SELECT"},
 	{"stego_schema", "epoch_seq", "sequence", "SELECT,USAGE"},
 	{"stego_schema", "generation", "table", "SELECT"},
 	{"stego_schema", "identity", "table", "SELECT"},
 	{"stego_schema", "migrations", "table", "SELECT"},
 }
-var schemas = []string{"public", "stego_schema"}
+var schemas = []string{"public", "stego", "stego_schema"}
 
 // GrantRuntime grants only the compiled object permissions in one transaction.
 // Use a verified connection with the database owner as current_user. The

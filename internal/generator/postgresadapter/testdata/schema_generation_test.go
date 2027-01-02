@@ -92,6 +92,11 @@ func TestFreshSchemaAndStableRestart(t *testing.T) {
 	if err := storage.VerifySchema(bg, db); !errors.Is(err, storage.ErrSchemaGeneration) {
 		t.Fatal("uninitialized database accepted", err)
 	}
+	// The migration job makes the schema of the runtime first, so a fresh database can hold it, with no object in it.
+	exec(t, db, "CREATE SCHEMA stego; CREATE TABLE stego.foreign_rows(id int)")
+	requireRejected(t, db)
+	noMarker(t, db)
+	exec(t, db, "DROP TABLE stego.foreign_rows")
 	if err := storage.Migrate(bg, db); err != nil {
 		t.Fatal(err)
 	}

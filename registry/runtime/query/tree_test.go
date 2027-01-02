@@ -758,13 +758,13 @@ func TestTreeRead(t *testing.T) {
 		}}
 		rt := e.runtimeOf(t, port)
 		audited := func(read func(ctx context.Context, repo *Repository[Node]) error) string {
-			e.insert(t, "CREATE TABLE IF NOT EXISTS app.seen AS SELECT seq FROM "+audit.EventsTable+" WHERE false")
-			e.insert(t, "INSERT INTO app.seen SELECT seq FROM "+audit.EventsTable)
+			e.insert(t, "CREATE TABLE IF NOT EXISTS app.seen AS SELECT seq FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE false")
+			e.insert(t, "INSERT INTO app.seen SELECT seq FROM "+audit.RecordSchema+"."+audit.EventsTable)
 			_, err := onNodes(t, rt, nodes, "t1", "user:u-7", func(ctx context.Context, repo *Repository[Node]) (struct{}, error) {
 				return struct{}{}, read(ctx, repo)
 			})
 			var got string
-			if scanErr := e.admin.QueryRow("SELECT coalesce(string_agg(outcome || right(resource_id, 1), ' ' ORDER BY resource_id), '') FROM " + audit.EventsTable +
+			if scanErr := e.admin.QueryRow("SELECT coalesce(string_agg(outcome || right(resource_id, 1), ' ' ORDER BY resource_id), '') FROM " + audit.RecordSchema + "." + audit.EventsTable +
 				" WHERE seq NOT IN (SELECT seq FROM app.seen)").Scan(&got); scanErr != nil {
 				t.Fatal(scanErr)
 			}

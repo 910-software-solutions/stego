@@ -47,7 +47,7 @@ type rolesFixture struct {
 func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	t.Helper()
 	f := &rolesFixture{memberFixture: newMemberFixture(t, 5, 100, "editor", "manager")}
-	roles, err := tenant.MemberRolesMigration("public", f.roles[0], "admin")
+	roles, err := tenant.MemberRolesMigration("stego", f.roles[0], "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := MembersSpec{ResourceType: "service", Schema: "public", SubjectType: "user", AdminRelation: "admin", Permission: "manage_members", View: "see_members",
+	spec := MembersSpec{ResourceType: "service", Schema: "stego", SubjectType: "user", AdminRelation: "admin", Permission: "manage_members", View: "see_members",
 		Roles: map[string]MemberRole{"admin": {GivenBy: "manage_admins", Givers: []string{"admin"}}, "manager": {GivenBy: "manage_admins", Givers: []string{"admin"}},
 			"editor": {GivenBy: "manage_members", Givers: []string{"admin", "manager"}, Label: "Contributor"}},
 		Recent: recent, Life: time.Hour, OpenInvitations: 3, MaxMembers: 4, Members: f.members, Accounts: f.accounts, Cursors: cursors, Shares: orderShares(),
@@ -69,21 +69,21 @@ func newRolesFixture(t *testing.T, change func(*MembersSpec)) *rolesFixture {
 		change(&spec)
 	}
 	if spec.Domains != nil {
-		domains, err := tenant.DomainsMigration("public", f.roles[0], "admin")
+		domains, err := tenant.DomainsMigration("stego", f.roles[0], "admin")
 		if err != nil {
 			t.Fatal(err)
 		}
 		f.exec(domains)
 	}
 	if spec.Directory != nil {
-		directory, err := tenant.DirectoryMigration("public", f.roles[0], "admin", spec.Domains != nil)
+		directory, err := tenant.DirectoryMigration("stego", f.roles[0], "admin", spec.Domains != nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		f.exec(directory)
 	}
 	if spec.Domains != nil || spec.Directory != nil {
-		company, err := tenant.CompanyMigration("public", f.roles[0], "admin", spec.Directory != nil)
+		company, err := tenant.CompanyMigration("stego", f.roles[0], "admin", spec.Directory != nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -413,7 +413,7 @@ func TestAcceptance(t *testing.T) {
 		f.must(t, http.StatusOK, `{"tenant_id":"team"}`, "bob", "POST /stego/invitations/accept", "", `{"secret":"`+made.Secret+`"}`)
 		f.signedIn.Store(0)
 		ended := f.invited(t, "ann", "k-2", `"editor"`)
-		f.exec(`UPDATE public.stego_invitations SET expires_at = now() WHERE invitation_id = '` + ended.ID + `'`)
+		f.exec(`UPDATE stego.stego_invitations SET expires_at = now() WHERE invitation_id = '` + ended.ID + `'`)
 		answers := map[string]bool{}
 		for _, secret := range []string{made.Secret, ended.Secret, "", "x", InvitationPrefix, strings.ToUpper(ended.Secret), InvitationPrefix + strings.Repeat("A", 43), made.Secret + "A"} {
 			body := f.must(t, http.StatusNotFound, ErrorCodeInvitation, "cid", "POST /stego/invitations/accept", "", `{"secret":"`+secret+`"}`)
@@ -440,10 +440,10 @@ func TestAcceptance(t *testing.T) {
 		const accept = "POST /stego/invitations/accept"
 		secret := func(made madeInvitation) string { return `{"secret":"` + made.Secret + `"}` }
 		known := func(sub string) int {
-			return f.count(`SELECT count(*) FROM public.stego_sign_ins WHERE subject = $1`, sub)
+			return f.count(`SELECT count(*) FROM stego.stego_sign_ins WHERE subject = $1`, sub)
 		}
 		rows := func(sub string) int {
-			return f.count(`SELECT count(*) FROM audit_event WHERE action = 'accept-invitation' AND actor_id = $1 AND resource_id = $1`, memberSubject(sub))
+			return f.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'accept-invitation' AND actor_id = $1 AND resource_id = $1`, memberSubject(sub))
 		}
 		first := f.invited(t, "ann", "k-1", `"editor"`)
 		spare := f.invited(t, "ann", "k-2", `"manager"`)
@@ -523,7 +523,7 @@ func TestMembers(t *testing.T) {
 		f := newRolesFixture(t, nil)
 		f.join(t, "bob", `"editor"`)
 		f.must(t, http.StatusOK, "", "bob", "GET /stego/members", "", "")
-		other, err := tenant.NewMembers(f.pool, "public", 200*time.Millisecond)
+		other, err := tenant.NewMembers(f.pool, "stego", 200*time.Millisecond)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -653,7 +653,7 @@ func TestMembers(t *testing.T) {
 			{WithdrawCommand, "ann", "invitation:" + withdrawn.ID, "", "", 1},
 			{LeaveCommand, "cid", "member:" + memberSubject("cid"), `["editor"]`, `[]`, 1},
 		} {
-			if n := f.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = $2 AND actor_id = $3 AND resource_type || ':' || resource_id = $4
+			if n := f.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = $2 AND actor_id = $3 AND resource_type || ':' || resource_id = $4
 				AND coalesce(replace(before ->> 'roles', ' ', ''), '') = $5 AND coalesce(replace(after ->> 'roles', ' ', ''), '') = $6 AND outcome = $7`,
 				team, want.action, memberSubject(want.actor), want.resource, want.before, want.after, string(audit.OutcomeOK)); n != want.rows {
 				t.Errorf("%d audit rows of %s with %q and %q, want %d", n, want.action, want.before, want.after, want.rows)
@@ -671,17 +671,17 @@ func TestMemberRaces(t *testing.T) {
 		take := func(string) {
 			once.Do(func() {
 				// The role goes from the list, and the delete of its tuple still waits for the relay.
-				f.exec(`DELETE FROM public.stego_member_roles WHERE role = 'manager'`)
+				f.exec(`DELETE FROM stego.stego_member_roles WHERE role = 'manager'`)
 			})
 		}
 		for route, body := range map[string]string{"POST /stego/invitations": `{"roles":["editor"]}`, "POST /stego/members/remove": personBody("bob", "")} {
 			once = sync.Once{}
-			f.exec(`INSERT INTO public.stego_member_roles VALUES ('team', '` + memberSubject("cid") + `', 'manager') ON CONFLICT DO NOTHING`)
+			f.exec(`INSERT INTO stego.stego_member_roles VALUES ('team', '` + memberSubject("cid") + `', 'manager') ON CONFLICT DO NOTHING`)
 			f.decided = take
 			f.must(t, http.StatusNotFound, ErrorCodeDenied, "cid", route, "k", body)
 			f.decided = nil
 		}
-		if n := f.count(`SELECT count(*) FROM public.stego_invitations WHERE accepted_by IS NULL`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.stego_invitations WHERE accepted_by IS NULL`); n != 0 {
 			t.Errorf("%d invitations were made", n)
 		}
 	})
@@ -692,11 +692,11 @@ func TestMemberRaces(t *testing.T) {
 		var once sync.Once
 		f.decided = func(string) {
 			once.Do(func() {
-				f.exec(`INSERT INTO public.stego_member_roles VALUES ('team', '` + memberSubject("bob") + `', 'admin')`)
+				f.exec(`INSERT INTO stego.stego_member_roles VALUES ('team', '` + memberSubject("bob") + `', 'admin')`)
 			})
 		}
 		f.must(t, http.StatusNotFound, ErrorCodeDenied, "cid", "POST /stego/members/remove", "k", personBody("bob", ""))
-		if n := f.count(`SELECT count(*) FROM public.stego_members WHERE person = $1`, memberSubject("bob")); n != 1 {
+		if n := f.count(`SELECT count(*) FROM stego.stego_members WHERE person = $1`, memberSubject("bob")); n != 1 {
 			t.Error("bob was removed")
 		}
 	})
@@ -719,7 +719,7 @@ func TestMemberRaces(t *testing.T) {
 				t.Errorf("after the Retire %s still holds %s", sub, role)
 			}
 		}
-		if n := f.count(`SELECT (SELECT count(*) FROM public.stego_member_roles) + (SELECT count(*) FROM public.stego_invitations WHERE accepted_by IS NULL)`); n != 0 {
+		if n := f.count(`SELECT (SELECT count(*) FROM stego.stego_member_roles) + (SELECT count(*) FROM stego.stego_invitations WHERE accepted_by IS NULL)`); n != 0 {
 			t.Errorf("after the Retire %d roles and open invitations are left", n)
 		}
 		f.must(t, http.StatusNotFound, ErrorCodeInvitation, "cid", "POST /stego/invitations/accept", "", `{"secret":"`+open.Secret+`"}`)
@@ -729,7 +729,7 @@ func TestMemberRaces(t *testing.T) {
 		f.decision.setFail(func(string) error { return context.DeadlineExceeded })
 		f.must(t, http.StatusServiceUnavailable, "undecided", "ann", "POST /stego/invitations", "k-1", `{"roles":["editor"]}`)
 		f.decision.setFail(nil)
-		if n := f.count(`SELECT count(*) FROM public.stego_invitations`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.stego_invitations`); n != 0 {
 			t.Errorf("%d invitations were made", n)
 		}
 	})
@@ -740,10 +740,10 @@ func TestMemberRaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.exec(`CREATE FUNCTION public.fail_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$`,
-			`CREATE CONSTRAINT TRIGGER fail_commit AFTER DELETE ON public.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
+			`CREATE CONSTRAINT TRIGGER fail_commit AFTER DELETE ON stego.stego_members DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.fail_commit()`)
 		f.must(t, http.StatusInternalServerError, "", "ann", "POST /stego/members/remove", "k-9", personBody("eda", ""))
 		// The delete stands for a server that kept the change.
-		f.exec(`DROP TRIGGER fail_commit ON public.stego_members`, `DELETE FROM public.stego_members WHERE person = '`+memberSubject("eda")+`'`)
+		f.exec(`DROP TRIGGER fail_commit ON stego.stego_members`, `DELETE FROM stego.stego_members WHERE person = '`+memberSubject("eda")+`'`)
 		if _, err := f.members.Select(f.ctx, f.principal(t, "eda"), "", team); !errors.Is(err, tenant.ErrNotMember) {
 			t.Errorf("after the failed COMMIT the removed person got %v", err)
 		}

@@ -1318,7 +1318,7 @@ and then declare the contract step.
 The contract removes the value in clear from the table only. Each copy that a
 release wrote while the field was not secret stays where it is:
 
-- The audit rows in `public.audit_event`: the state before and after of each
+- The audit rows in `stego.audit_event`: the state before and after of each
   create and update, and the state of each pii read, that a release before
   the expand step wrote, also while it ran beside the release of the expand
   step. Such a row can hold the value of a row that the release of the expand
@@ -1331,7 +1331,7 @@ release wrote while the field was not secret stays where it is:
   expand step wrote, also while the seal was open, until their own retention
   removes them, and each copy in the systems that read them, such as the
   topics of a consumer and the store of the audit sink.
-- The stored answers of the idempotency keys in `public.idempotency_keys`
+- The stored answers of the idempotency keys in `stego.idempotency_keys`
   that a release before the expand step wrote, such as the answer of each
   create, until the retention of the keys removes them (`idempotency.retention`,
   24 hours by default). A release of a service with no secret and no pii field
@@ -2079,7 +2079,7 @@ read past row-level security:
 
 ```sql
 SELECT DISTINCT o.tenant_id FROM public.<table> o
-WHERE NOT EXISTS (SELECT 1 FROM public.stego_tenants t WHERE t.tenant_id = o.tenant_id);
+WHERE NOT EXISTS (SELECT 1 FROM stego.stego_tenants t WHERE t.tenant_id = o.tenant_id);
 ```
 
 A release before the tenant key does not accept it in its schema check, so

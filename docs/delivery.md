@@ -286,6 +286,25 @@ and `<service>-database-owner` with the key `url`. The Deployment, the Component
 projections never reference `<service>-database-owner`. `stego apply` refuses a base where they do. The Job
 references no Secret that the Deployment takes a variable from.
 
+### The schemas of the database
+
+The migration Job makes each table, index and function in one of these PostgreSQL schemas:
+
+| Schema | What it holds |
+|---|---|
+| `public` | The tables of the entities that you declare, with their indexes and functions. Nothing else. |
+| `stego` | The tables and functions that each service has from the runtime library, such as the tenant list `stego.stego_tenants`, the members, the audit log `stego.audit_event`, the stored answers `stego.idempotency_keys` and the ledger. |
+| `stego_<part>` | The records of one part, such as `stego_schema` for the schema changes, `stego_outbox` for the outbox and `stego_files` for the files. |
+
+An entity can thus have the name of a table of the runtime, such as `Lease`.
+
+The owner role owns the schema `stego`. The Job gives `USAGE` on it to the roles of the service only, and `CREATE` to
+no role. So a login of your own, such as one for a report, needs `USAGE` on the schema before it can read a table there,
+and its SQL must write the schema: `SELECT count(*) FROM stego.audit_event`. No role has the schema in its
+`search_path`.
+
+The browser backend has a database of its own, and keeps its session table in `public`.
+
 ### Upgrade from a release before the owner Secret
 
 A release before this one read the owner credential from the key `migration-url` of `<service>-database`. To move:
@@ -365,6 +384,8 @@ modes, is one string with its names joined by commas. Before, the fields were at
   | Stage | Fault | Object | When |
   |---|---|---|---|
   | `migrate.open` | `database.connection` | `database` | The job cannot open the database, such as with the cause `connection_refused`. |
+  | `migrate.runtime_schema` | `runtime_schema.not_moved` | the first table | The database is of a release that had the tables of stego in `public` (cause `refused`, ST-SUP-RP14-LC29). The Job changed nothing. See [Move the tables of stego to their own schema](upgrade.md#move-the-tables-of-stego-to-their-own-schema), also for the next row. |
+  | `migrate.runtime_schema`, `migrate.runtime_schema_move` | `runtime_schema.release_running`, `runtime_schema.unknown_table`, `runtime_schema.two_places`, `runtime_schema.not_granted`, `runtime_schema.foreign_owner` | the table, the schema or `stego_schema.releases` | The Job cannot move the tables, or cannot tell what a table is (cause `refused`). |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.connection` | `spicedb` | The job cannot reach SpiceDB, such as with the cause `unavailable`. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.schema_refused` | `spicedb` | SpiceDB refuses the schema, such as with the cause `invalid_argument.relationships_exist`. |
   | `migrate.authorization_schema`, `migrate.authorization_schema_again` | `spicedb.schema_owner` | `spicedb` | The SpiceDB belongs to another service, so the Job wrote nothing to it (cause `refused`, ST-SUP-RP14-LC21). The line `migrate.step.refused` gives the ID of the other service. See [One SpiceDB for each service](operations.md#one-spicedb-for-each-service). |

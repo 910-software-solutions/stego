@@ -41,21 +41,22 @@ func newKeyTable(t *testing.T, rows int, clean bool, extra ...string) *keyTable 
 	statements := []string{
 		"CREATE ROLE " + k.owner + " NOLOGIN NOSUPERUSER NOBYPASSRLS",
 		"GRANT CREATE ON SCHEMA public TO " + k.owner,
+		"CREATE SCHEMA stego AUTHORIZATION " + k.owner,
 		"SET ROLE " + k.owner,
-		"CREATE TABLE public.stego_tenants (tenant_id text PRIMARY KEY, retired_at timestamptz)",
+		"CREATE TABLE stego.stego_tenants (tenant_id text PRIMARY KEY, retired_at timestamptz)",
 		"CREATE TABLE public.orders (tenant_id text NOT NULL, id bigint NOT NULL, PRIMARY KEY (tenant_id, id))",
 		"ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY",
 		"ALTER TABLE public.orders FORCE ROW LEVEL SECURITY",
 		"CREATE POLICY stego_tenant ON public.orders USING (tenant_id = current_setting('app.tenant', true)) WITH CHECK (tenant_id = current_setting('app.tenant', true))",
 		"RESET ROLE",
-		"INSERT INTO public.stego_tenants VALUES ('tenant-a'), ('tenant-b')",
+		"INSERT INTO stego.stego_tenants VALUES ('tenant-a'), ('tenant-b')",
 		"INSERT INTO public.orders SELECT CASE WHEN g % 2 = 0 THEN 'tenant-a' ELSE 'tenant-b' END, g FROM generate_series(1, " + strconv.Itoa(rows) + ") g",
 	}
 	if !clean {
 		statements = append(statements, "INSERT INTO public.orders VALUES ('secret-orphan', -1)")
 	}
 	statements = append(statements, "SET ROLE "+k.owner,
-		"ALTER TABLE ONLY public.orders ADD CONSTRAINT "+ordersKey+" FOREIGN KEY (tenant_id) REFERENCES public.stego_tenants (tenant_id) NOT VALID",
+		"ALTER TABLE ONLY public.orders ADD CONSTRAINT "+ordersKey+" FOREIGN KEY (tenant_id) REFERENCES stego.stego_tenants (tenant_id) NOT VALID",
 		"RESET ROLE")
 	for _, statement := range append(statements, extra...) {
 		if _, err := db.Exec(statement); err != nil {
@@ -158,7 +159,7 @@ func TestValidateForeignKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = hold.Rollback() }()
-		if _, err := hold.Exec("LOCK TABLE public.stego_tenants IN EXCLUSIVE MODE"); err != nil {
+		if _, err := hold.Exec("LOCK TABLE stego.stego_tenants IN EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(context.Background())
@@ -167,7 +168,7 @@ func TestValidateForeignKey(t *testing.T) {
 		go func() { done <- k.validate(ctx, validateOrders) }()
 		for until := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 			var waits bool
-			if err := k.db.QueryRow("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE relation = 'public.stego_tenants'::regclass AND NOT granted)").Scan(&waits); err != nil {
+			if err := k.db.QueryRow("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE relation = 'stego.stego_tenants'::regclass AND NOT granted)").Scan(&waits); err != nil {
 				t.Fatal(err)
 			}
 			if waits {
@@ -227,9 +228,9 @@ func TestValidateForeignKey(t *testing.T) {
 		}
 		// A table with no row-level security: the key is validated with its grants left as they are, here none.
 		for _, statement := range []string{"SET ROLE " + k.owner,
-			"CREATE TABLE public.items (tenant_id text NOT NULL REFERENCES public.stego_tenants (tenant_id))",
+			"CREATE TABLE public.items (tenant_id text NOT NULL REFERENCES stego.stego_tenants (tenant_id))",
 			"RESET ROLE", "INSERT INTO public.items VALUES ('tenant-a')", "SET ROLE " + k.owner,
-			"ALTER TABLE public.items ADD CONSTRAINT items_list_fkey FOREIGN KEY (tenant_id) REFERENCES public.stego_tenants (tenant_id) NOT VALID",
+			"ALTER TABLE public.items ADD CONSTRAINT items_list_fkey FOREIGN KEY (tenant_id) REFERENCES stego.stego_tenants (tenant_id) NOT VALID",
 			"RESET ROLE"} {
 			if _, err := k.db.Exec(statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)

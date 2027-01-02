@@ -136,11 +136,11 @@ func (e *env) migrateAll() {
 		e.t.Fatal(err)
 	}
 	// The key table is the runtime's Migration, as the migration job applies it (01a27760-0cb1).
-	keysText, err := stegoidempotency.Migration(e.purgeRole, e.runtimeRole)
+	keysText, err := stegoidempotency.Migration(stegoidempotency.KeySchema, e.purgeRole, e.runtimeRole)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	for _, step := range []struct{ name, text string }{{"idempotency", keysText}, {"audit-log", auditText}} {
+	for _, step := range []struct{ name, text string }{{"runtime schema", "CREATE SCHEMA stego; GRANT USAGE ON SCHEMA stego TO " + e.runtimeRole}, {"idempotency", keysText}, {"audit-log", auditText}} {
 		if _, err := e.owner.ExecContext(e.ctx, step.text); err != nil {
 			e.t.Fatalf("the %s migration: %v", step.name, err)
 		}
@@ -149,7 +149,7 @@ func (e *env) migrateAll() {
 		e.t.Fatalf("the outbox migration: %v", err)
 	}
 	for more := true; more; {
-		if err := e.owner.QueryRowContext(e.ctx, "SELECT bool_or(step_left) FROM "+audit.MaintainFunction+"()").Scan(&more); err != nil {
+		if err := e.owner.QueryRowContext(e.ctx, "SELECT bool_or(step_left) FROM "+audit.RecordSchema+"."+audit.MaintainFunction+"()").Scan(&more); err != nil {
 			e.t.Fatalf("audit_maintain: %v", err)
 		}
 	}

@@ -231,19 +231,19 @@ func TestAuthorization(t *testing.T) {
 		f := newFixture(t)
 		var rows, tenantColumns int
 		var security bool
-		if err := f.admin.QueryRowContext(f.ctx, "SELECT count(*) FROM public.authz_floor").Scan(&rows); err != nil {
+		if err := f.admin.QueryRowContext(f.ctx, "SELECT count(*) FROM stego.authz_floor").Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.admin.QueryRowContext(f.ctx, "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'authz_floor' AND column_name = 'tenant_id'").Scan(&tenantColumns); err != nil {
+		if err := f.admin.QueryRowContext(f.ctx, "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'stego' AND table_name = 'authz_floor' AND column_name = 'tenant_id'").Scan(&tenantColumns); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.admin.QueryRowContext(f.ctx, "SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = 'public.authz_floor'::regclass").Scan(&security); err != nil {
+		if err := f.admin.QueryRowContext(f.ctx, "SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = 'stego.authz_floor'::regclass").Scan(&security); err != nil {
 			t.Fatal(err)
 		}
 		if rows != 1 || tenantColumns != 0 || security {
 			t.Errorf("authz_floor has %d rows, %d tenant_id columns and row-level security %t; want one row, none and off", rows, tenantColumns, security)
 		}
-		if _, err := f.admin.ExecContext(f.ctx, "UPDATE public.authz_floor SET token = 'f1'"); err != nil {
+		if _, err := f.admin.ExecContext(f.ctx, "UPDATE stego.authz_floor SET token = 'f1'"); err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"t1", "t2"} {
@@ -253,17 +253,17 @@ func TestAuthorization(t *testing.T) {
 				t.Fatal(err)
 			}
 			var token string
-			if err := tx.QueryRowContext(f.ctx, "SELECT token FROM public.authz_floor").Scan(&token); err != nil || token != "f1" {
+			if err := tx.QueryRowContext(f.ctx, "SELECT token FROM stego.authz_floor").Scan(&token); err != nil || token != "f1" {
 				t.Errorf("the runtime role reads %q, %v in tenant %s, want the one row f1", token, err, id)
 			}
 			_ = tx.Rollback()
 		}
-		_, err := f.runtime.ExecContext(f.ctx, "UPDATE public.authz_floor SET token = 'forged'")
+		_, err := f.runtime.ExecContext(f.ctx, "UPDATE stego.authz_floor SET token = 'forged'")
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Errorf("the runtime role's update of the floor gives %v, want permission denied", err)
 		}
-		if _, err := f.relayDB.ExecContext(f.ctx, "UPDATE public.authz_floor SET token = 'relay'"); err != nil {
+		if _, err := f.relayDB.ExecContext(f.ctx, "UPDATE stego.authz_floor SET token = 'relay'"); err != nil {
 			t.Errorf("the relay role cannot update the floor: %v", err)
 		}
 	})
@@ -569,7 +569,9 @@ func newFixture(t *testing.T) *fixture {
 		}
 	}
 	t.Cleanup(func() {
-		_, _ = root.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)")
+		if _, err := root.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", database, err)
+		}
 		for _, role := range roles {
 			_, _ = root.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+role)
 		}
@@ -600,7 +602,10 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statements := []string{queueDDL}
+	// The step runtime_schema of the migration job makes the schema of the runtime, before the texts of the runtime.
+	statements := []string{
+		"CREATE SCHEMA stego", "GRANT USAGE ON SCHEMA stego TO " + strings.Join(roles[:], ", "), queueDDL,
+	}
 	for _, table := range []string{"documents", "projects", "notes"} {
 		statements = append(statements,
 			"CREATE TABLE public."+table+" (tenant_id text NOT NULL, id text NOT NULL, owner_id text NOT NULL DEFAULT '', PRIMARY KEY (tenant_id, id))",
@@ -775,7 +780,7 @@ func (f *fixture) entries() []entry {
 func (f *fixture) floor() string {
 	f.t.Helper()
 	var token string
-	if err := f.admin.QueryRowContext(f.ctx, "SELECT token FROM public.authz_floor").Scan(&token); err != nil {
+	if err := f.admin.QueryRowContext(f.ctx, "SELECT token FROM stego.authz_floor").Scan(&token); err != nil {
 		f.t.Fatal(err)
 	}
 	return token

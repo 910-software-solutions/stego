@@ -325,10 +325,10 @@ func TestLargeFile(t *testing.T) {
 		check("a new start", 3)
 		begun("r1")
 		l.must(t, `UPDATE stego_files.files SET touched_at = touched_at - interval '25 hours'`)
-		if n, err := Clean(context.Background(), l.db, "public", Cleaning{}); err != nil || n != 0 {
+		if n, err := Clean(context.Background(), l.db, "stego", Cleaning{}); err != nil || n != 0 {
 			t.Errorf("with no way to remove an object the cleaning took %d uploads, %v", n, err)
 		}
-		if n, err := Clean(context.Background(), l.db, "public", Cleaning{Leave: func(ctx context.Context, tx *sql.Tx, o []Object) error { return l.rules.Leave(ctx, tx, o) }}); err != nil || n != 1 {
+		if n, err := Clean(context.Background(), l.db, "stego", Cleaning{Leave: func(ctx context.Context, tx *sql.Tx, o []Object) error { return l.rules.Leave(ctx, tx, o) }}); err != nil || n != 1 {
 			t.Errorf("the cleaning took %d uploads, %v", n, err)
 		}
 		check("the cleaning", 6)

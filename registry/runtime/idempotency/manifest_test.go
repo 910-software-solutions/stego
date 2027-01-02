@@ -101,7 +101,7 @@ func TestManifest(t *testing.T) {
 		if _, err := admin.ExecContext(ctx, "GRANT CREATE ON SCHEMA "+schema+" TO "+testPurgeRole); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.ExecContext(ctx, testMigration(t)); err != nil {
+		if _, err := db.ExecContext(ctx, testMigration(t, schema)); err != nil {
 			t.Fatalf("apply Migration again: %v", err)
 		}
 		if err := manifest.Check(ctx, admin, m); err != nil {
@@ -176,7 +176,7 @@ func TestAttemptsDecayColumn(t *testing.T) {
 		if _, err := db.ExecContext(ctx, `INSERT INTO attempt_counts (tenant_id, counter, row_id, checks) VALUES ('t1', 'Wallet.pin', 'w1', 5)`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.ExecContext(ctx, testMigration(t)); err != nil {
+		if _, err := db.ExecContext(ctx, testMigration(t, schema)); err != nil {
 			t.Fatalf("the migration on the table of a release before: %v", err)
 		}
 		var checks int
@@ -230,7 +230,7 @@ func TestAttemptsDecayColumn(t *testing.T) {
 		if _, err := conn.ExecContext(ctx, `SET lock_timeout = '500ms'`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := conn.ExecContext(ctx, testMigration(t)); err != nil {
+		if _, err := conn.ExecContext(ctx, testMigration(t, schema)); err != nil {
 			t.Fatalf("the migration again, while a request holds the table of the counts: %v", err)
 		}
 	})

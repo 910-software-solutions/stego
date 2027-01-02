@@ -24,7 +24,6 @@ import (
 	"example.com/tables-check/marksunique"
 	"example.com/tables-check/tenancy"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
-	runtimetenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -182,11 +181,11 @@ func TestMarkSteps(t *testing.T) {
 		t.Helper()
 		own, db := database(t, cfg, admin)
 		migrate(t, own, db, first, access)
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("SET ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize() + "; " + list + "; RESET ROLE; INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"); err != nil {
+		if _, err := db.Exec("SET ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize() + "; " + list + "; RESET ROLE; INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"); err != nil {
 			t.Fatal(err)
 		}
 		for _, tenant := range []string{"tenant-a", "tenant-b"} {

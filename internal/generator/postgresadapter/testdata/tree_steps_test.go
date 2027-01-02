@@ -20,7 +20,6 @@ import (
 	"example.com/tables-check/treefresh"
 	"example.com/tables-check/treestep"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
-	runtimetenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 )
@@ -232,11 +231,11 @@ func TestTreeSteps(t *testing.T) {
 		t.Helper()
 		own, db := database(t, cfg, admin)
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return treebase.Migrate(ctx, conn) }, "treebase_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec("SET ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize() + "; " + list + "; RESET ROLE; INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"); err != nil {
+		if _, err := db.Exec("SET ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize() + "; " + list + "; RESET ROLE; INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')"); err != nil {
 			t.Fatal(err)
 		}
 		for _, statement := range append([]string{`INSERT INTO public.spaces (tenant_id, id, name) SELECT t, ('` + spaceID(1)[:24] + `' || lpad(s::text, 6, '0') || '000000')::uuid, 's' FROM unnest(ARRAY['tenant-a', 'tenant-b']) t, generate_series(1, 2) s`}, rows...) {

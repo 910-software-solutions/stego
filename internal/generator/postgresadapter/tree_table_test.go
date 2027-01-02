@@ -213,7 +213,7 @@ func TestTreeTable(t *testing.T) {
 				t.Errorf("the migration expand%s is %q, want %q", name, body, want)
 			}
 		}
-		const check = `TreeCheck{Schema: "public", Table: "nodes", Parent: "parent_id", TenantColumn: "\"tenant_id\"", TenantSchema: "public", MaxDepth: 4}`
+		const check = `TreeCheck{Schema: "public", Table: "nodes", Parent: "parent_id", TenantColumn: "\"tenant_id\"", TenantSchema: "stego", MaxDepth: 4}`
 		if !strings.Contains(head["tree/migrate.go"], check) {
 			t.Errorf("the job does not check %s", check)
 		}

@@ -25,7 +25,7 @@ func tagged(data []byte) string { return `"` + hexOf(data) + `"` }
 func TestVersionsInParts(t *testing.T) {
 	size := files.SmallBytes + files.PieceBytes + 5
 	one, two, three := pictureOf(size, "one"), pictureOf(size, "two"), pictureOf(size, "three")
-	const uploadRows = `SELECT count(*) FROM audit_event WHERE action = 'upload' AND after IS NOT NULL`
+	const uploadRows = `SELECT count(*) FROM stego.audit_event WHERE action = 'upload' AND after IS NOT NULL`
 	start := func(t *testing.T) *resumes {
 		t.Helper()
 		u := &resumes{newUploadsOf(t, nil, keepsVersions)}

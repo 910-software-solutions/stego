@@ -41,8 +41,8 @@ func TestSealCheckpoint(t *testing.T) {
 		}
 		const change, expand = "todo-title-seal", "step_0002_todo-title-seal_expand"
 		d.exec(t, "INSERT INTO stego_schema.seals (change_id, expand) VALUES ($1, $2)", change, expand)
-		d.exec(t, "INSERT INTO public.leases (name) VALUES ($1), ('stego.backfill.other')", "stego.backfill."+change)
-		d.exec(t, "GRANT SELECT, UPDATE ON TABLE public.leases TO "+role)
+		d.exec(t, "INSERT INTO stego.leases (name) VALUES ($1), ('stego.backfill.other')", "stego.backfill."+change)
+		d.exec(t, "GRANT USAGE ON SCHEMA stego TO "+role+"; GRANT SELECT, UPDATE ON TABLE stego.leases TO "+role)
 		config, err := pgx.ParseConfig(d.dsn)
 		if err != nil {
 			t.Fatal(err)
@@ -233,8 +233,8 @@ func TestSealCheckpoint(t *testing.T) {
 		// A dump keeps each column of the row: a created_at ten minutes old, and the instance of the database where
 		// a start last saw it, which is not this one.
 		d.exec(t, "INSERT INTO stego_schema.seals (change_id, expand, created_at, armed_in, armed_at) VALUES ($1, $2, clock_timestamp() - interval '10 minutes', '1/20261101000000000000', clock_timestamp() - interval '9 minutes')", change, expand)
-		d.exec(t, "INSERT INTO public.leases (name) VALUES ($1)", "stego.backfill."+change)
-		d.exec(t, "GRANT SELECT, UPDATE ON TABLE public.leases TO "+role)
+		d.exec(t, "INSERT INTO stego.leases (name) VALUES ($1)", "stego.backfill."+change)
+		d.exec(t, "GRANT USAGE ON SCHEMA stego TO "+role+"; GRANT SELECT, UPDATE ON TABLE stego.leases TO "+role)
 		config, err := pgx.ParseConfig(d.dsn)
 		if err != nil {
 			t.Fatal(err)
@@ -438,8 +438,8 @@ func sealRestore(t *testing.T, d *database, role string) (*sql.DB, *Held) {
 	}
 	d.exec(t, releases)
 	d.exec(t, seals)
-	d.exec(t, "INSERT INTO public.leases (name) VALUES ($1)", "stego.backfill."+restoreChange)
-	d.exec(t, "GRANT SELECT, UPDATE ON TABLE public.leases TO "+role)
+	d.exec(t, "INSERT INTO stego.leases (name) VALUES ($1)", "stego.backfill."+restoreChange)
+	d.exec(t, "GRANT USAGE ON SCHEMA stego TO "+role+"; GRANT SELECT, UPDATE ON TABLE stego.leases TO "+role)
 	config, err := pgx.ParseConfig(d.dsn)
 	if err != nil {
 		t.Fatal(err)

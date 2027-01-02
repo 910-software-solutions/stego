@@ -140,7 +140,11 @@ func prepared(t *testing.T) *service {
 	_, _ = rand.Read(suffix)
 	name := "example_" + hex.EncodeToString(suffix)
 	execAll(t, root, "CREATE DATABASE "+name)
-	t.Cleanup(func() { _, _ = root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+	t.Cleanup(func() {
+		if _, err := root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", name, err)
+		}
+	})
 	u := *server
 	u.Path = "/" + name
 	s := &service{t: t, ctx: context.Background(), log: &lockedBuffer{}}
@@ -273,7 +277,7 @@ func (s *service) as(subject, tenantID string, roles ...string) caller {
 	// The tenant of the caller is provisioned, so the tenant check of the generated service lets its requests through
 	// (ST-SUP-RC27-OC11); the checks of this file prove other contracts, so the fixture adds it to the tenant list as
 	// the administrator, not through Provision. TestProvisionRetire provisions through Provision.
-	if _, err := s.admin.Exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
+	if _, err := s.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
 		s.t.Fatalf("provision the tenant %s of the check: %v", tenantID, err)
 	}
 	s.join(&c)
@@ -288,7 +292,7 @@ func (s *service) join(c *caller) {
 	if c == nil || c.subject == "" {
 		return
 	}
-	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+	if _, err := s.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego.stego_tenants
  WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
 		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
 	}
@@ -310,7 +314,7 @@ func (s *service) mint(subject, tenantID string, roles ...string) caller {
 	defer verifier.Stop()
 	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
-	accounttest.Give(t, s.admin, "public", id)
+	accounttest.Give(t, s.admin, "stego", id)
 	c := caller{token: token}
 	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
@@ -327,13 +331,13 @@ func (s *service) writeRelation(update *v1.RelationshipUpdate) {
 	tx, err := s.admin.Begin()
 	must(s.t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	_, err = tx.Exec("SELECT token FROM stego.authz_floor WHERE only_row FOR UPDATE")
 	must(s.t, err)
 	written, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{update}})
 	must(s.t, err)
 	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
 	must(s.t, err)
-	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	_, err = tx.Exec("UPDATE stego.authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(s.t, err)
 	must(s.t, tx.Commit())
 }
@@ -545,7 +549,7 @@ func TestExample(t *testing.T) {
 			t.Errorf("the read from another tenant answered %d %s, want 404", r.status, r.body)
 		}
 		// Each write left its audit row in the tenant.
-		if n := s.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't-acme' AND outcome = 'ok' AND action IN ('create', 'patch', 'upsert')`); n < 5 {
+		if n := s.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't-acme' AND outcome = 'ok' AND action IN ('create', 'patch', 'upsert')`); n < 5 {
 			t.Errorf("%d ok audit rows of the tenant, want at least 5", n)
 		}
 	})
@@ -639,8 +643,8 @@ CREATE INDEX users_email_search ON public.users (tenant_id COLLATE pg_catalog."C
 			{"a dropped search index beside a valid temporary index of the rebuild", `DROP INDEX public.users_email_search;
 CREATE INDEX stego_cp_0acbb8fdd4c6353d ON public.users (tenant_id COLLATE pg_catalog."C", email COLLATE pg_catalog."C")`,
 				"table public.users: index users_email_search is missing", false},
-			{"a dropped trigger of the audit record", `DROP TRIGGER audit_event_reject_row ON public.audit_event`,
-				"table public.audit_event: trigger audit_event_reject_row is missing", true},
+			{"a dropped trigger of the audit record", `DROP TRIGGER audit_event_reject_row ON stego.audit_event`,
+				"table stego.audit_event: trigger audit_event_reject_row is missing", true},
 			{"disabled row-level security", `ALTER TABLE public.users DISABLE ROW LEVEL SECURITY`,
 				"table public.users: row-level security is not enabled and forced", false},
 			{"a changed column type", `ALTER TABLE public.users ALTER COLUMN email TYPE text`,
@@ -926,7 +930,7 @@ func (r *rollout) controllerHolder(t *testing.T, not string) string {
 	t.Helper()
 	for {
 		var holder sql.NullString
-		err := r.s.admin.QueryRow(`SELECT holder FROM public.leases WHERE name = $1 AND expires_at > pg_catalog.now()`,
+		err := r.s.admin.QueryRow(`SELECT holder FROM stego.leases WHERE name = $1 AND expires_at > pg_catalog.now()`,
 			"stego.controller").Scan(&holder)
 		if err != nil && err != sql.ErrNoRows {
 			t.Fatal(err)
@@ -1037,7 +1041,7 @@ func TestProvisionRetire(t *testing.T) {
 			t.Fatalf("the retire of %s answered %d %s, want 200", id, got.status, got.body)
 		}
 		var retired sql.NullTime
-		must(t, s.admin.QueryRow(`SELECT retired_at FROM stego_tenants WHERE tenant_id = $1`, id).Scan(&retired))
+		must(t, s.admin.QueryRow(`SELECT retired_at FROM stego.stego_tenants WHERE tenant_id = $1`, id).Scan(&retired))
 		if !retired.Valid {
 			t.Errorf("the tenant list holds %s with no retire time after the retire", id)
 		}
@@ -1178,7 +1182,7 @@ func TestRepeatedUpsert(t *testing.T) {
 			t.Errorf("%d rows of the key, %d with the value, want 1 and 1", rows, same)
 		}
 		// Each of the two writes left one ok audit row, the refused request one other, and the run that met the key none.
-		const audited = `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'upsert' AND outcome `
+		const audited = `SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'upsert' AND outcome `
 		if ok, failed := s.count(audited+`= 'ok'`, owner.tenant.ID()), s.count(audited+`<> 'ok'`, owner.tenant.ID()); ok != 2 || failed != 1 {
 			t.Errorf("%d ok and %d other audit rows of the upserts, want 2 and 1", ok, failed)
 		}

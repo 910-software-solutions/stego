@@ -174,7 +174,7 @@ func TestRoles(t *testing.T) {
 			t.Errorf("the old secret of a removed person answered %d %s", a.status, a.text)
 		}
 		var secrets int
-		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM audit_event WHERE audit_event::text LIKE '%stgi%') + (SELECT count(*) FROM idempotency_keys WHERE idempotency_keys::text LIKE '%stgi%') + (SELECT count(*) FROM stego_invitations WHERE stego_invitations::text LIKE '%stgi%')").Scan(&secrets))
+		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM stego.audit_event WHERE audit_event::text LIKE '%stgi%') + (SELECT count(*) FROM stego.idempotency_keys WHERE idempotency_keys::text LIKE '%stgi%') + (SELECT count(*) FROM stego.stego_invitations WHERE stego_invitations::text LIKE '%stgi%')").Scan(&secrets))
 		if secrets != 0 {
 			t.Errorf("%d rows hold a secret", secrets)
 		}
@@ -300,7 +300,7 @@ func TestRoles(t *testing.T) {
 			}
 		}
 		var secrets int
-		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM audit_event WHERE audit_event::text LIKE '%stgr%') + (SELECT count(*) FROM idempotency_keys WHERE idempotency_keys::text LIKE '%stgr%') + (SELECT count(*) FROM stego_recoveries WHERE stego_recoveries::text LIKE '%stgr%')").Scan(&secrets))
+		must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM stego.audit_event WHERE audit_event::text LIKE '%stgr%') + (SELECT count(*) FROM stego.idempotency_keys WHERE idempotency_keys::text LIKE '%stgr%') + (SELECT count(*) FROM stego.stego_recoveries WHERE stego_recoveries::text LIKE '%stgr%')").Scan(&secrets))
 		if secrets != 0 {
 			t.Errorf("%d rows hold a secret", secrets)
 		}
@@ -418,7 +418,7 @@ func domains(t *testing.T, f *fixture, crew string, in func(base, sub, method, p
 	if a := f.send(f.b, "jan", http.MethodPost, "/stego/join", fmt.Sprintf(`{"tenant_id":%q}`, crew)); a.status != http.StatusNotFound || a.body.Code != "join.not_open" {
 		t.Fatalf("a join before the proof answered %d %s", a.status, a.text)
 	}
-	if _, err := f.admin.Exec("UPDATE stego_domains SET proved_at = now(), seen_at = now(), checked_at = now()"); err != nil {
+	if _, err := f.admin.Exec("UPDATE stego.stego_domains SET proved_at = now(), seen_at = now(), checked_at = now()"); err != nil {
 		t.Fatal(err)
 	}
 	for sub, want := range map[string]int{"jan": 1, "ivy": 0, "dee": 0} {

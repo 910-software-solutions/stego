@@ -7,7 +7,9 @@ kind: component
 name: ledger
 # Version 0.2.0 takes the tenant of a request only from the membership that the service proved (ST-SUP-RP04-LC01).
 # It needs runtime v0.269.0.
-version: 0.2.0
+# Version 0.3.0 keeps the ledger tables in the schema stego, so an entity can have the name Account
+# (ST-SUP-RP14-LC29). It needs runtime v0.273.0.
+version: 0.3.0
 stage: alpha
 sunset: 2027-04-30
 output_namespace: internal/ledger

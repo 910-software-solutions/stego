@@ -93,13 +93,13 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range []string{queueDDL, auditDDL} {
+	for _, statement := range []string{pgtest.RuntimeSchema(), queueDDL, auditDDL, "GRANT USAGE, CREATE ON SCHEMA stego TO " + roles[0]} {
 		if _, err := admin.ExecContext(ctx, statement); err != nil {
 			t.Fatalf("%.80s: %v", statement, err)
 		}
 	}
 	for more := true; more; {
-		if err := admin.QueryRowContext(ctx, "SELECT bool_or(step_left) FROM "+audit.MaintainFunction+"()").Scan(&more); err != nil {
+		if err := admin.QueryRowContext(ctx, "SELECT bool_or(step_left) FROM "+audit.RecordSchema+"."+audit.MaintainFunction+"()").Scan(&more); err != nil {
 			t.Fatalf("audit_maintain: %v", err)
 		}
 	}

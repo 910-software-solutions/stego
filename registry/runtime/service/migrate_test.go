@@ -115,7 +115,7 @@ func TestMigrate(t *testing.T) {
 		endpoint, key := startSpiceDB(t)
 		f := newFixture(t)
 		settings := MigrationSettings{DatabaseURL: f.database, SpiceDB: SpiceDB{Endpoint: endpoint, Key: key, InsecureLoopback: true}}
-		want := []string{StepOwnerRole, StepJobLock, StepLedgerCheck, StepJobsDrained, StepAuthorizationSchema, StepTables, StepTenantKeys, StepTenantKeysValidate, StepOutboxQueue, StepOutboxSequence, StepAuditTables, StepAuditSink,
+		want := []string{StepOwnerRole, StepJobLock, StepLedgerCheck, StepRuntimeSchema, StepJobsDrained, StepAuthorizationSchema, StepTables, StepTenantKeys, StepTenantKeysValidate, StepOutboxQueue, StepOutboxSequence, StepAuditTables, StepAuditSink,
 			StepIdempotencyKeys, StepAuthorizationTables, StepRuntimeGrants, StepAuthorizationIndex, StepAuditPartitions, StepReleaseReports, StepSchemaAgain, StepSchemaServed, StepManifestBefore, StepBackfill, StepManifest, StepReleaseIdentity}
 		run := func(m Migration) (*steps, error) {
 			s := &steps{backends: map[int]bool{}}
@@ -134,7 +134,7 @@ func TestMigrate(t *testing.T) {
 				t.Fatalf("Migrate on %s ran %v on %d connections, want %v on one", pass, s.names, len(s.backends), want)
 			}
 			// The last step writes the one release identity row of the release and its workers (ST-SUP-RC35-OC13).
-			got, found, err := tenant.ReadIdentity(context.Background(), f.admin, "public")
+			got, found, err := tenant.ReadIdentity(context.Background(), f.admin, "stego")
 			if err != nil || !found || got != m.Parts.Identity() || got.Workers != tenant.WorkersDigest(m.Parts.WorkerNames) {
 				t.Fatalf("Migrate on %s left the release identity row %+v (found %v, %v), want %+v", pass, got, found, err, m.Parts.Identity())
 			}
@@ -164,16 +164,16 @@ func TestMigrate(t *testing.T) {
 		}
 		// The job made the objects and the grants of the runtime role, and the partitions of the audit table.
 		var granted bool
-		if err := f.admin.QueryRow(`SELECT has_table_privilege($1, 'public.orders', 'INSERT') AND has_table_privilege($1, 'public.idempotency_keys', 'UPDATE')
- AND has_function_privilege($1, 'public.idempotency_keys_purge(timestamptz, integer)', 'EXECUTE') AND to_regclass('stego_outbox.messages') IS NOT NULL AND to_regclass('public.authz_floor') IS NOT NULL`, f.runtime).Scan(&granted); err != nil || !granted {
+		if err := f.admin.QueryRow(`SELECT has_table_privilege($1, 'public.orders', 'INSERT') AND has_table_privilege($1, 'stego.idempotency_keys', 'UPDATE')
+ AND has_function_privilege($1, 'stego.idempotency_keys_purge(timestamptz, integer)', 'EXECUTE') AND to_regclass('stego_outbox.messages') IS NOT NULL AND to_regclass('stego.authz_floor') IS NOT NULL`, f.runtime).Scan(&granted); err != nil || !granted {
 			t.Fatalf("the job did not make the objects and the grants of the runtime role: %v", err)
 		}
 		// The tables step made the tenant list of the tenant runtime, owned by the owner role, which the runtime role
 		// reads and writes only through its functions (ST-SUP-RP04-LC07, ST-SUP-Q97).
 		var listed bool
-		if err := f.admin.QueryRow(`SELECT has_table_privilege($1, 'public.stego_tenants', 'SELECT') AND NOT has_table_privilege($1, 'public.stego_tenants', 'INSERT')
- AND has_function_privilege($1, 'public.stego_provision_tenant(text)', 'EXECUTE')
- AND (SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'stego_tenants') = $2`, f.runtime, f.owner).Scan(&listed); err != nil || !listed {
+		if err := f.admin.QueryRow(`SELECT has_table_privilege($1, 'stego.stego_tenants', 'SELECT') AND NOT has_table_privilege($1, 'stego.stego_tenants', 'INSERT')
+ AND has_function_privilege($1, 'stego.stego_provision_tenant(text)', 'EXECUTE')
+ AND (SELECT tableowner FROM pg_tables WHERE schemaname = 'stego' AND tablename = 'stego_tenants') = $2`, f.runtime, f.owner).Scan(&listed); err != nil || !listed {
 			t.Fatalf("the job did not make the tenant list for the runtime role: %v", err)
 		}
 		// The audit sink step made the default table of the audit sink, owned by the owner role, with SELECT and INSERT
@@ -186,7 +186,7 @@ func TestMigrate(t *testing.T) {
 			t.Fatalf("the job did not make the default audit sink for the worker role: %v", err)
 		}
 		var partitions int
-		if err := f.admin.QueryRow(`SELECT count(*) FROM pg_inherits WHERE inhparent = 'public.audit_event'::regclass`).Scan(&partitions); err != nil || partitions < 2 {
+		if err := f.admin.QueryRow(`SELECT count(*) FROM pg_inherits WHERE inhparent = 'stego.audit_event'::regclass`).Scan(&partitions); err != nil || partitions < 2 {
 			t.Fatalf("the job made %d audit partitions, want this month and the next: %v", partitions, err)
 		}
 
@@ -289,11 +289,11 @@ func retypeJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixtur
 			t.Fatal(err)
 		}
 	}
-	tenants, err := tenant.Migration("public", f.runtime)
+	tenants, err := tenant.Migration("stego", f.runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner(tenants)
+	owner(pgtest.RuntimeSchema(f.runtime) + tenants)
 	owner(lease.LeasesTable)
 	owner(boardsDDL(t, f.owner))
 	counts := map[string]int{"tenant-a": 10, "tenant-b": 0, "tenant-c": 15}
@@ -303,7 +303,7 @@ func retypeJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixtur
 		if provision != nil {
 			provision(f, id)
 		} else {
-			owner(`INSERT INTO public.stego_tenants (tenant_id) VALUES ($1)`, id)
+			owner(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1)`, id)
 		}
 		for i := range counts[id] {
 			tx, err := f.admin.BeginTx(ctx, nil)
@@ -328,7 +328,7 @@ func retypeJobWith(t *testing.T, provision func(f *fixture, id string)) (*fixtur
 	// One row keeps the new value that the trigger gave it, so the backfill leaves it and moves the 24 others.
 	unmove(t, f, "code <> 3003")
 	backfills, err := CopyBackfills([]lease.Copy{{Change: "board-code-retype", Table: "boards", TenantColumn: "tenant_id", From: "code", To: "code_string", Check: "boards_code_string_complete",
-		Convert: "CAST({K} AS pg_catalog.text)"}}, "public")
+		Convert: "CAST({K} AS pg_catalog.text)"}}, "stego")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func takeBackfillLease(ctx context.Context, conn *sql.Conn, name string) (int64,
 			_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
 		}
 	}()
-	if _, err := conn.ExecContext(ctx, `UPDATE public.leases SET expires_at = now() - interval '1 second' WHERE name = $1`, name); err != nil {
+	if _, err := conn.ExecContext(ctx, `UPDATE stego.leases SET expires_at = now() - interval '1 second' WHERE name = $1`, name); err != nil {
 		return 0, err
 	}
 	held, err := other.Acquire(ctx)
@@ -370,7 +370,7 @@ func takeBackfillLease(ctx context.Context, conn *sql.Conn, name string) (int64,
 	// Read the new holder inside the transaction. Check the commit
 	// separately so that expiry cannot hide a successful transfer.
 	var xid, status string
-	if err := conn.QueryRowContext(ctx, "SELECT pg_current_xact_id()::text FROM public.leases WHERE name=$1 AND holder=$2 AND token=$3",
+	if err := conn.QueryRowContext(ctx, "SELECT pg_current_xact_id()::text FROM stego.leases WHERE name=$1 AND holder=$2 AND token=$3",
 		name, other.Holder(), held.Token()).Scan(&xid); err != nil {
 		return 0, err
 	}
@@ -421,7 +421,7 @@ func TestMigrateBackfill(t *testing.T) {
 			t.Fatalf("%d rows have no new value equal to the old one (error %v)", unmoved, err)
 		}
 		var leases int
-		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM public.leases WHERE name = 'stego.backfill.board-code-retype'`).Scan(&leases); err != nil || leases != 1 {
+		if err := f.admin.QueryRowContext(ctx, `SELECT count(*) FROM stego.leases WHERE name = 'stego.backfill.board-code-retype'`).Scan(&leases); err != nil || leases != 1 {
 			t.Fatalf("there are %d leases stego.backfill.board-code-retype (error %v), want 1", leases, err)
 		}
 		// A job that stops after its first batches resumes from the checkpoint in the next run, and moves each row once.
@@ -509,7 +509,7 @@ func TestMigrateBackfill(t *testing.T) {
 // the lease table, the role of the lease client (controllerLease).
 func runtimeGrants(t *testing.T, f *fixture) {
 	t.Helper()
-	for _, statement := range []string{"GRANT USAGE ON SCHEMA stego_schema TO " + f.runtime, "GRANT SELECT, UPDATE ON TABLE public.leases TO " + f.runtime} {
+	for _, statement := range []string{"GRANT USAGE ON SCHEMA stego_schema TO " + f.runtime, "GRANT SELECT, UPDATE ON TABLE stego.leases TO " + f.runtime} {
 		if _, err := f.admin.Exec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
@@ -556,11 +556,11 @@ func TestMigrateBackfillComplete(t *testing.T) {
 				t.Cleanup(func() { _ = pool.Close() })
 			}
 			// The tenants come into the list only through Provision, as the runtime role (ST-SUP-RP04-LC07).
-			if err := tenant.Provision(ctx, pool, "public", mustTenant(t, id), nil); err != nil {
+			if err := tenant.Provision(ctx, pool, "stego", mustTenant(t, id), nil); err != nil {
 				t.Fatal(err)
 			}
 		})
-		if err := tenant.Retire(ctx, pool, "public", mustTenant(t, "tenant-c"), nil); err != nil {
+		if err := tenant.Retire(ctx, pool, "stego", mustTenant(t, "tenant-c"), nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := runBackfills(ctx, f.admin, m); err != nil {
@@ -578,7 +578,7 @@ func TestMigrateBackfillComplete(t *testing.T) {
 		// The retired tenant keeps its 15 rows, each moved, and its row in the list with a retire time.
 		var kept, retired int
 		if err := f.admin.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM public.boards WHERE tenant_id = 'tenant-c' AND code_string = code::text),
- (SELECT count(*) FROM public.stego_tenants WHERE tenant_id = 'tenant-c' AND retired_at IS NOT NULL)`).Scan(&kept, &retired); err != nil || kept != 15 || retired != 1 {
+ (SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 'tenant-c' AND retired_at IS NOT NULL)`).Scan(&kept, &retired); err != nil || kept != 15 || retired != 1 {
 			t.Fatalf("the retired tenant keeps %d moved rows and %d retired list rows (error %v); want 15 and 1", kept, retired, err)
 		}
 	})
@@ -625,7 +625,7 @@ func TestMigrateBackfillComplete(t *testing.T) {
 			t.Fatalf("%d rows have no new value (error %v), want the 2 of tenant-d", unmoved, err)
 		}
 		// The fix: tenant-d is provisioned. The next run passes over the rows again and completes.
-		if _, err := f.admin.ExecContext(ctx, `INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-d')`); err != nil {
+		if _, err := f.admin.ExecContext(ctx, `INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-d')`); err != nil {
 			t.Fatal(err)
 		}
 		job.Holder = "job-2"
@@ -731,12 +731,12 @@ func TestBackfillFunctions(t *testing.T) {
 		}
 		defer rt.Close()
 		leaseName := BackfillLeaseName("board-code-retype")
-		// The runtime role can change a lease row (UPDATE on public.leases), so the forged calls name a lease row
+		// The runtime role can change a lease row (UPDATE on stego.leases), so the forged calls name a lease row
 		// that they match: only the missing grant refuses them.
-		if _, err := f.admin.Exec(`INSERT INTO public.leases (name) VALUES ($1)`, leaseName); err != nil {
+		if _, err := f.admin.Exec(`INSERT INTO stego.leases (name) VALUES ($1)`, leaseName); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := rt.Exec(`UPDATE public.leases SET holder = 'forger', expires_at = now() + interval '1 hour', token = 1 WHERE name = $1`, leaseName); err != nil {
+		if _, err := rt.Exec(`UPDATE stego.leases SET holder = 'forger', expires_at = now() + interval '1 hour', token = 1 WHERE name = $1`, leaseName); err != nil {
 			t.Fatal(err)
 		}
 		forged := []struct{ name, statement string }{
@@ -758,7 +758,7 @@ func TestBackfillFunctions(t *testing.T) {
 			t.Fatalf("after the forged calls the checkpoint has the token %d, complete %v (error %v); want 0 and not complete", token, completed, err)
 		}
 		// The job then moves every row: nothing that the runtime role did stops it or makes it skip the change.
-		if _, err := f.admin.Exec(`UPDATE public.leases SET expires_at = '-infinity' WHERE name = $1`, leaseName); err != nil {
+		if _, err := f.admin.Exec(`UPDATE stego.leases SET expires_at = '-infinity' WHERE name = $1`, leaseName); err != nil {
 			t.Fatal(err)
 		}
 		job := m
@@ -775,11 +775,11 @@ func TestBackfillFunctions(t *testing.T) {
 		f, _, _ := retypeJob(t)
 		ctx := context.Background()
 		leaseName := BackfillLeaseName("board-code-retype")
-		if _, err := f.admin.Exec(`INSERT INTO public.leases (name, holder, expires_at, token) VALUES ($1, 'job-a', now() + interval '1 hour', 3)`, leaseName); err != nil {
+		if _, err := f.admin.Exec(`INSERT INTO stego.leases (name, holder, expires_at, token) VALUES ($1, 'job-a', now() + interval '1 hour', 3)`, leaseName); err != nil {
 			t.Fatal(err)
 		}
 		// The lease of another change, held by the same holder with the same token (recheck of PR #291).
-		if _, err := f.admin.Exec(`INSERT INTO public.leases (name, holder, expires_at, token) VALUES ('stego.backfill.other-change', 'job-a', now() + interval '1 hour', 3)`); err != nil {
+		if _, err := f.admin.Exec(`INSERT INTO stego.leases (name, holder, expires_at, token) VALUES ('stego.backfill.other-change', 'job-a', now() + interval '1 hour', 3)`); err != nil {
 			t.Fatal(err)
 		}
 		// checkpoint runs the function as the owner role and gives the count of rows it changed.
@@ -819,7 +819,7 @@ func TestBackfillFunctions(t *testing.T) {
 		if n := checkpoint(3, leaseName, "job-a"); n != 1 {
 			t.Fatalf("the checkpoint of the holder with its token changed %d rows, want 1", n)
 		}
-		if _, err := f.admin.Exec(`UPDATE public.leases SET expires_at = now() - interval '1 second' WHERE name = $1`, leaseName); err != nil {
+		if _, err := f.admin.Exec(`UPDATE stego.leases SET expires_at = now() - interval '1 second' WHERE name = $1`, leaseName); err != nil {
 			t.Fatal(err)
 		}
 		if n := checkpoint(3, leaseName, "job-a"); n != 0 {
@@ -1197,7 +1197,7 @@ func TestMigrateBackfillStall(t *testing.T) {
 		// holder's token and expires at once, so the next run does not wait one lease duration for it (review of PR
 		// #387, L2).
 		var released bool
-		if err := f.admin.QueryRowContext(ctx, `SELECT expires_at = '-infinity' FROM public.leases WHERE name = $1`, BackfillLeaseName("board-code-retype")).Scan(&released); err != nil || !released {
+		if err := f.admin.QueryRowContext(ctx, `SELECT expires_at = '-infinity' FROM stego.leases WHERE name = $1`, BackfillLeaseName("board-code-retype")).Scan(&released); err != nil || !released {
 			t.Fatalf("after the time limit the lease of the stalled job is released %v (error %v), want released", released, err)
 		}
 		// The next run, after the lock is released, resumes from the checkpoint and moves each other row once.
@@ -1483,7 +1483,7 @@ func TestMigrateLedgerRole(t *testing.T) {
 			t.Fatal(err)
 		}
 		var keys string
-		if err := f.admin.QueryRow("SELECT pg_catalog.to_regclass('public.idempotency_keys')::text").Scan(&keys); err != nil || keys == "" {
+		if err := f.admin.QueryRow("SELECT pg_catalog.to_regclass('stego.idempotency_keys')::text").Scan(&keys); err != nil || keys == "" {
 			t.Fatalf("the key table is not in public: %q, %v", keys, err)
 		}
 		var elsewhere int
@@ -1503,7 +1503,7 @@ func TestMigrateLocks(t *testing.T) {
 		}
 		// A purge policy of the key table is gone, so the run again has a change to make, which needs ACCESS
 		// EXCLUSIVE on the table; a run with nothing to change takes no such lock (T11).
-		if _, err := f.admin.Exec("DROP POLICY idempotency_keys_purge_delete ON public.idempotency_keys"); err != nil {
+		if _, err := f.admin.Exec("DROP POLICY idempotency_keys_purge_delete ON stego.idempotency_keys"); err != nil {
 			t.Fatal(err)
 		}
 		// A long transaction of the running release reads the key table and holds it.
@@ -1512,7 +1512,7 @@ func TestMigrateLocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = long.Rollback() }()
-		if _, err := long.Exec("SELECT count(*) FROM public.idempotency_keys"); err != nil {
+		if _, err := long.Exec("SELECT count(*) FROM stego.idempotency_keys"); err != nil {
 			t.Fatal(err)
 		}
 		waits := make(chan string, 64)
@@ -1532,7 +1532,7 @@ func TestMigrateLocks(t *testing.T) {
 		}
 		read := func(what string) {
 			var n int
-			if err := reader.QueryRowContext(context.Background(), "SELECT count(*) FROM public.idempotency_keys").Scan(&n); err != nil {
+			if err := reader.QueryRowContext(context.Background(), "SELECT count(*) FROM stego.idempotency_keys").Scan(&n); err != nil {
 				t.Fatalf("a read of the key table %s failed: %v", what, err)
 			}
 		}
@@ -1587,7 +1587,7 @@ func TestMigrateLocks(t *testing.T) {
 		defer func() { _ = writer.Rollback() }()
 		var tables []string
 		rows, err := writer.Query(`SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname) FROM pg_catalog.pg_class AS c
- JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND n.nspname IN ('public', 'stego_outbox', 'stego_audit_sink')
+ JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND n.nspname IN ('public', 'stego', 'stego_outbox', 'stego_audit_sink')
  AND c.relname <> 'orders' ORDER BY 1`)
 		if err != nil {
 			t.Fatal(err)
@@ -1602,7 +1602,7 @@ func TestMigrateLocks(t *testing.T) {
 		if err := rows.Close(); err != nil {
 			t.Fatal(err)
 		}
-		for _, table := range []string{"public.idempotency_keys", "stego_outbox.messages", "public.audit_event", "public.authz_revocation_tuples", "stego_audit_sink.entries"} {
+		for _, table := range []string{"stego.idempotency_keys", "stego_outbox.messages", "stego.audit_event", "stego.authz_revocation_tuples", "stego_audit_sink.entries"} {
 			if !slices.Contains(tables, table) {
 				t.Fatalf("the job made the tables %v, want %s among them", tables, table)
 			}
@@ -1639,22 +1639,22 @@ func TestMigrateLocks(t *testing.T) {
 		// states it.
 		for _, statement := range []string{
 			"ALTER TABLE stego_outbox.messages NO FORCE ROW LEVEL SECURITY",
-			"ALTER TABLE public.audit_chain_heads DISABLE ROW LEVEL SECURITY",
-			"DROP POLICY idempotency_keys_purge_delete ON public.idempotency_keys",
+			"ALTER TABLE stego.audit_chain_heads DISABLE ROW LEVEL SECURITY",
+			"DROP POLICY idempotency_keys_purge_delete ON stego.idempotency_keys",
 			// The same name, command, roles and expression, but restrictive: Policy.Holds reads polpermissive (#301 L1).
-			"DROP POLICY idempotency_keys_purge_select ON public.idempotency_keys",
-			"CREATE POLICY idempotency_keys_purge_select ON public.idempotency_keys AS RESTRICTIVE FOR SELECT TO " + f.purge + " USING (true)",
+			"DROP POLICY idempotency_keys_purge_select ON stego.idempotency_keys",
+			"CREATE POLICY idempotency_keys_purge_select ON stego.idempotency_keys AS RESTRICTIVE FOR SELECT TO " + f.purge + " USING (true)",
 			"ALTER POLICY messages_tenant ON stego_outbox.messages USING (true)",
-			"ALTER POLICY tenant_wall ON public.audit_event WITH CHECK (true)",
-			"ALTER POLICY authz_revocations_tenant ON public.authz_revocations TO " + f.runtime,
+			"ALTER POLICY tenant_wall ON stego.audit_event WITH CHECK (true)",
+			"ALTER POLICY authz_revocations_tenant ON stego.authz_revocations TO " + f.runtime,
 			"ALTER POLICY messages_relay_select ON stego_outbox.messages TO " + f.runtime + ", " + f.outboxRelay,
 			"DROP INDEX stego_outbox.messages_done",
-			"DROP INDEX public.idempotency_keys_expires_at",
-			"DROP INDEX public.authz_revocation_tuples_revocation",
-			"DROP INDEX public.authz_revocations_pending",
-			"DROP TRIGGER audit_retention_checkpoints_reject_statement ON public.audit_retention_checkpoints",
-			"ALTER TABLE public.audit_anchor_boundaries DISABLE TRIGGER audit_anchor_boundaries_guard",
-			"DROP TRIGGER authz_revocation_tuple_check ON public.authz_revocation_tuples",
+			"DROP INDEX stego.idempotency_keys_expires_at",
+			"DROP INDEX stego.authz_revocation_tuples_revocation",
+			"DROP INDEX stego.authz_revocations_pending",
+			"DROP TRIGGER audit_retention_checkpoints_reject_statement ON stego.audit_retention_checkpoints",
+			"ALTER TABLE stego.audit_anchor_boundaries DISABLE TRIGGER audit_anchor_boundaries_guard",
+			"DROP TRIGGER authz_revocation_tuple_check ON stego.authz_revocation_tuples",
 		} {
 			if _, err := f.admin.Exec(statement); err != nil {
 				t.Fatalf("%s: %v", statement, err)
@@ -1753,10 +1753,10 @@ func TestMigrateLocks(t *testing.T) {
 			}
 			return strings.Join(got, ",")
 		}
-		want := map[string]string{"public.orders": "SELECT,INSERT,UPDATE", "public.audit_event": "INSERT",
-			"public.audit_chain_heads": "SELECT,INSERT,UPDATE", "public.idempotency_keys": "SELECT,INSERT,UPDATE",
-			"public.authz_floor": "SELECT", "public.audit_anchor_boundaries": "", "public.audit_retention_checkpoints": "",
-			"public.authz_revocations": "", "public.authz_revocation_tuples": "", "public.stego_tenants": ""}
+		want := map[string]string{"public.orders": "SELECT,INSERT,UPDATE", "stego.audit_event": "INSERT",
+			"stego.audit_chain_heads": "SELECT,INSERT,UPDATE", "stego.idempotency_keys": "SELECT,INSERT,UPDATE",
+			"stego.authz_floor": "SELECT", "stego.audit_anchor_boundaries": "", "stego.audit_retention_checkpoints": "",
+			"stego.authz_revocations": "", "stego.authz_revocation_tuples": "", "stego.stego_tenants": ""}
 		// The job with a consuming worker that writes orders passes its schema manifest check at its end, which holds
 		// the grant of the worker role on the revocation floor and on the key table.
 		if err := Migrate(context.Background(), settings, consuming("orders")); err != nil {
@@ -1768,7 +1768,7 @@ func TestMigrateLocks(t *testing.T) {
 			}
 		}
 		// A write that the worker did not declare is refused: a worker declares no delete.
-		if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO public.orders (tenant_id, id, status) VALUES ('t1', 'o1', 'open')`); err != nil {
+		if _, err := f.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO public.orders (tenant_id, id, status) VALUES ('t1', 'o1', 'open')`); err != nil {
 			t.Fatal(err)
 		}
 		asWorker := func(statement string) error {
@@ -1791,13 +1791,13 @@ func TestMigrateLocks(t *testing.T) {
 		// key and the deferred check of the tuple row pass (walkthrough 8, W8-B1; security review of PR #421, L2).
 		relateAsWorker(t, f, endpoint, key)
 		var tuples int
-		if err := f.admin.QueryRow(`SELECT count(*) FROM public.authz_revocation_tuples`).Scan(&tuples); err != nil || tuples != 1 {
+		if err := f.admin.QueryRow(`SELECT count(*) FROM stego.authz_revocation_tuples`).Scan(&tuples); err != nil || tuples != 1 {
 			t.Fatalf("the worker's relate recorded %d tuple rows (%v), want 1", tuples, err)
 		}
 		var refused interface{ SQLState() string }
-		for _, statement := range []string{`SELECT count(*) FROM public.authz_revocations`, `SELECT count(*) FROM public.authz_revocation_tuples`,
-			`UPDATE public.authz_revocations SET done = 1`,
-			`INSERT INTO public.authz_revocations (id, tenant_id, principal, tuple_count) VALUES (gen_random_uuid(), 't1', 'service_account:w', 9)`} {
+		for _, statement := range []string{`SELECT count(*) FROM stego.authz_revocations`, `SELECT count(*) FROM stego.authz_revocation_tuples`,
+			`UPDATE stego.authz_revocations SET done = 1`,
+			`INSERT INTO stego.authz_revocations (id, tenant_id, principal, tuple_count) VALUES (gen_random_uuid(), 't1', 'service_account:w', 9)`} {
 			if err := asWorker(statement); !errors.As(err, &refused) || refused.SQLState() != "42501" {
 				t.Fatalf("%s as the worker role gave %v, want SQLSTATE 42501", statement, err)
 			}
@@ -1880,9 +1880,9 @@ func TestMigrateLocks(t *testing.T) {
 			{`SELECT has_column_privilege($1, 'public.orders', 'authz_token', 'UPDATE')`, "UPDATE of the token of orders"},
 			{`SELECT has_column_privilege($1, 'public.orders', 'tenant_id', 'SELECT')`, "SELECT of the tenant of orders"},
 			{`SELECT has_table_privilege($1, 'public.orders', 'UPDATE')`, "UPDATE on orders"},
-			{`SELECT has_table_privilege($1, 'public.idempotency_keys', 'INSERT')`, "INSERT on idempotency_keys"},
-			{`SELECT has_table_privilege($1, 'public.audit_event', 'INSERT')`, "INSERT on audit_event"},
-			{`SELECT has_table_privilege($1, 'public.authz_floor', 'SELECT')`, "SELECT on authz_floor"},
+			{`SELECT has_table_privilege($1, 'stego.idempotency_keys', 'INSERT')`, "INSERT on idempotency_keys"},
+			{`SELECT has_table_privilege($1, 'stego.audit_event', 'INSERT')`, "INSERT on audit_event"},
+			{`SELECT has_table_privilege($1, 'stego.authz_floor', 'SELECT')`, "SELECT on authz_floor"},
 		}
 		var lost []string
 		// The relay of a release with no consumer needs the column grants on the token only.
@@ -1925,7 +1925,7 @@ func TestMigrateLocks(t *testing.T) {
 		}
 		// The worker role reads no audit event: its insert returns no row.
 		var reads bool
-		if err := f.admin.QueryRow(`SELECT has_table_privilege($1, 'public.audit_event', 'SELECT')`, f.worker).Scan(&reads); err != nil || reads {
+		if err := f.admin.QueryRow(`SELECT has_table_privilege($1, 'stego.audit_event', 'SELECT')`, f.worker).Scan(&reads); err != nil || reads {
 			t.Fatalf("the worker role may read audit_event (%v), want no SELECT", err)
 		}
 	})
@@ -2181,12 +2181,12 @@ func catalogObjects(t *testing.T, db *sql.DB) []string {
 	t.Helper()
 	rows, err := db.Query(`SELECT 'table ' || c.oid::regclass::text || ' ' || c.relrowsecurity || ' ' || c.relforcerowsecurity
  FROM pg_catalog.pg_class AS c JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
- WHERE c.relkind IN ('r', 'p') AND n.nspname IN ('public', 'stego_outbox', 'stego_audit_sink')
+ WHERE c.relkind IN ('r', 'p') AND n.nspname IN ('public', 'stego', 'stego_outbox', 'stego_audit_sink')
 UNION ALL SELECT 'policy ' || p.polrelid::regclass::text || ' ' || p.polname || ' ' || p.polcmd::text || ' ' || p.polpermissive ||
  ' ' || (SELECT string_agg(CASE WHEN r = 0 THEN 'public' ELSE r::regrole::text END, ',' ORDER BY 1) FROM unnest(p.polroles) AS r) ||
  ' ' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-') || ' ' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-') FROM pg_catalog.pg_policy AS p
 UNION ALL SELECT 'index ' || pg_get_indexdef(i.indexrelid) FROM pg_catalog.pg_index AS i JOIN pg_catalog.pg_class AS c ON c.oid = i.indexrelid
- JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'stego_outbox', 'stego_audit_sink')
+ JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'stego', 'stego_outbox', 'stego_audit_sink')
 UNION ALL SELECT 'trigger ' || pg_get_triggerdef(g.oid) || ' ' || g.tgenabled::text FROM pg_catalog.pg_trigger AS g WHERE NOT g.tgisinternal
 ORDER BY 1`)
 	if err != nil {
@@ -2251,7 +2251,7 @@ func ordersManifest() manifest.Manifest {
 	return manifest.Manifest{Tables: []manifest.Table{{Schema: "public", Name: "orders", RowSecurity: true,
 		Indexes: []manifest.Index{{Name: "orders_pkey", Columns: []string{"tenant_id", "id"}}},
 		// The tenant key, which the job adds after the tenant list (decision on ST-SUP-Q124 (a)).
-		Constraints: []manifest.Constraint{{Name: ordersTenantKey, Kind: manifest.KindForeignKey, Definition: "FOREIGN KEY (tenant_id) REFERENCES public.stego_tenants(tenant_id)"}},
+		Constraints: []manifest.Constraint{{Name: ordersTenantKey, Kind: manifest.KindForeignKey, Definition: "FOREIGN KEY (tenant_id) REFERENCES stego.stego_tenants(tenant_id)"}},
 		TenantKey:   &manifest.TenantKey{Name: ordersTenantKey, Column: "tenant_id"},
 		Columns: []manifest.Column{{Name: "tenant_id", Type: "text", NotNull: true}, {Name: "status", Type: "text", NotNull: true},
 			{Name: "version", Type: "bigint", Default: "1"}, {Name: "authz_token", Type: "text", Default: "''::text"}},
@@ -2274,7 +2274,7 @@ func (f *fixture) migration(calls *int) Migration {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authzText, err := authz.Migration("public", f.runtime, f.relay, f.outboxRelay, f.worker)
+	authzText, err := authz.Migration("stego", f.runtime, f.relay, f.outboxRelay, f.worker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2314,7 +2314,7 @@ func (f *fixture) migration(calls *int) Migration {
 // fixtureGrants are the GRANT statements of the runtime role of the fixture, without the grantee, which the
 // migration job grants and the parts give the schema manifest (ST-SUP-RP14-LC06).
 var fixtureGrants = []string{`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "public"."orders"`,
-	`GRANT SELECT, INSERT, UPDATE ON TABLE "public"."idempotency_keys"`}
+	`GRANT SELECT, INSERT, UPDATE ON TABLE "stego"."idempotency_keys"`}
 
 // The wait for the schema is a no-op in a test with no SpiceDB, as WriteSchema of the fixture is.
 func init() {
@@ -2707,10 +2707,10 @@ func TestMigrateManifestBefore(t *testing.T) {
 }
 
 // tenantKeyOf reads the tenant key of orders: whether it is there, validated, NO ACTION on delete and on update, and
-// refers to public.stego_tenants.
+// refers to stego.stego_tenants.
 func tenantKeyOf(t *testing.T, f *fixture) (present, validated, noAction bool) {
 	t.Helper()
-	err := f.admin.QueryRow(`SELECT k.convalidated, k.confdeltype = 'a' AND k.confupdtype = 'a' AND k.confrelid = to_regclass('public.stego_tenants')
+	err := f.admin.QueryRow(`SELECT k.convalidated, k.confdeltype = 'a' AND k.confupdtype = 'a' AND k.confrelid = to_regclass('stego.stego_tenants')
   FROM pg_constraint k WHERE k.conrelid = to_regclass('public.orders') AND k.conname = $1 AND k.contype = 'f'`, ordersTenantKey).Scan(&validated, &noAction)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, false, false
@@ -2767,7 +2767,7 @@ func TestMigrateTenantKeys(t *testing.T) {
 			t.Fatalf("the key at the add step is %v and at the validate step %v (there, validated), want none and then NOT VALID", atAdd, atValidate)
 		}
 		if present, validated, noAction := tenantKeyOf(t, f); !present || !validated || !noAction {
-			t.Fatalf("after the job the tenant key of orders is there %v, validated %v, NO ACTION to public.stego_tenants %v", present, validated, noAction)
+			t.Fatalf("after the job the tenant key of orders is there %v, validated %v, NO ACTION to stego.stego_tenants %v", present, validated, noAction)
 		}
 		// An index leads with the tenant column, so the check of a delete from the tenant list is an index probe.
 		var led bool
@@ -2776,7 +2776,7 @@ func TestMigrateTenantKeys(t *testing.T) {
 			t.Fatalf("no valid index of orders leads with tenant_id (error %v)", err)
 		}
 		for _, id := range []string{"tenant-a", "tenant-b"} {
-			if _, err := f.admin.Exec("INSERT INTO public.stego_tenants (tenant_id) VALUES ($1)", id); err != nil {
+			if _, err := f.admin.Exec("INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1)", id); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -2801,10 +2801,10 @@ func TestMigrateTenantKeys(t *testing.T) {
 		if code := asRuntime(t, runtime, "tenant-z", insert, "tenant-z", "o3"); code != "23503" {
 			t.Errorf("a write of the unlisted tenant of the transaction gave %q, want the foreign key violation 23503", code)
 		}
-		if _, err := f.admin.Exec("DELETE FROM public.stego_tenants WHERE tenant_id = 'tenant-a'"); sqlState(err) != "23503" {
+		if _, err := f.admin.Exec("DELETE FROM stego.stego_tenants WHERE tenant_id = 'tenant-a'"); sqlState(err) != "23503" {
 			t.Errorf("the delete of a list row with rows gave %v, want the foreign key violation 23503", err)
 		}
-		if _, err := f.admin.Exec("DELETE FROM public.stego_tenants WHERE tenant_id = 'tenant-b'"); err != nil {
+		if _, err := f.admin.Exec("DELETE FROM stego.stego_tenants WHERE tenant_id = 'tenant-b'"); err != nil {
 			t.Errorf("the delete of a list row with no rows gave %v", err)
 		}
 	})
@@ -2919,7 +2919,7 @@ func TestMigrateTenantKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"tenant-a", "tenant-b"} {
-			if _, err := f.admin.Exec("INSERT INTO public.stego_tenants (tenant_id) VALUES ($1)", id); err != nil {
+			if _, err := f.admin.Exec("INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1)", id); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -2942,12 +2942,12 @@ func TestMigrateTenantKeys(t *testing.T) {
 		if err := tx.QueryRow("SELECT count(*) FROM public.orders").Scan(&seen); err != nil || seen != 0 {
 			t.Fatalf("the owner role with the tenant setting tenant-b sees %d orders (error %v), want none", seen, err)
 		}
-		if _, err := tx.Exec("DELETE FROM public.stego_tenants WHERE tenant_id = 'tenant-a'"); sqlState(err) != "23503" {
+		if _, err := tx.Exec("DELETE FROM stego.stego_tenants WHERE tenant_id = 'tenant-a'"); sqlState(err) != "23503" {
 			t.Fatalf("the delete of tenant-a as the owner role with the tenant setting tenant-b gave %v, want the foreign key violation 23503", err)
 		}
 		_ = tx.Rollback()
 		var listed bool
-		if err := f.admin.QueryRow("SELECT EXISTS (SELECT 1 FROM public.stego_tenants WHERE tenant_id = 'tenant-a')").Scan(&listed); err != nil || !listed {
+		if err := f.admin.QueryRow("SELECT EXISTS (SELECT 1 FROM stego.stego_tenants WHERE tenant_id = 'tenant-a')").Scan(&listed); err != nil || !listed {
 			t.Fatalf("tenant-a is not in the list after the refused delete (error %v)", err)
 		}
 	})
@@ -2988,8 +2988,8 @@ func TestMigrateInbox(t *testing.T) {
 		// The worker role reads the tenant list in the write of each record, and does not write it (security review of
 		// PR #418, L1).
 		var reads, writes bool
-		if err := f.admin.QueryRow(`SELECT has_table_privilege($1, 'public.stego_tenants', 'SELECT'),
-			has_table_privilege($1, 'public.stego_tenants', 'INSERT') OR has_table_privilege($1, 'public.stego_tenants', 'UPDATE')`,
+		if err := f.admin.QueryRow(`SELECT has_table_privilege($1, 'stego.stego_tenants', 'SELECT'),
+			has_table_privilege($1, 'stego.stego_tenants', 'INSERT') OR has_table_privilege($1, 'stego.stego_tenants', 'UPDATE')`,
 			f.worker).Scan(&reads, &writes); err != nil || !reads || writes {
 			t.Fatalf("the worker role reads the tenant list %t and writes it %t (%v), want read only", reads, writes, err)
 		}
@@ -3155,7 +3155,7 @@ func relateAsWorker(t *testing.T, f *fixture, endpoint, key string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	az, err := authz.New(authz.Config{Provider: provider, DB: runtimeDB, Schema: "public", Outbox: queue})
+	az, err := authz.New(authz.Config{Provider: provider, DB: runtimeDB, Schema: "stego", Outbox: queue})
 	if err != nil {
 		t.Fatal(err)
 	}

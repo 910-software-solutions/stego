@@ -146,9 +146,9 @@ func (c *charges) pay(key chargeKey, n int) {
 // adds to it, and the cap holds on failures and checks together, so each check counts toward the cap, also one of a
 // pod of a release before, which raises only checks (security review of PR #489, second review, L3).
 const (
-	stampStatement = `UPDATE public.attempt_counts SET charged_at = pg_catalog.statement_timestamp()
+	stampStatement = `UPDATE stego.attempt_counts SET charged_at = pg_catalog.statement_timestamp()
 WHERE tenant_id = $1 AND counter = $2 AND row_id = $3 AND charged_at IS NULL`
-	chargeStatement = `INSERT INTO public.attempt_counts AS a (tenant_id, counter, row_id, checks, failures, charged_at)
+	chargeStatement = `INSERT INTO stego.attempt_counts AS a (tenant_id, counter, row_id, checks, failures, charged_at)
 VALUES ($1, $2, $3, 1, 0, pg_catalog.statement_timestamp())
 ON CONFLICT (tenant_id, counter, row_id) DO UPDATE SET
 checks = CASE WHEN $5::double precision > 0 AND a.charged_at <= pg_catalog.statement_timestamp() - pg_catalog.make_interval(secs => $5::double precision)
@@ -159,7 +159,7 @@ charged_at = pg_catalog.statement_timestamp()
 WHERE COALESCE(a.failures, 0) + a.checks < $6 AND (a.checks < $4 OR ($5::double precision > 0
 AND a.charged_at <= pg_catalog.statement_timestamp() - pg_catalog.make_interval(secs => $5::double precision)))
 RETURNING a.checks`
-	resetStatement = `DELETE FROM public.attempt_counts WHERE tenant_id = $1 AND counter = $2 AND row_id = $3`
+	resetStatement = `DELETE FROM stego.attempt_counts WHERE tenant_id = $1 AND counter = $2 AND row_id = $3`
 )
 
 // CounterSpec is the generated declaration of the limit of wrong attempts of one compare-only field
@@ -236,11 +236,11 @@ func (s *state) markPurged(entity, id string) {
 
 // purgeRowStatement deletes the counts of one row of the counters $2 in the tenant $1: a delete of the row runs it in
 // its own transaction, so the counts go only with the row (decision ST-SUP-Q216 (a)).
-const purgeRowStatement = `DELETE FROM public.attempt_counts WHERE tenant_id = $1 AND counter = ANY($2::text[]) AND row_id = $3`
+const purgeRowStatement = `DELETE FROM stego.attempt_counts WHERE tenant_id = $1 AND counter = ANY($2::text[]) AND row_id = $3`
 
 // PurgeTenantStatement deletes every count of the tenant $1: the Retire of the tenant runs it in its transaction, so
 // the counts go only with the retire (decision ST-SUP-Q216 (a)).
-const PurgeTenantStatement = `DELETE FROM public.attempt_counts WHERE tenant_id = $1`
+const PurgeTenantStatement = `DELETE FROM stego.attempt_counts WHERE tenant_id = $1`
 
 // UnlockAfter is the window of the decay of the counter: a row at its limit opens again this long after its last
 // charge, while its failures are below FailureCap. Zero is no decay.

@@ -92,7 +92,7 @@ func TestChain(t *testing.T) {
 		}
 		for tenant, n := range map[string]int64{"t1": 3, "t2": 2} {
 			if err := f.inTx(f.owner, tenant, func(tx *sql.Tx) error {
-				rows, err := tx.QueryContext(f.ctx, "SELECT seq, tenant_id, prev_hash, hash FROM "+EventsTable+" ORDER BY seq")
+				rows, err := tx.QueryContext(f.ctx, "SELECT seq, tenant_id, prev_hash, hash FROM "+RecordSchema+"."+EventsTable+" ORDER BY seq")
 				if err != nil {
 					return err
 				}
@@ -126,7 +126,7 @@ func TestChain(t *testing.T) {
 		f.recordN(f.writer(), "t3", 1)
 		var prev []byte
 		if err := f.inTx(f.owner, "t3", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT prev_hash FROM "+EventsTable).Scan(&prev)
+			return tx.QueryRowContext(f.ctx, "SELECT prev_hash FROM "+RecordSchema+"."+EventsTable).Scan(&prev)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -151,10 +151,10 @@ func TestChain(t *testing.T) {
 		if err := f.commit(tx, "t1"); err != nil {
 			t.Fatal(err)
 		}
-		if n := f.count("t1", "SELECT count(*) FROM "+EventsTable+" WHERE seq = 2 AND operation = 'reserve-and-charge' AND hash_version = 2"); n != 1 {
+		if n := f.count("t1", "SELECT count(*) FROM "+RecordSchema+"."+EventsTable+" WHERE seq = 2 AND operation = 'reserve-and-charge' AND hash_version = 2"); n != 1 {
 			t.Errorf("%d rows hold the operation reserve-and-charge with hash_version 2, want 1", n)
 		}
-		if n := f.count("t1", "SELECT count(*) FROM "+EventsTable+" WHERE seq = 1 AND operation = '' AND hash_version = 1 AND id = $1::uuid", old.ID.String()); n != 1 {
+		if n := f.count("t1", "SELECT count(*) FROM "+RecordSchema+"."+EventsTable+" WHERE seq = 1 AND operation = '' AND hash_version = 1 AND id = $1::uuid", old.ID.String()); n != 1 {
 			t.Errorf("the row of version 1 is not stored as version 1")
 		}
 		sink := f.deliver(f.messages())
@@ -168,7 +168,7 @@ func TestChain(t *testing.T) {
 		if findings := f.verify("t1", nil); len(findings) != 0 {
 			t.Fatalf("findings on a chain of a version 1 row and a version 2 row: %v", findings)
 		}
-		f.tamper("t1", "UPDATE "+EventsTable+" SET operation = 'refund' WHERE seq = 2")
+		f.tamper("t1", "UPDATE "+RecordSchema+"."+EventsTable+" SET operation = 'refund' WHERE seq = 2")
 		findings := f.verify("t1", nil)
 		if len(findings) != 1 || findings[0].Kind != FindingHash || findings[0].Seq != 2 {
 			t.Errorf("findings %v, want one hash_differs finding on row 2, whose operation changed", findings)
@@ -191,7 +191,7 @@ func TestChain(t *testing.T) {
 		f := newPG(t)
 		rows := f.recordN(f.writer(), "t1", 5)
 		sink := f.publishAnchor("t1")
-		f.tamper("t1", "UPDATE "+EventsTable+" SET action = 'tampered' WHERE seq = 3")
+		f.tamper("t1", "UPDATE "+RecordSchema+"."+EventsTable+" SET action = 'tampered' WHERE seq = 3")
 		findings := f.verify("t1", sink.of("t1"))
 		if len(findings) != 1 || findings[0].Kind != FindingHash || findings[0].Seq != 3 || findings[0].ID != rows[2].ID {
 			t.Errorf("findings %v, want one hash finding on row 3 (%s)", findings, rows[2].ID)
@@ -202,7 +202,7 @@ func TestChain(t *testing.T) {
 		f := newPG(t)
 		rows := f.recordN(f.writer(), "t1", 5)
 		sink := f.publishAnchor("t1")
-		f.tamper("t1", "UPDATE "+EventsTable+" SET prev_hash = '\\x"+strings.Repeat("ee", 32)+"' WHERE seq = 4")
+		f.tamper("t1", "UPDATE "+RecordSchema+"."+EventsTable+" SET prev_hash = '\\x"+strings.Repeat("ee", 32)+"' WHERE seq = 4")
 		findings := f.verify("t1", sink.of("t1"))
 		if len(findings) == 0 || findings[0].Kind != FindingPrevHash || findings[0].Seq != 4 || findings[0].ID != rows[3].ID {
 			t.Errorf("findings %v, want first a prev_hash finding on row 4 (%s)", findings, rows[3].ID)
@@ -219,7 +219,7 @@ func TestChain(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.tamper("t1", "UPDATE "+EventsTable+" SET action = $1, prev_hash = $2, hash = $3 WHERE seq = 5",
+		f.tamper("t1", "UPDATE "+RecordSchema+"."+EventsTable+" SET action = $1, prev_hash = $2, hash = $3 WHERE seq = 5",
 			head.Action, head.PrevHash, head.Hash)
 		if got := f.verify("t1", nil); len(got) != 0 {
 			t.Fatalf("the chain walk alone finds %v, want nothing", got)
@@ -234,7 +234,7 @@ func TestChain(t *testing.T) {
 		f := newPG(t)
 		f.recordN(f.writer(), "t1", 5)
 		sink := f.publishAnchor("t1")
-		f.tamper("t1", "DELETE FROM "+EventsTable+" WHERE seq > 3")
+		f.tamper("t1", "DELETE FROM "+RecordSchema+"."+EventsTable+" WHERE seq > 3")
 		findings := f.verify("t1", sink.of("t1"))
 		if !hasFinding(findings, Finding{Kind: FindingTruncated, Anchored: 5, Found: 3}) {
 			t.Errorf("findings %v, want a truncation finding with the anchored count 5 and the highest seq 3", findings)
@@ -262,7 +262,7 @@ func TestChain(t *testing.T) {
 		if findings := f.verify("t1", anchors); len(findings) != 0 {
 			t.Errorf("findings after the retention drop: %v", findings)
 		}
-		f.tamper("t1", "DELETE FROM "+EventsTable+" WHERE seq = 4")
+		f.tamper("t1", "DELETE FROM "+RecordSchema+"."+EventsTable+" WHERE seq = 4")
 		findings := f.verify("t1", anchors)
 		if len(findings) != 1 || findings[0].Kind != FindingSeq || findings[0].Seq != 5 {
 			t.Errorf("findings %v, want one finding that the first row after the checkpoint seq 3 has the seq 5", findings)
@@ -273,7 +273,7 @@ func TestChain(t *testing.T) {
 		f := newPG(t)
 		rows := f.recordN(f.writer(), "t1", 5)
 		sink := f.publishAnchor("t1")
-		f.tamper("t1", "DELETE FROM "+EventsTable+" WHERE seq >= 4")
+		f.tamper("t1", "DELETE FROM "+RecordSchema+"."+EventsTable+" WHERE seq >= 4")
 		anchors := append(sink.of("t1"), Anchor{Tenant: "t1", Kind: AnchorPeriodic, Head: rows[2].Hash, Count: 3})
 		findings := f.verify("t1", anchors)
 		if !hasFinding(findings, Finding{Kind: FindingForged, Anchor: 1, Anchored: 3}) {
@@ -289,7 +289,7 @@ func TestChain(t *testing.T) {
 		w := f.writer()
 		f.recordN(w, "t1", 3)
 		f.recordN(w, "t2", 3)
-		f.tamper("t2", "UPDATE "+EventsTable+" SET action = 'tampered' WHERE seq = 2")
+		f.tamper("t2", "UPDATE "+RecordSchema+"."+EventsTable+" SET action = 'tampered' WHERE seq = 2")
 		if got := f.verify("t1", nil); len(got) != 0 {
 			t.Errorf("findings for t1: %v, want none", got)
 		}
@@ -300,7 +300,7 @@ func TestChain(t *testing.T) {
 		// of t2, and Verify refuses a transaction of another tenant.
 		if err := f.inTx(f.runtime, "t1", func(tx *sql.Tx) error {
 			var n int64
-			if err := tx.QueryRowContext(f.ctx, "SELECT count(*) FROM "+EventsTable+" WHERE tenant_id = 't2'").Scan(&n); err != nil {
+			if err := tx.QueryRowContext(f.ctx, "SELECT count(*) FROM "+RecordSchema+"."+EventsTable+" WHERE tenant_id = 't2'").Scan(&n); err != nil {
 				return err
 			}
 			if n != 0 {
@@ -324,7 +324,7 @@ func TestChain(t *testing.T) {
 	t.Run("ST-SUP-RP05-LC06-T09 The verifier reports a deleted first row", func(t *testing.T) {
 		f := newPG(t)
 		rows := f.recordN(f.writer(), "t1", 4)
-		f.tamper("t1", "DELETE FROM "+EventsTable+" WHERE seq = 1")
+		f.tamper("t1", "DELETE FROM "+RecordSchema+"."+EventsTable+" WHERE seq = 1")
 		findings := f.verify("t1", nil)
 		if len(findings) != 1 || findings[0].Kind != FindingSeq || findings[0].Seq != 2 || findings[0].ID != rows[1].ID {
 			t.Errorf("findings %v, want one seq finding on row 2", findings)
@@ -334,7 +334,7 @@ func TestChain(t *testing.T) {
 	t.Run("ST-SUP-RP05-LC06-T10 The verifier reports a deleted middle row", func(t *testing.T) {
 		f := newPG(t)
 		f.recordN(f.writer(), "t1", 5)
-		f.tamper("t1", "DELETE FROM "+EventsTable+" WHERE seq = 3")
+		f.tamper("t1", "DELETE FROM "+RecordSchema+"."+EventsTable+" WHERE seq = 3")
 		findings := f.verify("t1", nil)
 		if len(findings) != 1 || findings[0].Kind != FindingSeq || findings[0].Seq != 4 {
 			t.Errorf("findings %v, want one seq finding on row 4", findings)
@@ -344,7 +344,7 @@ func TestChain(t *testing.T) {
 	t.Run("ST-SUP-RP05-LC06-T11 The verifier reports two rows in the wrong order", func(t *testing.T) {
 		f := newPG(t)
 		f.recordN(f.writer(), "t1", 5)
-		f.tamper("t1", "UPDATE "+EventsTable+" SET seq = CASE seq WHEN 2 THEN 3 ELSE 2 END WHERE seq IN (2, 3)")
+		f.tamper("t1", "UPDATE "+RecordSchema+"."+EventsTable+" SET seq = CASE seq WHEN 2 THEN 3 ELSE 2 END WHERE seq IN (2, 3)")
 		findings := f.verify("t1", nil)
 		if len(findings) != 1 || findings[0].Kind != FindingPrevHash || findings[0].Seq != 2 {
 			t.Errorf("findings %v, want one prev_hash finding on seq 2", findings)
@@ -365,8 +365,8 @@ func forgedCheckpointTest(t *testing.T) {
 			t.Fatalf("the sink holds %v, want periodic anchors with the counts 3 and 5", anchors)
 		}
 		f.insertCheckpoint("t1", 5, rows[1].Hash)
-		f.tamper("t1", "UPDATE "+EventsTable+" SET action = 'tampered' WHERE seq = 2")
-		f.tamper("t1", "DELETE FROM "+EventsTable+" WHERE seq > 3")
+		f.tamper("t1", "UPDATE "+RecordSchema+"."+EventsTable+" SET action = 'tampered' WHERE seq = 2")
+		f.tamper("t1", "DELETE FROM "+RecordSchema+"."+EventsTable+" WHERE seq > 3")
 		findings := f.verify("t1", anchors)
 		if !hasFinding(findings, Finding{Kind: FindingCheckpoint, Anchored: 5}) {
 			t.Errorf("findings %v, want a forged-checkpoint finding at seq 5", findings)
@@ -394,7 +394,7 @@ func forgedCheckpointTest(t *testing.T) {
 func (f *pgFixture) insertCheckpoint(id string, seq int64, hash []byte) {
 	f.t.Helper()
 	if err := f.inTx(f.owner, id, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(f.ctx, "INSERT INTO "+CheckpointsTable+" (tenant_id, seq, hash, partition_name) VALUES ($1, $2, $3, 'forged')", id, seq, hash)
+		_, err := tx.ExecContext(f.ctx, "INSERT INTO "+RecordSchema+"."+CheckpointsTable+" (tenant_id, seq, hash, partition_name) VALUES ($1, $2, $3, 'forged')", id, seq, hash)
 		return err
 	}); err != nil {
 		f.t.Fatal(err)
@@ -469,9 +469,9 @@ func (f *pgFixture) deliver(msgs []outboxMessage) *fakeSink {
 // the table and its partitions, then enables them again.
 func (f *pgFixture) tamper(tenant, q string, args ...any) {
 	f.t.Helper()
-	tables := []string{EventsTable}
+	tables := []string{RecordSchema + "." + EventsTable}
 	rows, err := f.owner.QueryContext(f.ctx, `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
- WHERE i.inhparent = '`+EventsTable+`'::regclass`)
+ WHERE i.inhparent = '`+RecordSchema+"."+EventsTable+`'::regclass`)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -480,7 +480,7 @@ func (f *pgFixture) tamper(tenant, q string, args ...any) {
 		if err := rows.Scan(&name); err != nil {
 			f.t.Fatal(err)
 		}
-		tables = append(tables, name)
+		tables = append(tables, RecordSchema+"."+name)
 	}
 	rows.Close()
 	if err := f.inTx(f.owner, tenant, func(tx *sql.Tx) error {
@@ -520,7 +520,7 @@ func TestOnBehalfOf(t *testing.T) {
 		if err := f.commit(tx, "t1"); err != nil {
 			t.Fatal(err)
 		}
-		if n := f.count("t1", "SELECT count(*) FROM "+EventsTable+" WHERE seq = 3 AND on_behalf_of = 'user:u-7' AND hash_version = 3"); n != 1 {
+		if n := f.count("t1", "SELECT count(*) FROM "+RecordSchema+"."+EventsTable+" WHERE seq = 3 AND on_behalf_of = 'user:u-7' AND hash_version = 3"); n != 1 {
 			t.Errorf("%d rows hold on_behalf_of user:u-7 with hash_version 3, want 1", n)
 		}
 		bad := sampleEvent("t1", "update")
@@ -540,7 +540,7 @@ func TestOnBehalfOf(t *testing.T) {
 		if findings := f.verify("t1", nil); len(findings) != 0 {
 			t.Fatalf("findings on a chain of rows of versions 1, 2 and 3: %v", findings)
 		}
-		f.tamper("t1", "UPDATE "+EventsTable+" SET on_behalf_of = 'user:u-8' WHERE seq = 3")
+		f.tamper("t1", "UPDATE "+RecordSchema+"."+EventsTable+" SET on_behalf_of = 'user:u-8' WHERE seq = 3")
 		findings := f.verify("t1", nil)
 		if len(findings) != 1 || findings[0].Kind != FindingHash || findings[0].Seq != 3 {
 			t.Errorf("findings %v, want one hash_differs finding on row 3, whose on_behalf_of changed", findings)
@@ -594,7 +594,7 @@ func (f *pgFixture) seedVersion1(tenant string) Event {
 			return err
 		}
 		out = e
-		_, err = tx.ExecContext(f.ctx, `INSERT INTO `+HeadsTable+` (tenant_id, seq, head, last_recorded_at) VALUES ($1, 1, $2, $3)`,
+		_, err = tx.ExecContext(f.ctx, `INSERT INTO `+RecordSchema+"."+HeadsTable+` (tenant_id, seq, head, last_recorded_at) VALUES ($1, 1, $2, $3)`,
 			tenant, e.Hash, e.RecordedAt)
 		return err
 	})

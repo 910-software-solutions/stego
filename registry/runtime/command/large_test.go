@@ -90,7 +90,7 @@ func TestLargeUpload(t *testing.T) {
 		if a := s.patch(address, len(long), nil, true); a.status != http.StatusOK {
 			t.Errorf("the end again gave %d %v", a.status, a.body)
 		}
-		if n := s.count(`SELECT count(*) FROM audit_event WHERE action = 'upload' AND outcome = 'ok'`); n != 2 {
+		if n := s.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'upload' AND outcome = 'ok'`); n != 2 {
 			t.Errorf("%d audit rows of two uploads", n)
 		}
 		s.exec(`UPDATE stego_files.stores SET beat_at = beat_at - interval '1 hour'`)
@@ -147,7 +147,7 @@ func TestLargeUpload(t *testing.T) {
 		if a.status != http.StatusCreated || a.body["state"] != files.Ready || a.body["scan"] != files.ScanTooLarge || a.body["media_type"] != "video/mp4" {
 			t.Fatalf("a large video gave %d %v", a.status, a.body)
 		}
-		if n := s.count(`SELECT count(*) FROM audit_event WHERE action = 'upload' AND outcome = 'ok' AND after->'extra'->>'scan' = 'too_large'`); n != 1 {
+		if n := s.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'upload' AND outcome = 'ok' AND after->'extra'->>'scan' = 'too_large'`); n != 1 {
 			t.Errorf("%d audit rows say that nobody scanned the video", n)
 		}
 		if why := s.check(); why != "" || len(s.scanner.sizes) != 0 {

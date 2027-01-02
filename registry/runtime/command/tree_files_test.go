@@ -309,7 +309,7 @@ func TestTreeWithFiles(t *testing.T) {
 		}
 		// Each row has one deleted event and one audit row of its delete, from the call or from the worker.
 		for _, id := range []string{"a", "b", "c", "d", "z"} {
-			if n := c.count(`SELECT count(*) FROM audit_event WHERE resource_type = 'paper' AND resource_id = $1 AND action = 'file-papers' AND after IS NULL`, id); n != 1 {
+			if n := c.count(`SELECT count(*) FROM stego.audit_event WHERE resource_type = 'paper' AND resource_id = $1 AND action = 'file-papers' AND after IS NULL`, id); n != 1 {
 				t.Errorf("%d audit rows of the delete of %s, want 1", n, id)
 			}
 		}
@@ -366,7 +366,7 @@ func TestTreeWithFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		audits := func() int {
-			return c.count(`SELECT count(*) FROM audit_event WHERE action = 'delete' OR operation = 'file-papers' AND after IS NULL`)
+			return c.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'delete' OR operation = 'file-papers' AND after IS NULL`)
 		}
 		for step := 1; ; step++ {
 			rows, stored, written := c.rows(), c.stored(), audits()

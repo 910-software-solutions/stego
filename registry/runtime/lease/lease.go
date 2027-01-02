@@ -20,7 +20,7 @@ const (
 
 // LeasesTable is the table that keeps one row for each lease. The migration that the generated code runs creates
 // it, and inserts one row for each lease name with Declare's statement; the client only changes the rows.
-const LeasesTable = `CREATE TABLE IF NOT EXISTS public.leases (
+const LeasesTable = `CREATE TABLE IF NOT EXISTS stego.leases (
 	name text PRIMARY KEY,
 	holder text NOT NULL DEFAULT '',
 	expires_at timestamptz NOT NULL DEFAULT '-infinity',
@@ -31,28 +31,28 @@ const LeasesTable = `CREATE TABLE IF NOT EXISTS public.leases (
 // the holder when the holder already has it or the lease has expired, and it increments the token each time. Its
 // functions and operators are those of pg_catalog by name, so no function or operator of another schema earlier on
 // the search path runs in it.
-const acquireStatement = `UPDATE public.leases SET holder=$1, expires_at=pg_catalog.now() OPERATOR(pg_catalog.+) pg_catalog.make_interval(secs => $3), token=token OPERATOR(pg_catalog.+) 1 WHERE name OPERATOR(pg_catalog.=) $2 AND (holder OPERATOR(pg_catalog.=) $1 OR expires_at OPERATOR(pg_catalog.<) pg_catalog.now()) RETURNING token`
+const acquireStatement = `UPDATE stego.leases SET holder=$1, expires_at=pg_catalog.now() OPERATOR(pg_catalog.+) pg_catalog.make_interval(secs => $3), token=token OPERATOR(pg_catalog.+) 1 WHERE name OPERATOR(pg_catalog.=) $2 AND (holder OPERATOR(pg_catalog.=) $1 OR expires_at OPERATOR(pg_catalog.<) pg_catalog.now()) RETURNING token`
 
 // renewStatement is the statement of Renew in ST-SUP-RP09-LC02: it extends the lease and increments the token only
 // while the row still names the holder with the token it holds and the lease has not expired, so a renew after the
 // lease expired, was taken over or was released takes nothing and leaves the row as it is. Its functions and
 // operators are those of pg_catalog by name, as in acquireStatement.
-const renewStatement = `UPDATE public.leases SET expires_at=pg_catalog.now() OPERATOR(pg_catalog.+) pg_catalog.make_interval(secs => $4), token=token OPERATOR(pg_catalog.+) 1 WHERE name OPERATOR(pg_catalog.=) $2 AND holder OPERATOR(pg_catalog.=) $1 AND token OPERATOR(pg_catalog.=) $3 AND expires_at OPERATOR(pg_catalog.>=) pg_catalog.now() RETURNING token`
+const renewStatement = `UPDATE stego.leases SET expires_at=pg_catalog.now() OPERATOR(pg_catalog.+) pg_catalog.make_interval(secs => $4), token=token OPERATOR(pg_catalog.+) 1 WHERE name OPERATOR(pg_catalog.=) $2 AND holder OPERATOR(pg_catalog.=) $1 AND token OPERATOR(pg_catalog.=) $3 AND expires_at OPERATOR(pg_catalog.>=) pg_catalog.now() RETURNING token`
 
 // releaseStatement makes the lease expire now, but only while the row still names the holder with its token. It
 // keeps the holder and the token, so the next acquire increments the token past every write of this holder.
-const releaseStatement = `UPDATE public.leases SET expires_at='-infinity' WHERE name=$1 AND holder=$2 AND token=$3`
+const releaseStatement = `UPDATE stego.leases SET expires_at='-infinity' WHERE name=$1 AND holder=$2 AND token=$3`
 
 // declareStatement inserts the row of a lease name with no holder, or does nothing when the row is there.
-const declareStatement = `INSERT INTO public.leases (name) VALUES ($1) ON CONFLICT (name) DO NOTHING`
+const declareStatement = `INSERT INTO stego.leases (name) VALUES ($1) ON CONFLICT (name) DO NOTHING`
 
 // fenceStatement locks the lease row against a change of holder or token until the caller's transaction ends, and
 // reads its token and holder (ST-SUP-RP09-LC03, ST-SUP-RP10-LC20).
-const fenceStatement = `SELECT token, holder FROM public.leases WHERE name=$1 FOR SHARE`
+const fenceStatement = `SELECT token, holder FROM stego.leases WHERE name=$1 FOR SHARE`
 
 // leaseRowStatement reads the token and the holder of the lease row with no lock, so a renew of the holder does not
 // wait for the caller's transaction.
-const leaseRowStatement = `SELECT token, holder FROM public.leases WHERE name=$1`
+const leaseRowStatement = `SELECT token, holder FROM stego.leases WHERE name=$1`
 
 // stallStatement sets the idle-in-transaction timeout of the caller's transaction only. It is the bound of the
 // database on the lease row lock of Fence: the process clock of the holder ends the transaction when the lease can

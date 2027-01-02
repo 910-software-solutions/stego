@@ -145,14 +145,14 @@ func TestJobs(t *testing.T) {
 			t.Fatalf("the readiness after a passed check: %d %s, want 200", status, body)
 		}
 		f.inTx(f.owner, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(f.ctx, "ALTER TABLE entries DISABLE TRIGGER entries_balance"); err != nil {
+			if _, err := tx.ExecContext(f.ctx, "ALTER TABLE stego.entries DISABLE TRIGGER entries_balance"); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(f.ctx, `INSERT INTO entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
- SELECT tenant_id, ledger_id, id, 9, 'cw', 'credit', 4, currency, false, effective_at, posted_at FROM transfers WHERE id = $1::uuid`, tr.ID); err != nil {
+			if _, err := tx.ExecContext(f.ctx, `INSERT INTO stego.entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
+ SELECT tenant_id, ledger_id, id, 9, 'cw', 'credit', 4, currency, false, effective_at, posted_at FROM stego.transfers WHERE id = $1::uuid`, tr.ID); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(f.ctx, "ALTER TABLE entries ENABLE TRIGGER entries_balance")
+			_, err := tx.ExecContext(f.ctx, "ALTER TABLE stego.entries ENABLE TRIGGER entries_balance")
 			return err
 		})
 		deadline := time.Now().Add(60 * time.Second)

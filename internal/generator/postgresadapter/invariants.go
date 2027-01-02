@@ -757,7 +757,7 @@ func uniqueContractSQL(ctx gen.Context, before, after []tableModel, change types
 	out := &contractStep{change: change.ID, table: "public." + sqlIdentifier(name), schema: "public", tableName: name, unique: true,
 		key: strings.Join(quoted(key), ", "), where: model.where}
 	if old.owned {
-		out.tenant, out.tenantSchema = sqlIdentifier(tenantColumn(ctx)), "public"
+		out.tenant, out.tenantSchema = sqlIdentifier(tenantColumn(ctx)), runtimeSchema
 	}
 	definition := model.definition(next)
 	index := stepIndex{name: "public." + sqlIdentifier(model.index), statement: concurrently(model.sql(next)), definition: definition,
@@ -861,13 +861,14 @@ func duplicateQuote(n string) string { return "\"" + strings.ReplaceAll(n, "\"",
 // duplicateTenantList gives the schema and the name of the tenant list that SQL text names.
 const duplicateTenantList = "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = pg_catalog.to_regclass($1::pg_catalog.text)"
 
-// Step gives the step of d over the tenant list stego_tenants of the schema tenantSchema, empty for public.
+// Step gives the step of d over the tenant list stego_tenants of the schema tenantSchema, empty for stego, the schema
+// of the runtime.
 func (d DuplicateCount) Step(tenantSchema string) (lease.Step, error) {
 	if d.Change == "" || d.Table == "" || len(d.Key) == 0 {
 		return nil, errors.New("backfill: a duplicate count needs its change, its table and the columns of its key")
 	}
 	if tenantSchema == "" {
-		tenantSchema = "public"
+		tenantSchema = "stego"
 	}
 	tenants := duplicateQuote(tenantSchema) + ".stego_tenants"
 	table := "public." + duplicateQuote(d.Table)

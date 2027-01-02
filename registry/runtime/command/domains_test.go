@@ -96,7 +96,7 @@ func (f *rolesFixture) proved(t *testing.T, z *zone, key string) (d domainItem) 
 
 // age moves the times of the domains back.
 func (f *rolesFixture) age(d time.Duration) {
-	f.exec(fmt.Sprintf("UPDATE stego_domains SET made_at = made_at - interval '%[1]d seconds', seen_at = seen_at - interval '%[1]d seconds', checked_at = checked_at - interval '%[1]d seconds'", int(d.Seconds())))
+	f.exec(fmt.Sprintf("UPDATE stego.stego_domains SET made_at = made_at - interval '%[1]d seconds', seen_at = seen_at - interval '%[1]d seconds', checked_at = checked_at - interval '%[1]d seconds'", int(d.Seconds())))
 }
 
 const (
@@ -154,13 +154,13 @@ func TestDomains(t *testing.T) {
 	t.Run("ST-SUP-RP04-LC17-T02 Only a sign-in that proves the same domain opens the tenant", func(t *testing.T) {
 		f, z := domainsFixture(t)
 		f.proved(t, z, "k")
-		accounts := f.count("SELECT count(*) FROM stego_accounts")
+		accounts := f.count("SELECT count(*) FROM stego.stego_accounts")
 		for _, sub := range []string{"eve", "fay", "gus"} {
 			f.must(t, http.StatusOK, noTenants, sub, joinableRoute, "", "")
 			f.must(t, http.StatusNotFound, ErrorCodeNotOpen, sub, joinRoute, "", joinTeam)
 		}
 		f.must(t, http.StatusNotFound, ErrorCodeNotOpen, "bob", joinRoute, "", `{"tenant_id":"other"}`)
-		if n := f.count("SELECT count(*) FROM stego_accounts"); n != accounts {
+		if n := f.count("SELECT count(*) FROM stego.stego_accounts"); n != accounts {
 			t.Errorf("a refused join made %d accounts", n-accounts)
 		}
 		f.must(t, http.StatusBadRequest, "", "bob", joinRoute, "", `{"tenant_id":"team","role":"admin"}`)
@@ -185,7 +185,7 @@ func TestDomains(t *testing.T) {
 		if got := f.listed(t); got != "ann=admin bob=editor" {
 			t.Errorf("the members are %s", got)
 		}
-		if n := f.count("SELECT count(*) FROM stego_domains WHERE token IS NOT NULL"); n != 0 {
+		if n := f.count("SELECT count(*) FROM stego.stego_domains WHERE token IS NOT NULL"); n != 0 {
 			t.Error("an ended domain keeps its token")
 		}
 	})

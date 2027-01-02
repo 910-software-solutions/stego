@@ -191,7 +191,7 @@ func TestTrashFollows(t *testing.T) {
 			t.Errorf("%d rows of the other project are left, want 7", left)
 		}
 		for _, id := range []string{deleted.project, deleted.task, deleted.paper, ended.project, ended.comment, ended.inner} {
-			if deletes := count(`SELECT count(*) FROM public.audit_event WHERE resource_id = $1 AND before IS NOT NULL AND after IS NULL`, id); deletes != 1 {
+			if deletes := count(`SELECT count(*) FROM stego.audit_event WHERE resource_id = $1 AND before IS NOT NULL AND after IS NULL`, id); deletes != 1 {
 				t.Errorf("the audit holds %d deletes of the row %s, want one", deletes, id)
 			}
 		}

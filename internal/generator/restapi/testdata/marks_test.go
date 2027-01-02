@@ -147,10 +147,10 @@ func start(t *testing.T) *env {
 	must(t, err)
 	auditDDL, err := audit.DDL(audit.Config{RuntimeRole: roles[0], AnchorPeriod: time.Hour, RetentionMonths: 12})
 	must(t, err)
-	keysDDL, err := idempotency.Migration("marks_check_idempotency_purge", roles[0])
+	keysDDL, err := idempotency.Migration(idempotency.KeySchema, "marks_check_idempotency_purge", roles[0])
 	must(t, err)
-	setup := []string{queueDDL, "CREATE SCHEMA authz", "GRANT USAGE ON SCHEMA authz TO " + strings.Join(roles[:], ", "), authzDDL, auditDDL, keysDDL,
-		"GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO " + roles[0], tablesSQL,
+	setup := []string{queueDDL, "CREATE SCHEMA stego; GRANT USAGE ON SCHEMA stego TO " + roles[0] + ", " + roles[1] + ", " + roles[2], "CREATE SCHEMA authz", "GRANT USAGE ON SCHEMA authz TO " + strings.Join(roles[:], ", "), authzDDL, auditDDL, keysDDL,
+		"GRANT SELECT, INSERT, UPDATE ON stego.idempotency_keys TO " + roles[0], tablesSQL,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON " + strings.Join(tables, ", ") + " TO " + roles[0]}
 	for _, table := range tables {
 		setup = append(setup, "ALTER TABLE "+table+" ENABLE ROW LEVEL SECURITY", "ALTER TABLE "+table+" FORCE ROW LEVEL SECURITY",
@@ -169,7 +169,7 @@ func start(t *testing.T) *env {
 	for more := true; more; {
 		tx, err := pool.BeginTx(e.ctx, nil)
 		must(t, err)
-		must(t, tx.QueryRowContext(e.ctx, `SELECT step_left FROM `+audit.MaintainFunction+`()`).Scan(&more))
+		must(t, tx.QueryRowContext(e.ctx, `SELECT step_left FROM `+audit.RecordSchema+"."+audit.MaintainFunction+`()`).Scan(&more))
 		must(t, tx.Commit())
 	}
 	queue, err := outbox.New(pool, outbox.Options{PayloadLimits: map[string]int{audit.SinkDestination: audit.MaxSinkMessage}})

@@ -488,7 +488,9 @@ func TestOpenSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_, _ = server.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
+			if _, err := server.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+				t.Errorf("drop the database %s: %v", name, err)
+			}
 			for _, role := range []string{foreign, tenancy.RuntimeRole, tenancy.WorkerRole, tenancy.RelayRole, tenancy.PurgeRole, tenancy.OutboxRelayRole, tenancy.OwnerRole} {
 				_, _ = server.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize())
 			}
@@ -551,11 +553,11 @@ func (s service) migrations(t *testing.T) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tables, err := authz.Migration("public", s.runtime, s.relay, s.outboxRelay, s.worker)
+	tables, err := authz.Migration("stego", s.runtime, s.relay, s.outboxRelay, s.worker)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return []string{queue, tables}
+	return []string{queue, "CREATE SCHEMA IF NOT EXISTS stego", tables}
 }
 
 // apply runs each text in a transaction of its own on db, as role when it is not empty, as the migration job does.
@@ -645,7 +647,9 @@ func TestRelayRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_, _ = server.ExecContext(context.Background(), "DROP DATABASE "+pgx.Identifier{nameB}.Sanitize()+" WITH (FORCE)")
+			if _, err := server.ExecContext(context.Background(), "DROP DATABASE "+pgx.Identifier{nameB}.Sanitize()+" WITH (FORCE)"); err != nil {
+				t.Errorf("drop the database %s: %v", nameB, err)
+			}
 		})
 		hc := cfg.Copy()
 		hc.User, hc.Password, hc.Database = a.owner, password, nameB
@@ -676,10 +680,10 @@ func TestRelayRoles(t *testing.T) {
 			"read B's messages":                      {"", "SELECT count(*) FROM stego_outbox.messages"},
 			"run B's claim":                          {"", "SELECT count(*) FROM stego_outbox.claim(NULL, 1, gen_random_uuid(), 60000)"},
 			"run B's purge":                          {"", "SELECT stego_outbox.purge_done(NULL, 1, 0)"},
-			"run B's state hook":                     {"", "SELECT public.authz_revocation_state(gen_random_uuid(), gen_random_uuid(), 'parked')"},
+			"run B's state hook":                     {"", "SELECT stego.authz_revocation_state(gen_random_uuid(), gen_random_uuid(), 'parked')"},
 			"read B's messages as A's relay role":    {a.outboxRelay, "SELECT count(*) FROM stego_outbox.messages"},
 			"run B's claim as A's relay role":        {a.outboxRelay, "SELECT count(*) FROM stego_outbox.claim(NULL, 1, gen_random_uuid(), 60000)"},
-			"run B's state hook as A's relay role":   {a.outboxRelay, "SELECT public.authz_revocation_state(gen_random_uuid(), gen_random_uuid(), 'parked')"},
+			"run B's state hook as A's relay role":   {a.outboxRelay, "SELECT stego.authz_revocation_state(gen_random_uuid(), gen_random_uuid(), 'parked')"},
 			"take B's outbox relay role":             {"", "SET ROLE " + pgx.Identifier{b.outboxRelay}.Sanitize()},
 			"take B's owner role":                    {"", "SET ROLE " + pgx.Identifier{b.owner}.Sanitize()},
 			"grant itself B's outbox relay role":     {"", "GRANT " + pgx.Identifier{b.outboxRelay}.Sanitize() + " TO " + pgx.Identifier{a.owner}.Sanitize()},
@@ -743,7 +747,7 @@ func TestRelayRoles(t *testing.T) {
 				t.Errorf("the relay and state hook functions of %s belong to %s, want %s: %v", side.name, owners, side.s.outboxRelay, err)
 			}
 			var create bool
-			if err := admin.QueryRowContext(ctx, "SELECT has_schema_privilege($1, 'public', 'CREATE') OR has_schema_privilege($1, 'stego_outbox', 'CREATE')",
+			if err := admin.QueryRowContext(ctx, "SELECT has_schema_privilege($1, 'public', 'CREATE') OR has_schema_privilege($1, 'stego', 'CREATE') OR has_schema_privilege($1, 'stego_outbox', 'CREATE')",
 				side.s.outboxRelay).Scan(&create); err != nil || create {
 				t.Errorf("the relay role %s keeps CREATE after the migrations: %v, %v", side.s.outboxRelay, create, err)
 			}
@@ -796,7 +800,9 @@ func TestForeignRoles(t *testing.T) {
 		other := "tenancy_other_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 		exec("CREATE DATABASE " + other)
 		t.Cleanup(func() {
-			_, _ = server.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+other+" WITH (FORCE)")
+			if _, err := server.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+other+" WITH (FORCE)"); err != nil {
+				t.Errorf("drop the database %s: %v", other, err)
+			}
 		})
 		foreign := "foreign_group_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 		exec("CREATE ROLE " + foreign + " NOLOGIN")
@@ -1035,7 +1041,9 @@ func TestRoleAutocommit(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_, _ = server.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
+			if _, err := server.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+				t.Errorf("drop the database %s: %v", name, err)
+			}
 			for _, role := range []string{tenancy.RuntimeRole, tenancy.WorkerRole, tenancy.RelayRole, tenancy.PurgeRole, tenancy.OutboxRelayRole, tenancy.OwnerRole} {
 				_, _ = server.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize())
 			}

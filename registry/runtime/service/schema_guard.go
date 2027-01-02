@@ -142,7 +142,8 @@ func (g schemaGuard) takenOver(ctx context.Context, whose string) {
 // a row, and so has the table of the release identity in the schema tenants, which the last step of the job writes. A
 // first job that failed left the ledger rows and an empty identity table, so its next run still takes no schema that
 // names no service. A database of a release from before that table has the ledger alone, which is then enough. It writes
-// nothing. Migrate calls it before its first write, so that the rows of the job itself never count.
+// nothing. Migrate calls it before its first write of a row, so that the rows of the job itself never count. A schema
+// or a table that is missing holds no row.
 func holdsRelease(ctx context.Context, conn *sql.Conn, tenants string) (bool, error) {
 	has := func(quotedSchema, table string) (there, holds bool, err error) {
 		if err = conn.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass($1) IS NOT NULL", quotedSchema+"."+table).Scan(&there); err != nil || !there {

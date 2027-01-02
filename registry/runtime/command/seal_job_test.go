@@ -95,7 +95,7 @@ func newNoteEnv(t *testing.T) *noteEnv {
 		"CREATE POLICY notes_tenant ON notes USING (tenant_id = current_setting('app.tenant', true)) WITH CHECK (tenant_id = current_setting('app.tenant', true))",
 		"CREATE SCHEMA IF NOT EXISTS stego_schema", releases, seals,
 		"INSERT INTO stego_schema.seals (change_id, expand, created_at) VALUES ('"+noteChange+"', 'step_0002_note-body-seal_expand', clock_timestamp() - interval '10 minutes')",
-		"INSERT INTO leases (name) VALUES ('"+SealLease(noteChange)+"')")
+		"INSERT INTO stego.leases (name) VALUES ('"+SealLease(noteChange)+"')")
 	entity, err := NewEntity(noteSpec())
 	if err != nil {
 		t.Fatal(err)
@@ -370,19 +370,19 @@ func TestSealStep(t *testing.T) {
 func TestSealRetired(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC50-T10 The seal job of the tenant list seals the rows of a retired tenant, so no clear value is left with no sealed value", func(t *testing.T) {
 		n := newNoteEnv(t)
-		migration, err := tenant.Migration("public", n.roles[0])
+		migration, err := tenant.Migration("stego", n.roles[0])
 		if err != nil {
 			t.Fatal(err)
 		}
 		n.exec(migration)
 		for _, id := range []string{"org-a", "org-b", "org-c"} {
-			if err := tenant.Provision(n.ctx, n.pool, "public", mustTenant(t, id), nil); err != nil {
+			if err := tenant.Provision(n.ctx, n.pool, "stego", mustTenant(t, id), nil); err != nil {
 				t.Fatal(err)
 			}
 		}
 		// org-b is retired before the seal job runs, and org-c after a first pass: a Retire deletes no row, so each
 		// keeps its notes, which a release before wrote in clear.
-		if err := tenant.Retire(n.ctx, n.pool, "public", mustTenant(t, "org-b"), nil); err != nil {
+		if err := tenant.Retire(n.ctx, n.pool, "stego", mustTenant(t, "org-b"), nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"org-a", "org-b", "org-c"} {
@@ -390,7 +390,7 @@ func TestSealRetired(t *testing.T) {
 				n.exec(fmt.Sprintf(`INSERT INTO notes (tenant_id, id, label, body) VALUES ('%s', '%s', 'x', 'secret-%s-%d')`, id, uuid.NewString(), id, i))
 			}
 		}
-		j, err := NewSealJob(n.pool, "public", n.ring, noteSeal, "holder-"+uuid.NewString(), lease.Settings{})
+		j, err := NewSealJob(n.pool, "stego", n.ring, noteSeal, "holder-"+uuid.NewString(), lease.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -402,7 +402,7 @@ func TestSealRetired(t *testing.T) {
 		// A row that a release before writes later in the retired org-c, as before its retire, and a new pass.
 		late := uuid.NewString()
 		n.exec(`INSERT INTO notes (tenant_id, id, label, body) VALUES ('org-c', '` + late + `', 'x', 'secret-org-c-late')`)
-		if err := tenant.Retire(n.ctx, n.pool, "public", mustTenant(t, "org-c"), nil); err != nil {
+		if err := tenant.Retire(n.ctx, n.pool, "stego", mustTenant(t, "org-c"), nil); err != nil {
 			t.Fatal(err)
 		}
 		n.exec(`UPDATE stego_schema.seals SET completed_at = NULL, pass_started = NULL, last_tenant = NULL, last_id = NULL WHERE change_id = '` + noteChange + `'`)
@@ -438,30 +438,30 @@ func TestSealRetired(t *testing.T) {
 		for _, mode := range []string{"completed", "cut"} {
 			t.Run(mode, func(t *testing.T) {
 				n := newNoteEnv(t)
-				migration, err := tenant.Migration("public", n.roles[0])
+				migration, err := tenant.Migration("stego", n.roles[0])
 				if err != nil {
 					t.Fatal(err)
 				}
 				n.exec(migration)
 				for _, id := range []string{"org-a", "org-b", "org-c"} {
-					if err := tenant.Provision(n.ctx, n.pool, "public", mustTenant(t, id), nil); err != nil {
+					if err := tenant.Provision(n.ctx, n.pool, "stego", mustTenant(t, id), nil); err != nil {
 						t.Fatal(err)
 					}
 					for i := range 3 {
 						n.exec(fmt.Sprintf(`INSERT INTO notes (tenant_id, id, label, body) VALUES ('%s', '%s', 'x', 'secret-%s-%d')`, id, uuid.NewString(), id, i))
 					}
 				}
-				if err := tenant.Retire(n.ctx, n.pool, "public", mustTenant(t, "org-a"), nil); err != nil {
+				if err := tenant.Retire(n.ctx, n.pool, "stego", mustTenant(t, "org-a"), nil); err != nil {
 					t.Fatal(err)
 				}
 				// The seal job of a runtime before v0.207.0 passes over the active tenants alone: it completes its
 				// pass, or stops after its first batch (org-b), as at the rollout to this runtime.
-				old, err := NewSealJob(n.pool, "public", n.ring, noteSeal, "holder-old", lease.Settings{})
+				old, err := NewSealJob(n.pool, "stego", n.ring, noteSeal, "holder-old", lease.Settings{})
 				if err != nil {
 					t.Fatal(err)
 				}
 				old.pause = 0
-				old.tenants = func(ctx context.Context) ([]tenant.Tenant, error) { return tenant.List(ctx, n.pool, "public") }
+				old.tenants = func(ctx context.Context) ([]tenant.Tenant, error) { return tenant.List(ctx, n.pool, "stego") }
 				if mode == "cut" {
 					ctx, cancel := context.WithCancel(n.ctx)
 					old.batched = cancel
@@ -473,7 +473,7 @@ func TestSealRetired(t *testing.T) {
 					t.Fatalf("the old pass left %d notes of org-a in clear, want 3", left)
 				}
 				// This runtime: its first run starts a new pass over the tenant list and seals the notes of org-a.
-				j, err := NewSealJob(n.pool, "public", n.ring, noteSeal, "holder-new", lease.Settings{})
+				j, err := NewSealJob(n.pool, "stego", n.ring, noteSeal, "holder-new", lease.Settings{})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -522,12 +522,12 @@ func TestSealRetired(t *testing.T) {
 	})
 	t.Run("ST-SUP-RP10-LC50-T12 The first page of a tenant starts before every ID, so the job seals a row with the zero UUID and a run again trusts the pass", func(t *testing.T) {
 		n := newNoteEnv(t)
-		migration, err := tenant.Migration("public", n.roles[0])
+		migration, err := tenant.Migration("stego", n.roles[0])
 		if err != nil {
 			t.Fatal(err)
 		}
 		n.exec(migration)
-		if err := tenant.Provision(n.ctx, n.pool, "public", mustTenant(t, "org-a"), nil); err != nil {
+		if err := tenant.Provision(n.ctx, n.pool, "stego", mustTenant(t, "org-a"), nil); err != nil {
 			t.Fatal(err)
 		}
 		const zero = "00000000-0000-0000-0000-000000000000"
@@ -537,7 +537,7 @@ func TestSealRetired(t *testing.T) {
 		first := []SealColumn{noteSeal[0]}
 		first[0].FirstNull = true
 		first[0].Select = "SELECT id, body::text, body_sealed FROM notes WHERE tenant_id = $1 AND ($2::text IS NULL OR id > $2) ORDER BY id LIMIT $3 FOR UPDATE"
-		j, err := NewSealJob(n.pool, "public", n.ring, first, "holder-"+uuid.NewString(), lease.Settings{})
+		j, err := NewSealJob(n.pool, "stego", n.ring, first, "holder-"+uuid.NewString(), lease.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -564,11 +564,11 @@ func TestSealRetired(t *testing.T) {
 		}
 		// The code of a postgres-adapter before 6.33.0 has no FirstNull: its job never reads a new row with the zero
 		// UUID of org-b, so each of its two runs starts a new pass, and the line names that adapter (sec-20d L1).
-		if err := tenant.Provision(n.ctx, n.pool, "public", mustTenant(t, "org-b"), nil); err != nil {
+		if err := tenant.Provision(n.ctx, n.pool, "stego", mustTenant(t, "org-b"), nil); err != nil {
 			t.Fatal(err)
 		}
 		n.exec(`INSERT INTO notes (tenant_id, id, label, body) VALUES ('org-b', '` + zero + `', 'x', 'secret-zero-b')`)
-		old, err := NewSealJob(n.pool, "public", n.ring, noteSeal, "holder-"+uuid.NewString(), lease.Settings{})
+		old, err := NewSealJob(n.pool, "stego", n.ring, noteSeal, "holder-"+uuid.NewString(), lease.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -587,16 +587,16 @@ func TestSealRetired(t *testing.T) {
 	})
 	t.Run("ST-SUP-RP10-LC50-T13 The read of the rows in clear has the lock timeout of a batch, and a read that does not end fails the run and trusts no pass", func(t *testing.T) {
 		n := newNoteEnv(t)
-		migration, err := tenant.Migration("public", n.roles[0])
+		migration, err := tenant.Migration("stego", n.roles[0])
 		if err != nil {
 			t.Fatal(err)
 		}
 		n.exec(migration)
-		if err := tenant.Provision(n.ctx, n.pool, "public", mustTenant(t, "org-a"), nil); err != nil {
+		if err := tenant.Provision(n.ctx, n.pool, "stego", mustTenant(t, "org-a"), nil); err != nil {
 			t.Fatal(err)
 		}
 		n.exec(`INSERT INTO notes (tenant_id, id, label, body) VALUES ('org-a', '` + uuid.NewString() + `', 'x', 'secret-a')`)
-		j, err := NewSealJob(n.pool, "public", n.ring, noteSeal, "holder-"+uuid.NewString(), lease.Settings{})
+		j, err := NewSealJob(n.pool, "stego", n.ring, noteSeal, "holder-"+uuid.NewString(), lease.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -760,14 +760,14 @@ func TestSealContract(t *testing.T) {
 		n.exec(`INSERT INTO notes (tenant_id, id, label, body) VALUES ('org-a', '` + uuid.NewString() + `', 'x', '` + secret + `')`)
 		// The lease row is not there, as on a database that the job of a later release took past the expand step:
 		// the run fails at once and names the lease, and seals nothing.
-		n.exec(`DELETE FROM leases WHERE name = '` + SealLease(noteChange) + `'`)
+		n.exec(`DELETE FROM stego.leases WHERE name = '` + SealLease(noteChange) + `'`)
 		if _, err := n.job().Run(n.ctx); !errors.Is(err, ErrSealLease) || !strings.Contains(err.Error(), SealLease(noteChange)) {
 			t.Fatalf("a run with no lease row gives %v, want ErrSealLease with the lease", err)
 		}
 		if sealedRows := n.count(`SELECT count(*) FROM notes WHERE body_sealed IS NOT NULL`); sealedRows != 0 {
 			t.Fatalf("the run with no lease row sealed %d rows", sealedRows)
 		}
-		n.exec(`INSERT INTO leases (name) VALUES ('` + SealLease(noteChange) + `')`)
+		n.exec(`INSERT INTO stego.leases (name) VALUES ('` + SealLease(noteChange) + `')`)
 		if results, err := n.job().Run(n.ctx); err != nil || !results[0].Completed {
 			t.Fatalf("a run after the lease row is made gives %+v, %v, want the pass completed", results, err)
 		}
@@ -988,7 +988,7 @@ func (n *noteEnv) sealState() lease.SealState {
 // noSecretOutside fails when a row of the audit, outbox or idempotency tables, as text, holds the value.
 func (n *noteEnv) noSecretOutside(value string) {
 	n.t.Helper()
-	for _, table := range []string{"audit_event", "stego_outbox.messages", "idempotency_keys"} {
+	for _, table := range []string{"stego.audit_event", "stego_outbox.messages", "stego.idempotency_keys"} {
 		rows, err := n.admin.QueryContext(n.ctx, `SELECT t::text FROM `+table+` t`)
 		if err != nil {
 			n.t.Fatalf("%s: %v", table, err)
@@ -1038,7 +1038,7 @@ func TestRelateStep(t *testing.T) {
 		// The expand migrations of the two relate steps of release 2, as the PostgreSQL adapter gives them.
 		for _, c := range payoutRelates {
 			e.exec("INSERT INTO stego_schema.seals (change_id, expand, created_at) VALUES ('"+c.Change+"', 'step_0002_"+c.Change+"_expand', clock_timestamp() - interval '10 minutes')",
-				"INSERT INTO leases (name) VALUES ('"+SealLease(c.Change)+"')")
+				"INSERT INTO stego.leases (name) VALUES ('"+SealLease(c.Change)+"')")
 		}
 		insert := func(tenantID string, n int, approver bool) []string {
 			t.Helper()
@@ -1120,11 +1120,11 @@ func TestRelateStep(t *testing.T) {
 			t.Fatalf("the job staged %d tenant and %d approver tuples, want 8 and 6", len(tenants), len(approvers))
 		}
 		// One audit row for each tenant and change: the approver of t2 deletes the tuples of rows with no approver.
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE action = 'backfill-relation'`); n != 4 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'backfill-relation'`); n != 4 {
 			t.Fatalf("the job wrote %d audit rows, want one for each tenant and change, 4", n)
 		}
 		var state string
-		if err := e.admin.QueryRowContext(e.ctx, `SELECT after::text FROM audit_event WHERE action = 'backfill-relation' AND tenant_id = 't1' AND after::text LIKE '%approver%'`).Scan(&state); err != nil ||
+		if err := e.admin.QueryRowContext(e.ctx, `SELECT after::text FROM stego.audit_event WHERE action = 'backfill-relation' AND tenant_id = 't1' AND after::text LIKE '%approver%'`).Scan(&state); err != nil ||
 			!strings.Contains(state, `"change": "relate-payout-approver"`) || !strings.Contains(state, `"relation": "approver"`) ||
 			!strings.Contains(state, `"resource_type": "payout"`) || !strings.Contains(state, `"tuples": 6`) {
 			t.Fatalf("the audit row of the approver of t1 holds %q (%v), want the change, the resource type, the relation and 6 tuples", state, err)
@@ -1145,7 +1145,7 @@ func TestRelateStep(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		list, err := tenant.Migration("public", e.roles[0])
+		list, err := tenant.Migration("stego", e.roles[0])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1155,9 +1155,9 @@ func TestRelateStep(t *testing.T) {
 			"CREATE POLICY payouts_tenant ON payouts USING (tenant_id = current_setting('app.tenant', true)) WITH CHECK (tenant_id = current_setting('app.tenant', true))",
 			"CREATE SCHEMA IF NOT EXISTS stego_schema", releases, seals, list,
 			"INSERT INTO stego_schema.seals (change_id, expand, created_at) VALUES ('"+payoutChange+"', 'step_0002_"+payoutChange+"_expand', clock_timestamp() - interval '10 minutes')",
-			"INSERT INTO leases (name) VALUES ('"+SealLease(payoutChange)+"')")
+			"INSERT INTO stego.leases (name) VALUES ('"+SealLease(payoutChange)+"')")
 		for _, id := range []string{"t1", "t2"} {
-			if err := tenant.Provision(e.ctx, e.pool, "public", mustTenant(t, id), nil); err != nil {
+			if err := tenant.Provision(e.ctx, e.pool, "stego", mustTenant(t, id), nil); err != nil {
 				t.Fatal(err)
 			}
 			for range 2 {
@@ -1165,10 +1165,10 @@ func TestRelateStep(t *testing.T) {
 			}
 		}
 		// A Retire deleted the tuples of t2 (ST-SUP-RC27-OC15); its rows stay.
-		if err := tenant.Retire(e.ctx, e.pool, "public", mustTenant(t, "t2"), nil); err != nil {
+		if err := tenant.Retire(e.ctx, e.pool, "stego", mustTenant(t, "t2"), nil); err != nil {
 			t.Fatal(err)
 		}
-		job, err := NewRelateJob(RelateJobConfig{DB: e.pool, Schema: "public", Authz: e.authz, Audit: e.writer, Service: "payouts",
+		job, err := NewRelateJob(RelateJobConfig{DB: e.pool, Schema: "stego", Authz: e.authz, Audit: e.writer, Service: "payouts",
 			Changes: payoutRelates[:1], Holder: "holder-" + uuid.NewString(), Lease: lease.Settings{}})
 		if err != nil {
 			t.Fatal(err)
@@ -1181,7 +1181,7 @@ func TestRelateStep(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM stego_outbox.messages WHERE destination = 'authz' AND tenant_id = 't2'`); n != 0 {
 			t.Fatalf("the relate job staged %d tuples for the retired t2, want none", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE action = 'backfill-relation' AND tenant_id = 't2'`); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'backfill-relation' AND tenant_id = 't2'`); n != 0 {
 			t.Fatalf("the relate job wrote %d audit rows in the retired t2, want none", n)
 		}
 	})
@@ -1199,7 +1199,7 @@ func TestRelateStep(t *testing.T) {
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON payouts TO "+e.roles[0],
 			"CREATE SCHEMA IF NOT EXISTS stego_schema", releases, seals,
 			"INSERT INTO stego_schema.seals (change_id, expand, created_at) VALUES ('"+payoutChange+"', 'step_0002_"+payoutChange+"_expand', clock_timestamp() - interval '10 minutes')",
-			"INSERT INTO leases (name) VALUES ('"+SealLease(payoutChange)+"')")
+			"INSERT INTO stego.leases (name) VALUES ('"+SealLease(payoutChange)+"')")
 		e.exec(fmt.Sprintf(`INSERT INTO payouts (tenant_id, id) VALUES ('t1', '%s')`, uuid.NewString()))
 		job, err := NewRelateJob(RelateJobConfig{DB: e.pool, Schema: "unused", Authz: e.authz, Audit: e.writer, Service: "payouts",
 			Changes: payoutRelates[:1], Holder: "holder-" + uuid.NewString(), Lease: lease.Settings{}})
@@ -1251,7 +1251,7 @@ func TestRelateStepSubjectChange(t *testing.T) {
 			"GRANT SELECT, INSERT, UPDATE, DELETE ON payouts TO "+e.roles[0],
 			"CREATE SCHEMA IF NOT EXISTS stego_schema", releases, seals,
 			"INSERT INTO stego_schema.seals (change_id, expand, created_at) VALUES ('"+approverChange+"', 'step_0002_"+approverChange+"_expand', clock_timestamp() - interval '10 minutes')",
-			"INSERT INTO leases (name) VALUES ('"+SealLease(approverChange)+"')")
+			"INSERT INTO stego.leases (name) VALUES ('"+SealLease(approverChange)+"')")
 		row, cleared := uuid.NewString(), uuid.NewString()
 		e.exec(fmt.Sprintf(`INSERT INTO payouts (tenant_id, id, approver_id) VALUES ('t1', '%s', 'anna'), ('t1', '%s', 'anna')`, row, cleared))
 		// The release of the step wrote the tuple of anna for both rows, as at their creates.

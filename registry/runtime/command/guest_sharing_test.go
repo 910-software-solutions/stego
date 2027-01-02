@@ -35,7 +35,7 @@ func TestGuestSharingRoutes(t *testing.T) {
 		// Also when the schema lets everybody, a guest changes nothing.
 		f.decision.setAllow(func(string, string, string) bool { return true })
 		f.must(t, http.StatusNotFound, "denied", "cid", set, "c-2", off)
-		if n := f.count("SELECT count(*) FROM stego_guest_choices WHERE NOT allowed OR changed_at IS NOT NULL"); n != 0 {
+		if n := f.count("SELECT count(*) FROM stego.stego_guest_choices WHERE NOT allowed OR changed_at IS NOT NULL"); n != 0 {
 			t.Errorf("%d tenants have another choice", n)
 		}
 	})
@@ -84,7 +84,7 @@ func TestGuestSharingRoutes(t *testing.T) {
 		f.must(t, http.StatusOK, "", "ann", set, "a-2", off)
 		f.must(t, http.StatusOK, "", "ann", set, "a-3", off)
 		f.must(t, http.StatusOK, "", "ann", set, "a-4", on)
-		rows, err := f.env.admin.QueryContext(f.ctx, `SELECT resource_type || ' ' || resource_id || ' ' || before::text || ' ' || after::text FROM audit_event
+		rows, err := f.env.admin.QueryContext(f.ctx, `SELECT resource_type || ' ' || resource_id || ' ' || before::text || ' ' || after::text FROM stego.audit_event
 			WHERE action = 'set-guest-sharing' AND outcome = 'ok' ORDER BY occurred_at`)
 		if err != nil {
 			t.Fatal(err)

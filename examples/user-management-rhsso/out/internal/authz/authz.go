@@ -89,8 +89,11 @@ var Definitions = []string{"member", "org_setting", "organization", "outbox_dest
 // a delivered tuple of any other relation (ST-SUP-RP06-LC06).
 var Relations = []stegoauthz.Relation{{ResourceType: "member", Name: "organization"}, {ResourceType: "member", Name: "owner"}, {ResourceType: "org_setting", Name: "organization"}, {ResourceType: "organization", Name: "owner"}, {ResourceType: "organization", Name: "viewer"}, {ResourceType: "outbox_destination", Name: "operator"}, {ResourceType: "service", Name: "admin"}, {ResourceType: "service", Name: "opener"}, {ResourceType: "service", Name: "operator"}}
 
-// DatabaseSchema is the SQL schema of the protected tables and of the authorization tables.
-const DatabaseSchema = "public"
+// DatabaseSchema is the SQL schema of the authorization tables.
+const DatabaseSchema = "stego"
+
+// EntitySchema is the SQL schema of the protected tables.
+const EntitySchema = "public"
 
 // RelayName is the name of the relay's service account, service_account:<RelayName> (ST-SUP-RP06-LC07).
 const RelayName = "user-management-authz-relay"
@@ -162,9 +165,9 @@ var Operations = []Operation{
 // Owners maps each protected resource type to the table of its rows, whose authz_token holds the token of the
 // row's last tuple write; the relay stores it there (ST-SUP-RC29-OC06).
 var Owners = map[string]stegoauthz.Owner{
-	"organization": {Schema: DatabaseSchema, Table: "organizations", Key: "id"},
-	"member":       {Schema: DatabaseSchema, Table: "users", Key: "id"},
-	"org_setting":  {Schema: DatabaseSchema, Table: "org_settings", Key: "id"},
+	"organization": {Schema: EntitySchema, Table: "organizations", Key: "id"},
+	"member":       {Schema: EntitySchema, Table: "users", Key: "id"},
+	"org_setting":  {Schema: EntitySchema, Table: "org_settings", Key: "id"},
 }
 
 // OrganizationResource gives the resource organization of the Organization row of key in tenant t, with the tenant-qualified ID of the

@@ -28,20 +28,20 @@ func personOf(subject string) person { return person{seal.NewPrincipalMark(subje
 func newMembersPG(t *testing.T) *pgEnv {
 	t.Helper()
 	env := newPG(t)
-	text, err := MembersMigration("public", env.runtime)
+	text, err := MembersMigration("stego", env.runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The accounts, which account.Migration makes in the same run of the job before this text.
-	adminExec(t, env.ownerDB, `CREATE TABLE public.stego_sign_ins (account_id uuid)`,
-		`CREATE TABLE public.stego_sign_in_changes (change text, account_id uuid, from_account uuid, sign_in bytea)`)
+	adminExec(t, env.ownerDB, `CREATE TABLE stego.stego_sign_ins (account_id uuid)`,
+		`CREATE TABLE stego.stego_sign_in_changes (change text, account_id uuid, from_account uuid, sign_in bytea)`)
 	adminExec(t, env.ownerDB, text)
 	return env
 }
 
 func (e *pgEnv) members(t *testing.T) *Members {
 	t.Helper()
-	members, err := NewMembers(e.runtimeDB, "public", MaxMembersAge)
+	members, err := NewMembers(e.runtimeDB, "stego", MaxMembersAge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,13 +52,13 @@ func (e *pgEnv) members(t *testing.T) *Members {
 func (e *pgEnv) admins(t *testing.T, id string, persons ...string) (removed []string) {
 	t.Helper()
 	hook := func(ctx context.Context, q Querier, tenant Tenant) (err error) {
-		removed, err = SetAdmins(ctx, q, "public", tenant, persons)
+		removed, err = SetAdmins(ctx, q, "stego", tenant, persons)
 		return err
 	}
 	ctx := context.Background()
-	err := Provision(ctx, e.runtimeDB, "public", mustRequested(t, id), []Hook{hook})
+	err := Provision(ctx, e.runtimeDB, "stego", mustRequested(t, id), []Hook{hook})
 	if errors.Is(err, ErrProvisioned) {
-		err = ChangeAdmins(ctx, e.runtimeDB, "public", mustRequested(t, id), []Hook{hook})
+		err = ChangeAdmins(ctx, e.runtimeDB, "stego", mustRequested(t, id), []Hook{hook})
 	}
 	if err != nil {
 		t.Fatalf("set the administrators of %s: %v", id, err)
@@ -89,7 +89,7 @@ func TestMembership(t *testing.T) {
 		env.admins(t, "t1", "user:a", "user:b")
 		env.admins(t, "t2", "user:b")
 		env.admins(t, "retired", "user:a")
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "retired"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "retired"), nil); err != nil {
 			t.Fatal(err)
 		}
 		members := env.members(t)
@@ -161,11 +161,11 @@ func TestMembership(t *testing.T) {
 		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
 		for _, statement := range []string{
-			"SELECT * FROM stego_members", "SELECT * FROM stego_openings",
-			"INSERT INTO stego_members (person, tenant_id) VALUES ('user:x', 't1')",
-			"INSERT INTO stego_openings (person, tenant_id) VALUES ('user:x', 't1')",
-			"UPDATE stego_members SET person = 'user:x'", "DELETE FROM stego_members", "DELETE FROM stego_openings",
-			"SELECT stego_add_member('user:x', 't1')", "SELECT stego_member_room('user:x')",
+			"SELECT * FROM stego.stego_members", "SELECT * FROM stego.stego_openings",
+			"INSERT INTO stego.stego_members (person, tenant_id) VALUES ('user:x', 't1')",
+			"INSERT INTO stego.stego_openings (person, tenant_id) VALUES ('user:x', 't1')",
+			"UPDATE stego.stego_members SET person = 'user:x'", "DELETE FROM stego.stego_members", "DELETE FROM stego.stego_openings",
+			"SELECT stego.stego_add_member('user:x', 't1')", "SELECT stego.stego_member_room('user:x')",
 		} {
 			var refused *pgconn.PgError
 			if _, err := env.runtimeDB.ExecContext(ctx, statement); !errors.As(err, &refused) || refused.Code != "42501" {
@@ -174,14 +174,14 @@ func TestMembership(t *testing.T) {
 		}
 		// Each writing function takes only the tenant of its transaction.
 		for _, statement := range []string{
-			"SELECT * FROM stego_open_tenant('t2', 'user:x', decode(repeat('00', 32), 'hex'), 1, 1)",
-			"SELECT * FROM stego_set_admins('t1', '{user:x}')", "SELECT stego_end_members('t1')",
+			"SELECT * FROM stego.stego_open_tenant('t2', 'user:x', decode(repeat('00', 32), 'hex'), 1, 1)",
+			"SELECT * FROM stego.stego_set_admins('t1', '{user:x}')", "SELECT stego.stego_end_members('t1')",
 		} {
 			if _, err := env.runtimeDB.ExecContext(ctx, statement); err == nil || !strings.Contains(err.Error(), "is not the tenant of the transaction") {
 				t.Errorf("%s with no tenant in the transaction gave %v, want a refusal", statement, err)
 			}
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_members"); n != 1 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_members"); n != 1 {
 			t.Errorf("the list holds %d members, want the first one only", n)
 		}
 		var weak int
@@ -197,7 +197,7 @@ func TestMembership(t *testing.T) {
 		env.admins(t, "t2", "user:a")
 		members := env.members(t)
 		// The read holds only active tenants, also when nothing ended the memberships of a retired one.
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatal(err)
 		}
 		if own, err := members.Of(ctx, personOf("user:a")); err != nil || ids(own) != "t2" {
@@ -206,14 +206,14 @@ func TestMembership(t *testing.T) {
 		if _, err := members.Select(ctx, personOf("user:a"), "", "t1"); !errors.Is(err, ErrNotMember) {
 			t.Fatalf("the selection of the retired tenant gave %v, want ErrNotMember", err)
 		}
-		end := func(ctx context.Context, q Querier, tenant Tenant) error { return EndMembers(ctx, q, "public", tenant) }
-		if err := ChangeAdmins(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), []Hook{end}); err == nil {
+		end := func(ctx context.Context, q Querier, tenant Tenant) error { return EndMembers(ctx, q, "stego", tenant) }
+		if err := ChangeAdmins(ctx, env.runtimeDB, "stego", mustRequested(t, "t2"), []Hook{end}); err == nil {
 			t.Error("the members of an active tenant ended")
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), []Hook{end}); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t2"), []Hook{end}); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_members WHERE tenant_id = 't2'"); n != 0 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_members WHERE tenant_id = 't2'"); n != 0 {
 			t.Errorf("the list still holds %d members after the Retire", n)
 		}
 	})
@@ -278,7 +278,7 @@ func TestMembership(t *testing.T) {
 		if _, err := serving.Select(ctx, bob, "", "t1"); err != nil {
 			t.Fatal(err)
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), nil); err != nil {
 			t.Fatal(err)
 		}
 		serving.ForgetTenant("t1")
@@ -337,18 +337,18 @@ func TestMembership(t *testing.T) {
 		env := newMembersPG(t)
 		env.admins(t, "t1", "user:a")
 		members := env.members(t)
-		adminExec(t, env.ownerDB, "ALTER FUNCTION stego_tenants_of(text) RENAME TO moved")
+		adminExec(t, env.ownerDB, "ALTER FUNCTION stego.stego_tenants_of(text) RENAME TO moved")
 		if membership, err := members.Select(ctx, personOf("user:a"), "", "t1"); err == nil || errors.Is(err, ErrNotMember) || !membership.IsZero() {
 			t.Fatalf("a failed read gave %v, %v, want its error", membership, err)
 		}
-		if ready, err := MembersReady(ctx, env.runtimeDB, "public"); err != nil || ready {
+		if ready, err := MembersReady(ctx, env.runtimeDB, "stego"); err != nil || ready {
 			t.Errorf("a database with no function of the list is ready: %v, %v", ready, err)
 		}
-		adminExec(t, env.ownerDB, "ALTER FUNCTION moved(text) RENAME TO stego_tenants_of")
+		adminExec(t, env.ownerDB, "ALTER FUNCTION stego.moved(text) RENAME TO stego_tenants_of")
 		if _, err := members.Select(ctx, personOf("user:a"), "", "t1"); err != nil {
 			t.Errorf("after the failed read the member got %v", err)
 		}
-		if ready, err := MembersReady(ctx, env.runtimeDB, "public"); err != nil || !ready {
+		if ready, err := MembersReady(ctx, env.runtimeDB, "stego"); err != nil || !ready {
 			t.Errorf("the database with the list is not ready: %v, %v", ready, err)
 		}
 		canceled, cancel := context.WithCancel(ctx)
@@ -359,15 +359,15 @@ func TestMembership(t *testing.T) {
 	})
 	t.Run("ST-SUP-RP04-LC12-T09 Nobody passes 100 memberships, also when many changes run at one time", func(t *testing.T) {
 		env := newMembersPG(t)
-		adminExec(t, env.ownerDB, "INSERT INTO stego_tenants (tenant_id) SELECT 'm' || n FROM generate_series(1, 98) AS n",
-			"INSERT INTO stego_members (person, tenant_id) SELECT 'user:a', 'm' || n FROM generate_series(1, 98) AS n")
+		adminExec(t, env.ownerDB, "INSERT INTO stego.stego_tenants (tenant_id) SELECT 'm' || n FROM generate_series(1, 98) AS n",
+			"INSERT INTO stego.stego_members (person, tenant_id) SELECT 'user:a', 'm' || n FROM generate_series(1, 98) AS n")
 		var wg sync.WaitGroup
 		var limited atomic.Int64
 		for i := range 8 {
 			target := mustRequested(t, fmt.Sprintf("n%d", i))
 			wg.Go(func() {
-				err := Provision(ctx, env.runtimeDB, "public", target, []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
-					_, err := SetAdmins(ctx, q, "public", tenant, []string{"user:a", "user:b"})
+				err := Provision(ctx, env.runtimeDB, "stego", target, []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+					_, err := SetAdmins(ctx, q, "stego", tenant, []string{"user:a", "user:b"})
 					return err
 				}})
 				switch {
@@ -379,10 +379,10 @@ func TestMembership(t *testing.T) {
 			})
 		}
 		wg.Wait()
-		if n := env.count(t, "SELECT count(*) FROM stego_members WHERE person = 'user:a'"); n != MaxMemberships || limited.Load() != 6 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_members WHERE person = 'user:a'"); n != MaxMemberships || limited.Load() != 6 {
 			t.Errorf("the person has %d memberships and %d changes were refused, want %d and 6", n, limited.Load(), MaxMemberships)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_tenants WHERE tenant_id LIKE 'n%'"); n != 2 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_tenants WHERE tenant_id LIKE 'n%'"); n != 2 {
 			t.Errorf("%d new tenants are in the list, want only the two whose change committed", n)
 		}
 		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(sha256.Sum256(nil), limitsOf{1, 1000}, time.Second), opening(t, "own"), given(personOf("user:a")), nil); !errors.Is(err, ErrMemberLimit) {
@@ -412,7 +412,7 @@ func TestMembership(t *testing.T) {
 			if _, err := MembersMigration(name, env.runtime); err == nil {
 				t.Errorf("the schema %q was taken", name)
 			}
-			if _, err := MembersMigration("public", name); err == nil {
+			if _, err := MembersMigration("stego", name); err == nil {
 				t.Errorf("the role %q was taken", name)
 			}
 		}
@@ -432,7 +432,7 @@ func opening(t *testing.T, id string) Tenant {
 type limitsOf struct{ perPerson, perWindow int }
 
 func openingOf(key [OpeningKeySize]byte, limits limitsOf, lockTimeout time.Duration) Opening {
-	return Opening{Schema: "public", Key: key, PerPerson: limits.perPerson, PerWindow: limits.perWindow, LockTimeout: lockTimeout}
+	return Opening{Schema: "stego", Key: key, PerPerson: limits.perPerson, PerWindow: limits.perWindow, LockTimeout: lockTimeout}
 }
 
 func TestSelection(t *testing.T) {
@@ -543,7 +543,7 @@ func TestOpenTenant(t *testing.T) {
 			t.Errorf("%d tenants, %d refused by the limit, %d busy, want 1, 19 and 0", len(tenants), limit, busy)
 		}
 		for table, want := range map[string]int{"stego_tenants": 1, "stego_openings": 1, "stego_members": 1} {
-			if n := env.count(t, "SELECT count(*) FROM "+table); n != want {
+			if n := env.count(t, "SELECT count(*) FROM stego."+table); n != want {
 				t.Errorf("%s holds %d rows, want %d", table, n, want)
 			}
 		}
@@ -569,10 +569,10 @@ func TestOpenTenant(t *testing.T) {
 		env := newMembersPG(t)
 		for round := range 5 {
 			// Each round leaves one place: the hour holds round+1 tenants and the limit is one more.
-			if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, fmt.Sprintf("operator-%d", round)), nil); err != nil {
+			if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, fmt.Sprintf("operator-%d", round)), nil); err != nil {
 				t.Fatal(err)
 			}
-			limit := env.count(t, "SELECT count(*) FROM stego_tenants") + 1
+			limit := env.count(t, "SELECT count(*) FROM stego.stego_tenants") + 1
 			tenants, _, busy := open(t, env, 12, limitsOf{1, limit}, func(i int) (string, string) { return fmt.Sprintf("user:%d-%d", round, i), "k" })
 			if len(tenants) != 1 || busy != 11 {
 				t.Fatalf("round %d: %d openings took the one place, %d were busy, want 1 and 11", round, len(tenants), busy)
@@ -593,7 +593,7 @@ func TestOpenTenant(t *testing.T) {
 		if again, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o3"), given(alice), nil); err != nil || again != first {
 			t.Errorf("the first key gave %v, %v, want its tenant", again, err)
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "o1"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "o1"), nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := OpenTenant(ctx, env.runtimeDB, openingOf(key("1"), limits, time.Second), opening(t, "o4"), given(alice), nil); !errors.Is(err, ErrRetired) {
@@ -652,7 +652,7 @@ func TestOpenTenant(t *testing.T) {
 			}
 		}
 		for _, table := range []string{"stego_tenants", "stego_openings", "stego_members"} {
-			if n := env.count(t, "SELECT count(*) FROM "+table); n != 0 {
+			if n := env.count(t, "SELECT count(*) FROM stego."+table); n != 0 {
 				t.Errorf("%s holds %d rows after openings that failed", table, n)
 			}
 		}
@@ -668,26 +668,26 @@ func TestSetAdmins(t *testing.T) {
 		if removed := env.admins(t, "t1", "user:c", "user:b"); !slices.Equal(removed, []string{"user:a"}) {
 			t.Errorf("the change took out %v, want a", removed)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_members WHERE (person, tenant_id) IN (('user:b','t1'),('user:c','t1'),('user:b','t2'))"); n != 3 || env.count(t, "SELECT count(*) FROM stego_members") != 3 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_members WHERE (person, tenant_id) IN (('user:b','t1'),('user:c','t1'),('user:b','t2'))"); n != 3 || env.count(t, "SELECT count(*) FROM stego.stego_members") != 3 {
 			t.Errorf("the list does not hold exactly b and c in t1 and b in t2")
 		}
 		hook := func(ctx context.Context, q Querier, tenant Tenant) error {
-			_, err := SetAdmins(ctx, q, "public", tenant, []string{"user:x"})
+			_, err := SetAdmins(ctx, q, "stego", tenant, []string{"user:x"})
 			return err
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t2"), nil); err != nil {
 			t.Fatal(err)
 		}
 		for _, id := range []string{"t2", "absent"} {
-			if err := ChangeAdmins(ctx, env.runtimeDB, "public", mustRequested(t, id), []Hook{hook}); !errors.Is(err, ErrNotProvisioned) {
+			if err := ChangeAdmins(ctx, env.runtimeDB, "stego", mustRequested(t, id), []Hook{hook}); !errors.Is(err, ErrNotProvisioned) {
 				t.Errorf("the change of %s gave %v, want ErrNotProvisioned", id, err)
 			}
 		}
 		none := func(ctx context.Context, q Querier, tenant Tenant) error {
-			_, err := SetAdmins(ctx, q, "public", tenant, nil)
+			_, err := SetAdmins(ctx, q, "stego", tenant, nil)
 			return err
 		}
-		if err := ChangeAdmins(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), []Hook{none}); err == nil {
+		if err := ChangeAdmins(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), []Hook{none}); err == nil {
 			t.Error("a tenant was left with no administrator")
 		}
 	})
@@ -703,8 +703,8 @@ func TestSetAdmins(t *testing.T) {
 				slices.Reverse(persons)
 			}
 			wg.Go(func() {
-				if err := ChangeAdmins(ctx, env.runtimeDB, "public", target, []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
-					_, err := SetAdmins(ctx, q, "public", tenant, persons)
+				if err := ChangeAdmins(ctx, env.runtimeDB, "stego", target, []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+					_, err := SetAdmins(ctx, q, "stego", tenant, persons)
 					return err
 				}}); err != nil {
 					t.Error(err)
@@ -719,8 +719,8 @@ func TestMovedAccount(t *testing.T) {
 	t.Run("ST-SUP-RP04-LC12-T14 An account whose last sign-in moved away gets no place in a tenant", func(t *testing.T) {
 		env := newMembersPG(t)
 		const moved, other, kept = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
-		adminExec(t, env.ownerDB, "INSERT INTO public.stego_sign_in_changes (change, account_id, from_account) VALUES ('moved', '"+other+"', '"+moved+"'), ('moved', '"+other+"', '"+kept+"')",
-			"INSERT INTO public.stego_sign_ins (account_id) VALUES ('"+other+"'), ('"+kept+"')")
+		adminExec(t, env.ownerDB, "INSERT INTO stego.stego_sign_in_changes (change, account_id, from_account) VALUES ('moved', '"+other+"', '"+moved+"'), ('moved', '"+other+"', '"+kept+"')",
+			"INSERT INTO stego.stego_sign_ins (account_id) VALUES ('"+other+"'), ('"+kept+"')")
 		open := func(account, key string) error {
 			_, err := OpenTenant(context.Background(), env.runtimeDB, openingOf(sha256.Sum256([]byte(key)), limitsOf{1, 1000}, time.Second), opening(t, "of-"+key), given(personOf("user:"+account)), nil)
 			return err
@@ -729,7 +729,7 @@ func TestMovedAccount(t *testing.T) {
 		if err := open(moved, "a"); !errors.As(err, &coded) || coded.SQLState() != "40001" {
 			t.Errorf("the empty account gave %v, want the state 40001", err)
 		}
-		if n := env.count(t, "SELECT count(*) FROM public.stego_members"); n != 0 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_members"); n != 0 {
 			t.Errorf("%d places were made", n)
 		}
 		// An account that has a sign-in again, and one with none yet, such as one that a directory made, get theirs.

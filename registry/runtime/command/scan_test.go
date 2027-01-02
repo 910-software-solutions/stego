@@ -91,7 +91,7 @@ func newScans(t *testing.T) *scans {
 	}
 	s.exec(files.ScanMigration(), files.ScanMigration())
 	var err error
-	if s.checks, err = NewFileChecks(s.rt, FileChecksConfig{Schema: "public", Scanners: []files.Scanner{s.scanner},
+	if s.checks, err = NewFileChecks(s.rt, FileChecksConfig{Schema: "stego", Scanners: []files.Scanner{s.scanner},
 		Fields:       []CheckedField{{Entity: "Picture", Field: "extra", Provider: "stub", KeepRefused: 72 * time.Hour}},
 		ChangeEvents: []ChangeEvents{{Entity: "Picture", Created: "picture-created", Updated: "picture-updated", Deleted: "picture-deleted"}}}); err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func (s *scans) inState(state string) int {
 // other gives the row id of the tenant of a file that waits for its scan. The list of the tenants has t2 after t1.
 func (s *scans) other(of, id string, size int) {
 	s.t.Helper()
-	s.exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('` + of + `') ON CONFLICT DO NOTHING`)
+	s.exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('` + of + `') ON CONFLICT DO NOTHING`)
 	f, err := s.rt.files.Prepare(of, "image/png", pictureOf(size, id))
 	if err != nil {
 		s.t.Fatal(err)
@@ -237,7 +237,7 @@ func TestFileScan(t *testing.T) {
 		if why := s.check(); why != "" {
 			t.Fatalf("the job says %q", why)
 		}
-		if n := s.count(`SELECT count(*) FROM pictures AS p JOIN audit_event AS a ON a.resource_id = p.id AND a.actor_id = 'service_account:' || p.order_id WHERE p.id = 'p1' AND a.action = 'file-checks'`); n != 1 {
+		if n := s.count(`SELECT count(*) FROM pictures AS p JOIN stego.audit_event AS a ON a.resource_id = p.id AND a.actor_id = 'service_account:' || p.order_id WHERE p.id = 'p1' AND a.action = 'file-checks'`); n != 1 {
 			t.Errorf("%d rows name the worker of the scan, want 1", n)
 		}
 	})
@@ -304,7 +304,7 @@ func TestFileScan(t *testing.T) {
 		if err := read("p3"); !errors.Is(err, ErrFileNotReady) {
 			t.Errorf("a refused file gave %v", err)
 		}
-		if n := s.count(`SELECT count(*) FROM audit_event WHERE action = 'file-checks' AND actor_id = 'service_account:file-checks' AND outcome = 'ok' AND resource_type = 'picture'`); n != 4 {
+		if n := s.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'file-checks' AND actor_id = 'service_account:file-checks' AND outcome = 'ok' AND resource_type = 'picture'`); n != 4 {
 			t.Errorf("%d audit rows of the answers, want 4", n)
 		}
 		if n := s.count(`SELECT count(*) FROM stego_outbox.messages WHERE kind = 'picture-updated'`); n != 4 {
@@ -342,7 +342,7 @@ func TestFileScan(t *testing.T) {
 			}
 		}
 		for id, want := range map[string]string{"p1": files.ScanPassed, "p2": files.ScanNone} {
-			if n := s.count(`SELECT count(*) FROM audit_event WHERE action = 'file-checks' AND resource_id = $1 AND before->'extra'->>'scan' = 'none' AND after->'extra'->>'scan' = $2`, id, want); n != 1 {
+			if n := s.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'file-checks' AND resource_id = $1 AND before->'extra'->>'scan' = 'none' AND after->'extra'->>'scan' = $2`, id, want); n != 1 {
 				t.Errorf("%d audit records of %s say %s", n, id, want)
 			}
 			if n := s.count(`SELECT count(*) FROM stego_outbox.messages WHERE kind = 'picture-updated' AND convert_from(payload, 'UTF8')::jsonb->>'id' = $1 AND convert_from(payload, 'UTF8')::jsonb->'scan' = jsonb_build_object('extra', $2::text)`, id, want); n != 1 {
@@ -480,7 +480,7 @@ func TestFileScan(t *testing.T) {
 			s.exec(`UPDATE stego_files.files SET state = 'refused' WHERE row_id = 'p3'`, `UPDATE pictures SET extra = jsonb_set(extra, '{state}', '"refused"'), version = version + 1 WHERE id = 'p3'`)
 		}
 		s.check()
-		if n := s.count(`SELECT count(*) FROM audit_event WHERE action = 'file-checks' AND resource_id = 'p3'`); n != 0 || s.inState(files.Refused) != 1 {
+		if n := s.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'file-checks' AND resource_id = 'p3'`); n != 0 || s.inState(files.Refused) != 1 {
 			t.Errorf("a second answer wrote %d audit rows", n)
 		}
 	})
@@ -498,7 +498,7 @@ func TestFileScan(t *testing.T) {
 			"no name of its event": func(c *FileChecksConfig) { c.ChangeEvents = []ChangeEvents{{Entity: "Picture"}} },
 			"no schema":            func(c *FileChecksConfig) { c.Schema = "" },
 		} {
-			cfg := FileChecksConfig{Schema: "public", Scanners: []files.Scanner{s.scanner}, Fields: []CheckedField{good}}
+			cfg := FileChecksConfig{Schema: "stego", Scanners: []files.Scanner{s.scanner}, Fields: []CheckedField{good}}
 			if _, err := NewFileChecks(s.rt, cfg); err != nil {
 				t.Fatal(err)
 			}

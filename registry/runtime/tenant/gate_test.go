@@ -17,7 +17,7 @@ func TestGate(t *testing.T) {
 		own := mustRequested(t, "person-1")
 		replica := func(keepNoAbsent bool) *Gate {
 			t.Helper()
-			gate, err := NewGate(env.runtimeDB, "public", MaxGateAge)
+			gate, err := NewGate(env.runtimeDB, "stego", MaxGateAge)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -38,7 +38,7 @@ func TestGate(t *testing.T) {
 		if active(other) || active(plain) {
 			t.Fatal("a tenant that the list does not hold is active")
 		}
-		if err := Provision(ctx, env.runtimeDB, "public", own, nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", own, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !active(other) {
@@ -48,7 +48,7 @@ func TestGate(t *testing.T) {
 			t.Error("a gate of a service with no self-service read the list again before its age ended")
 		}
 		// The answers of an active and of a retired tenant are kept as before.
-		if err := Retire(ctx, env.runtimeDB, "public", own, nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", own, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !active(other) {
@@ -67,13 +67,13 @@ func TestGate(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC11-T03 The tenant gate answers from its cache for less than its age, at most 5 s, and then reads the list again", func(t *testing.T) {
 		env := newPG(t)
 		ctx := context.Background()
-		if _, err := NewGate(env.runtimeDB, "public", MaxGateAge+time.Millisecond); err == nil {
+		if _, err := NewGate(env.runtimeDB, "stego", MaxGateAge+time.Millisecond); err == nil {
 			t.Fatal("a gate whose answers may be older than 5 s was made")
 		}
-		if _, err := NewGate(env.runtimeDB, "public", 0); err == nil {
+		if _, err := NewGate(env.runtimeDB, "stego", 0); err == nil {
 			t.Fatal("a gate with no age was made")
 		}
-		gate, err := NewGate(env.runtimeDB, "public", MaxGateAge)
+		gate, err := NewGate(env.runtimeDB, "stego", MaxGateAge)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +90,7 @@ func TestGate(t *testing.T) {
 		if active("g1") {
 			t.Fatal("a tenant that the list does not hold is active")
 		}
-		if err := Provision(ctx, env.runtimeDB, "public", mustRequested(t, "g1"), nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", mustRequested(t, "g1"), nil); err != nil {
 			t.Fatal(err)
 		}
 		// The cached answer stands for less than the age, and the list is read again at the age.
@@ -102,7 +102,7 @@ func TestGate(t *testing.T) {
 		if !active("g1") {
 			t.Fatal("the gate gave a cached answer at its age, or the provisioned tenant is not active")
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "g1"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "g1"), nil); err != nil {
 			t.Fatal(err)
 		}
 		if !active("g1") {
@@ -140,18 +140,18 @@ func TestGate(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC11-T05 A lookup that read the list before a Retire and its Forget does not store its answer", func(t *testing.T) {
 		env := newPG(t)
 		ctx := context.Background()
-		gate, err := NewGate(env.runtimeDB, "public", MaxGateAge)
+		gate, err := NewGate(env.runtimeDB, "stego", MaxGateAge)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// The lookup reads g5 as active; the Retire commits and Forget runs before the lookup stores its answer.
 		g5 := mustRequested(t, "g5-"+strconv.FormatInt(time.Now().UnixNano(), 36))
-		if err := Provision(ctx, env.runtimeDB, "public", g5, nil); err != nil {
+		if err := Provision(ctx, env.runtimeDB, "stego", g5, nil); err != nil {
 			t.Fatal(err)
 		}
 		gate.read = func(string) {
 			gate.read = nil
-			if err := Retire(ctx, env.runtimeDB, "public", g5, nil); err != nil {
+			if err := Retire(ctx, env.runtimeDB, "stego", g5, nil); err != nil {
 				t.Error(err)
 			}
 			gate.Forget(g5.ID())
@@ -169,7 +169,7 @@ func TestGate(t *testing.T) {
 		const rounds = 300
 		for i := range rounds {
 			tn := mustRequested(t, fmt.Sprintf("race-%d-%d", time.Now().UnixNano(), i))
-			if err := Provision(ctx, env.runtimeDB, "public", tn, nil); err != nil {
+			if err := Provision(ctx, env.runtimeDB, "stego", tn, nil); err != nil {
 				t.Fatal(err)
 			}
 			var stop atomic.Bool
@@ -185,7 +185,7 @@ func TestGate(t *testing.T) {
 				}()
 			}
 			time.Sleep(2 * time.Millisecond)
-			if err := Retire(ctx, env.runtimeDB, "public", tn, nil); err != nil {
+			if err := Retire(ctx, env.runtimeDB, "stego", tn, nil); err != nil {
 				t.Fatal(err)
 			}
 			stop.Store(true)

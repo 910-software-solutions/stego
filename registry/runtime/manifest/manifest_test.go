@@ -693,7 +693,7 @@ func TestValidateTenantKey(t *testing.T) {
 	t.Run("ST-SUP-RP15-LC01-T19 A tenant key needs row-level security, its foreign key among the constraints and an index that leads with its tenant column", func(t *testing.T) {
 		table := func(change func(*Table)) Manifest {
 			tb := Table{Schema: "public", Name: "t", RowSecurity: true,
-				Constraints: []Constraint{{Name: "t_tenant_id_fkey", Kind: KindForeignKey, Definition: "FOREIGN KEY (tenant_id) REFERENCES public.stego_tenants(tenant_id)"}},
+				Constraints: []Constraint{{Name: "t_tenant_id_fkey", Kind: KindForeignKey, Definition: "FOREIGN KEY (tenant_id) REFERENCES stego.stego_tenants(tenant_id)"}},
 				Indexes:     []Index{{Name: "t_pkey", Columns: []string{"tenant_id", "id"}}},
 				TenantKey:   &TenantKey{Name: "t_tenant_id_fkey", Column: "tenant_id"}}
 			change(&tb)
