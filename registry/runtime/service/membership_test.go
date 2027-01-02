@@ -31,7 +31,7 @@ func memberSubject(sub string) string {
 // fixAccounts makes each account that the service on db makes from now on that of accounttest.
 func fixAccounts(t *testing.T, db *sql.DB) {
 	t.Helper()
-	if _, err := db.Exec(accounttest.Fixed("public")); err != nil {
+	if _, err := db.Exec(accounttest.Fixed("stego")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -39,7 +39,7 @@ func fixAccounts(t *testing.T, db *sql.DB) {
 // newAccount makes the account of the person sub of the test issuer.
 func newAccount(t *testing.T, db *sql.DB, sub string) {
 	t.Helper()
-	if _, err := db.Exec("SELECT public.stego_ensure_account($1, $2)", memberIssuer, sub); err != nil {
+	if _, err := db.Exec("SELECT stego.stego_ensure_account($1, $2)", memberIssuer, sub); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -106,12 +106,12 @@ func newMemberService(t *testing.T) *memberService {
 // member makes sub a member of the tenant id, which it makes when the list does not hold it.
 func (s *memberService) member(t *testing.T, id string, subs ...string) {
 	t.Helper()
-	if _, err := s.db.Exec("INSERT INTO stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING", id); err != nil {
+	if _, err := s.db.Exec("INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING", id); err != nil {
 		t.Fatal(err)
 	}
 	for _, sub := range subs {
 		newAccount(t, s.db, sub)
-		if _, err := s.db.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)", memberSubject(sub), id); err != nil {
+		if _, err := s.db.Exec("INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, $2)", memberSubject(sub), id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,7 +143,7 @@ func TestMemberGate(t *testing.T) {
 	s.member(t, "t1", "ann", "bob")
 	s.member(t, "t2", "bob")
 	s.member(t, "gone", "ann")
-	if _, err := s.db.Exec("UPDATE stego_tenants SET retired_at = now() WHERE tenant_id = 'gone'"); err != nil {
+	if _, err := s.db.Exec("UPDATE stego.stego_tenants SET retired_at = now() WHERE tenant_id = 'gone'"); err != nil {
 		t.Fatal(err)
 	}
 	const orders = "GET /api/v1/orders"
@@ -174,7 +174,7 @@ func TestMemberGate(t *testing.T) {
 		if s.served != served {
 			t.Error("a refused request reached the handler")
 		}
-		if n := 0; s.db.QueryRow("SELECT count(*) FROM audit_event").Scan(&n) != nil || n != 0 {
+		if n := 0; s.db.QueryRow("SELECT count(*) FROM stego.audit_event").Scan(&n) != nil || n != 0 {
 			t.Errorf("the refused requests wrote %d audit rows", n)
 		}
 	})
@@ -250,7 +250,7 @@ func TestMemberGate(t *testing.T) {
 	t.Run("ST-SUP-RC27-OC11-T13 A list of members that cannot be read refuses each request, over HTTP and over gRPC", func(t *testing.T) {
 		newAccount(t, s.db, "carl")
 		newAccount(t, s.db, "dan")
-		if _, err := s.db.Exec("ALTER FUNCTION stego_tenants_of(text) RENAME TO moved"); err != nil {
+		if _, err := s.db.Exec("ALTER FUNCTION stego.stego_tenants_of(text) RENAME TO moved"); err != nil {
 			t.Fatal(err)
 		}
 		served := s.served
@@ -304,7 +304,7 @@ func TestMembershipStart(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RP04-LC12-T11 A service does not start on a database without the list of members, and starts after its migration job", func(t *testing.T) {
-		if _, err := f.admin.Exec("ALTER FUNCTION public.stego_tenants_of(text) RENAME TO moved"); err != nil {
+		if _, err := f.admin.Exec("ALTER FUNCTION stego.stego_tenants_of(text) RENAME TO moved"); err != nil {
 			t.Fatal(err)
 		}
 		err := start(t, func(*Parts) {})
@@ -335,7 +335,7 @@ func TestMembershipStart(t *testing.T) {
 		if err := start(t, with(same)); !errors.Is(err, ErrMigrationPending) || !strings.Contains(err.Error(), "stego_member_roles") || StartStage(err) != "service.start.migration" {
 			t.Fatalf("the start gave %v, want the refusal of a migration job that has not finished", err)
 		}
-		if _, err := f.admin.Exec("INSERT INTO stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO stego_members (person, tenant_id) VALUES ('user:a', 't1')"); err != nil {
+		if _, err := f.admin.Exec("INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1'); INSERT INTO stego.stego_members (person, tenant_id) VALUES ('user:a', 't1')"); err != nil {
 			t.Fatal(err)
 		}
 		job := f.migration(nil)
@@ -344,7 +344,7 @@ func TestMembershipStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		var role string
-		if err := f.admin.QueryRow("SELECT string_agg(role, ' ') FROM stego_member_roles WHERE tenant_id = 't1' AND person = 'user:a'").Scan(&role); err != nil || role != "admin" {
+		if err := f.admin.QueryRow("SELECT string_agg(role, ' ') FROM stego.stego_member_roles WHERE tenant_id = 't1' AND person = 'user:a'").Scan(&role); err != nil || role != "admin" {
 			t.Errorf("the job gave the member of before the roles %q (%v), want admin", role, err)
 		}
 		// A pod of the release before, which has no roles, still starts on the new database.

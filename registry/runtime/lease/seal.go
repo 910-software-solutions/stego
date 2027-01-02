@@ -68,7 +68,7 @@ CREATE OR REPLACE FUNCTION stego_schema.seal_checkpoint(text, text, uuid, bigint
  RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
  AS $stego_seal$DECLARE n bigint;
 BEGIN
-  PERFORM 1 FROM public.leases l WHERE l.name = $7 AND $7 = 'stego.backfill.' || $1 AND l.holder = $8 AND l.token = $9 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
+  PERFORM 1 FROM stego.leases l WHERE l.name = $7 AND $7 = 'stego.backfill.' || $1 AND l.holder = $8 AND l.token = $9 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN
     RETURN 0;
   END IF;
@@ -98,7 +98,7 @@ CREATE OR REPLACE FUNCTION stego_schema.seal_complete(text, text, text, bigint)
  RETURNS integer LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET lock_timeout = '1s'
  AS $stego_seal$DECLARE n bigint;
 BEGIN
-  PERFORM 1 FROM public.leases l WHERE l.name = $2 AND $2 = 'stego.backfill.' || $1 AND l.holder = $3 AND l.token = $4 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
+  PERFORM 1 FROM stego.leases l WHERE l.name = $2 AND $2 = 'stego.backfill.' || $1 AND l.holder = $3 AND l.token = $4 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN
     RETURN 0;
   END IF;

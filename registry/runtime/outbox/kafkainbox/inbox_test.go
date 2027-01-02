@@ -167,7 +167,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listText, err := tenant.Migration("public", roles[0])
+	listText, err := tenant.Migration("stego", roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,10 +175,9 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{queueText, listText, refusedText,
-		"GRANT USAGE ON SCHEMA public TO " + roles[0],
+	for _, text := range []string{queueText, pgtest.RuntimeSchema(roles[:]...), listText, refusedText,
 		// The worker role reads the tenant list in the write of each record, as the step kafka_inbox grants.
-		"GRANT SELECT ON public.stego_tenants TO " + roles[1]} {
+		"GRANT SELECT ON stego.stego_tenants TO " + roles[1]} {
 		if _, err := admin.ExecContext(ctx, text); err != nil {
 			t.Fatal(err)
 		}
@@ -212,11 +211,11 @@ func newEnv(t *testing.T) *env {
 func (e *env) provision(t *testing.T, id string, retire bool) {
 	t.Helper()
 	ctx := context.Background()
-	if err := tenant.Provision(ctx, e.runtime, "public", requested(t, id, tenant.ProvisionAction), nil); err != nil {
+	if err := tenant.Provision(ctx, e.runtime, "stego", requested(t, id, tenant.ProvisionAction), nil); err != nil {
 		t.Fatal(err)
 	}
 	if retire {
-		if err := tenant.Retire(ctx, e.runtime, "public", requested(t, id, tenant.RetireAction), nil); err != nil {
+		if err := tenant.Retire(ctx, e.runtime, "stego", requested(t, id, tenant.RetireAction), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -314,7 +313,7 @@ func (e *env) inbox(t *testing.T, topic, group string, retention time.Duration) 
 	in, err := New(Config{Subscription: sub, Queue: e.queue, DB: e.worker, Retention: retention,
 		Settings: Settings{Connection: kafkaoutbox.Settings{Brokers: []string{e.broker.Plain.Addr()}, InsecureLoopback: true},
 			Topic: topic, Group: group},
-		Tenants: e.lookup(t), TenantSchema: "public", Logs: testLogs{t: t}, Options: debugOptions()})
+		Tenants: e.lookup(t), TenantSchema: "stego", Logs: testLogs{t: t}, Options: debugOptions()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +323,7 @@ func (e *env) inbox(t *testing.T, topic, group string, retention time.Duration) 
 // lookup gives the Lookup of the tenant list of the runtime role.
 func (e *env) lookup(t *testing.T) Lookup {
 	t.Helper()
-	l, err := TenantList(e.runtime, "public")
+	l, err := TenantList(e.runtime, "stego")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +496,7 @@ func TestInbox(t *testing.T) {
 			in, err := New(Config{Subscription: s, Queue: e.queue, DB: e.worker, Retention: week,
 				Settings: Settings{Connection: kafkaoutbox.Settings{Brokers: []string{e.broker.Plain.Addr()}, InsecureLoopback: true},
 					Topic: topics[i], Group: groups[i]},
-				Tenants: e.lookup(t), TenantSchema: "public", Logs: testLogs{t: t}, Options: debugOptions()})
+				Tenants: e.lookup(t), TenantSchema: "stego", Logs: testLogs{t: t}, Options: debugOptions()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -547,7 +546,7 @@ func TestInbox(t *testing.T) {
 		same, err := New(Config{Subscription: subscriptions[1], Queue: e.queue, DB: e.worker, Retention: week,
 			Settings: Settings{Connection: kafkaoutbox.Settings{Brokers: []string{e.broker.Plain.Addr()}, InsecureLoopback: true},
 				Topic: orders, Group: groups[0]},
-			Tenants: e.lookup(t), TenantSchema: "public", Logs: testLogs{t: t}})
+			Tenants: e.lookup(t), TenantSchema: "stego", Logs: testLogs{t: t}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -577,7 +576,7 @@ func TestInbox(t *testing.T) {
 		e.provision(t, "late", false)
 		entered, release, retired := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 		go func() {
-			retired <- tenant.Retire(ctx, e.runtime, "public", requested(t, "late", tenant.RetireAction), []tenant.Hook{
+			retired <- tenant.Retire(ctx, e.runtime, "stego", requested(t, "late", tenant.RetireAction), []tenant.Hook{
 				func(context.Context, tenant.Querier, tenant.Tenant) error { close(entered); <-release; return nil }})
 		}()
 		<-entered
@@ -1163,12 +1162,12 @@ func TestSubscription(t *testing.T) {
 			{Service: "a", Name: "b", Source: "orders", Worker: "w", Events: []string{"orders.order.created", "orders.order.created"}},
 			{Service: "A", Name: "b", Source: "orders", Worker: "w", Events: []string{"orders.order.created"}},
 		} {
-			if _, err := New(Config{Subscription: s, Settings: settings, Queue: queue, DB: db, Tenants: lookup, TenantSchema: "public", Retention: time.Hour}); err == nil {
+			if _, err := New(Config{Subscription: s, Settings: settings, Queue: queue, DB: db, Tenants: lookup, TenantSchema: "stego", Retention: time.Hour}); err == nil {
 				t.Fatalf("New took the subscription %+v", s)
 			}
 		}
 		good := Subscription{Service: "a", Name: "b", Source: "orders", Worker: "w", Events: []string{"orders.order.created"}}
-		in, err := New(Config{Subscription: good, Settings: settings, Queue: queue, DB: db, Tenants: lookup, TenantSchema: "public", Retention: time.Hour})
+		in, err := New(Config{Subscription: good, Settings: settings, Queue: queue, DB: db, Tenants: lookup, TenantSchema: "stego", Retention: time.Hour})
 		if err != nil || in.Name() != "inbox-b" {
 			t.Fatalf("New gave %v", err)
 		}
@@ -1202,7 +1201,7 @@ func TestTenantList(t *testing.T) {
 				t.Fatalf("the lookup of %q gave %q, %v, %v; want %q and %v", c.id, got.ID(), listing, err, c.tenant, c.want)
 			}
 		}
-		if _, err := TenantList(nil, "public"); err == nil {
+		if _, err := TenantList(nil, "stego"); err == nil {
 			t.Fatal("TenantList took no database")
 		}
 		quoted, err := TenantList(e.runtime, `no"such`)
@@ -1318,7 +1317,7 @@ func TestFailing(t *testing.T) {
 		meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 		logs := &recordedLogs{}
 		name := "orders-" + strings.ReplaceAll(uuid.NewString()[:8], "-", "")
-		in, err := New(Config{Subscription: sub, Queue: e.queue, DB: e.worker, Retention: 7 * 24 * time.Hour, Tenants: e.lookup(t), TenantSchema: "public",
+		in, err := New(Config{Subscription: sub, Queue: e.queue, DB: e.worker, Retention: 7 * 24 * time.Hour, Tenants: e.lookup(t), TenantSchema: "stego",
 			Settings: Settings{Connection: kafkaoutbox.Settings{Brokers: []string{e.broker.Plain.Addr()}, InsecureLoopback: true},
 				Topic: name, Group: "group-failing"}, Meter: meter, FailingAfter: 2, Logs: logs})
 		if err != nil {

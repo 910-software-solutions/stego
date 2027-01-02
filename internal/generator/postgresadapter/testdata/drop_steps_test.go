@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
-	runtimetenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 func TestDropSteps(t *testing.T) {
@@ -48,7 +47,7 @@ func TestDropSteps(t *testing.T) {
 		t.Helper()
 		own, db := database(t, cfg, admin)
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return dropbase.Migrate(ctx, conn) }, "dropbase_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -56,7 +55,7 @@ func TestDropSteps(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a')"} {
+		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a')"} {
 			if _, err := tx.Exec(statement); err != nil {
 				_ = tx.Rollback()
 				t.Fatalf("%.60s: %v", statement, err)
@@ -147,15 +146,15 @@ func TestDropSteps(t *testing.T) {
 		}
 		// Counts of wrong attempts of the dropped field rank, of the dropped entity Pin and of the kept field title, in
 		// tenant-a and in tenant-b, as the counts table of the key table migration holds them (ST-SUP-RP10-LC54).
-		counts := []string{`CREATE TABLE public.attempt_counts (tenant_id text NOT NULL, counter text NOT NULL, row_id text NOT NULL, checks integer NOT NULL,
+		counts := []string{`CREATE TABLE stego.attempt_counts (tenant_id text NOT NULL, counter text NOT NULL, row_id text NOT NULL, checks integer NOT NULL,
   charged_at timestamp with time zone, failures integer, PRIMARY KEY (tenant_id, counter, row_id))`,
-			"ALTER TABLE public.attempt_counts ENABLE ROW LEVEL SECURITY", "ALTER TABLE public.attempt_counts FORCE ROW LEVEL SECURITY",
-			"CREATE POLICY attempt_counts_tenant ON public.attempt_counts USING (tenant_id = pg_catalog.current_setting('app.tenant', true)) WITH CHECK (tenant_id = pg_catalog.current_setting('app.tenant', true))",
-			"ALTER TABLE public.attempt_counts OWNER TO " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(),
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-b')"}
+			"ALTER TABLE stego.attempt_counts ENABLE ROW LEVEL SECURITY", "ALTER TABLE stego.attempt_counts FORCE ROW LEVEL SECURITY",
+			"CREATE POLICY attempt_counts_tenant ON stego.attempt_counts USING (tenant_id = pg_catalog.current_setting('app.tenant', true)) WITH CHECK (tenant_id = pg_catalog.current_setting('app.tenant', true))",
+			"ALTER TABLE stego.attempt_counts OWNER TO " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(),
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-b')"}
 		for _, tenant := range []string{"tenant-a", "tenant-b"} {
 			for _, counter := range []string{"Board.rank", "Pin.code", "Board.title"} {
-				counts = append(counts, "INSERT INTO public.attempt_counts (tenant_id, counter, row_id, checks) VALUES ('"+tenant+"', '"+counter+"', 'r1', 2)")
+				counts = append(counts, "INSERT INTO stego.attempt_counts (tenant_id, counter, row_id, checks) VALUES ('"+tenant+"', '"+counter+"', 'r1', 2)")
 			}
 		}
 		for _, statement := range counts {
@@ -192,7 +191,7 @@ func TestDropSteps(t *testing.T) {
 		// kept the counts of the fields that stay (decision ST-SUP-Q216 (a)).
 		var gone, kept int
 		if err := db.QueryRow(`SELECT count(*) FILTER (WHERE counter IN ('Board.legacy', 'Board.rank', 'Pin.code')), count(*) FILTER (WHERE counter = 'Board.title')
-  FROM public.attempt_counts`).Scan(&gone, &kept); err != nil || gone != 0 || kept != 2 {
+  FROM stego.attempt_counts`).Scan(&gone, &kept); err != nil || gone != 0 || kept != 2 {
 			t.Errorf("after the contract the counts of the dropped field and entity are %d and those of Board.title %d (error %v); want 0 and 2", gone, kept, err)
 		}
 		var last, set string
@@ -210,28 +209,32 @@ func TestDropSteps(t *testing.T) {
 			t.Errorf("the release of the contract writes no board: %s", code)
 		}
 		// A database whose contract ran under an adapter before the delete of the counts holds the digest of the body
-		// before it: the ledger takes it as an earlier digest of the step (decision ST-SUP-Q216 (a)).
+		// before it, and one whose contract ran before the schema stego holds the digest of the body with the counts and
+		// the tenant list in public: the ledger takes each as an earlier digest of the step (decision ST-SUP-Q216 (a)).
 		// The bodies are those of the adapter before the delete, as main 65ba10777 writes them.
 		earlier := dropc.EarlierMigrationDigests()
-		for name, body := range map[string]string{
+		bodies := map[string]string{
 			"step_0004_board-legacy-drop_contract": "ALTER TABLE public.\"boards\" DROP COLUMN IF EXISTS \"legacy\";\n",
 			"step_0005_board-rank-drop_contract":   "ALTER TABLE public.\"boards\" DROP COLUMN IF EXISTS \"rank\";\n",
 			"step_0006_pin-drop_contract": "ALTER TABLE IF EXISTS public.\"pins\" DROP CONSTRAINT IF EXISTS \"pins_board_id_fkey\";\n" +
 				"ALTER TABLE IF EXISTS public.\"pins\" DROP CONSTRAINT IF EXISTS \"pins_tenant_id_fkey\";\nDROP TABLE IF EXISTS public.\"pins\";\n",
-		} {
-			if want := dropc.Digest(body); !slices.Equal(earlier[name], []string{want}) {
-				t.Fatalf("the release gives the earlier digests %v of %s, want the digest %s of the body before the delete of the counts", earlier[name], name, want)
-			}
-			if _, err := db.Exec(`UPDATE stego_schema.migrations SET digest = $1 WHERE version = $2`, dropc.Digest(body), name); err != nil {
-				t.Fatal(err)
-			}
 		}
-		again := catalog(t, db)
-		if err := release(t, own, func(ctx context.Context, conn *sql.Conn) error { return dropc.Migrate(ctx, conn) }); err != nil {
-			t.Fatalf("the migration job again after the contract: %v", err)
-		}
-		if after := catalog(t, db); !slices.Equal(again, after) {
-			t.Errorf("the migration job again changed the catalog:\n%s", strings.Join(after, "\n"))
+		for before := range 2 {
+			for name, body := range bodies {
+				if len(earlier[name]) != 2 || earlier[name][0] != dropc.Digest(body) {
+					t.Fatalf("the release gives the earlier digests %v of %s, want the digest %s of the body before the delete of the counts and one of the body with the counts in public", earlier[name], name, dropc.Digest(body))
+				}
+				if _, err := db.Exec(`UPDATE stego_schema.migrations SET digest = $1 WHERE version = $2`, earlier[name][before], name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			again := catalog(t, db)
+			if err := release(t, own, func(ctx context.Context, conn *sql.Conn) error { return dropc.Migrate(ctx, conn) }); err != nil {
+				t.Fatalf("the migration job again after the contract: %v", err)
+			}
+			if after := catalog(t, db); !slices.Equal(again, after) {
+				t.Errorf("the migration job again changed the catalog:\n%s", strings.Join(after, "\n"))
+			}
 		}
 	})
 
@@ -283,7 +286,7 @@ func TestDropSteps(t *testing.T) {
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return dropc.Migrate(ctx, conn) }, "dropc_access.json")
 		freshCfg, fresh := database(t, cfg, admin)
 		migrate(t, freshCfg, fresh, func(ctx context.Context, conn *sql.Conn) error { return dropc.Migrate(ctx, conn) }, "dropc_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}

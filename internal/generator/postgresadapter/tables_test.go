@@ -853,7 +853,7 @@ func TestTables(t *testing.T) {
 		}
 		source := generated(t, files, "widgets/schema_manifest.go")
 		for _, want := range []string{
-			`{Name: "widgets_tenant_id_fkey", Kind: manifest.KindForeignKey, Definition: "FOREIGN KEY (tenant_id) REFERENCES public.stego_tenants(tenant_id)"}`,
+			`{Name: "widgets_tenant_id_fkey", Kind: manifest.KindForeignKey, Definition: "FOREIGN KEY (tenant_id) REFERENCES stego.stego_tenants(tenant_id)"}`,
 			`TenantKey: &manifest.TenantKey{Name: "widgets_tenant_id_fkey", Column: "tenant_id"}`,
 			`TenantKey: &manifest.TenantKey{Name: "orders_tenant_id_fkey", Column: "tenant_id"}`,
 		} {
@@ -871,7 +871,7 @@ func TestTables(t *testing.T) {
 		if files, _, err = new(postgresadapter.Generator).Generate(keyword); err != nil {
 			t.Fatal(err)
 		}
-		if source := generated(t, files, "storage/schema_manifest.go"); !strings.Contains(source, `Definition: "FOREIGN KEY (\"user\") REFERENCES public.stego_tenants(tenant_id)"`) {
+		if source := generated(t, files, "storage/schema_manifest.go"); !strings.Contains(source, `Definition: "FOREIGN KEY (\"user\") REFERENCES stego.stego_tenants(tenant_id)"`) {
 			t.Errorf("the tenant key of the tenant column user is not quoted:\n%s", source)
 		}
 		onPostgres(t, "ST-SUP-RC01-OC40-T04")

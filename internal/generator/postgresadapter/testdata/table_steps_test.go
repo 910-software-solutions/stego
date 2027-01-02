@@ -28,7 +28,6 @@ import (
 	"example.com/tables-check/withinfresh"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
-	runtimetenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -755,7 +754,7 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 		t.Helper()
 		own, db := database(t, cfg, admin)
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return uniquebase.Migrate(ctx, conn) }, "uniquebase_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -764,7 +763,7 @@ CREATE EVENT TRIGGER ddl_start ON ddl_command_start EXECUTE FUNCTION public.ddl_
 			t.Fatal(err)
 		}
 		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list,
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')", lease.LeasesTable} {
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')", lease.LeasesTable} {
 			if _, err := tx.Exec(statement); err != nil {
 				_ = tx.Rollback()
 				t.Fatalf("%.60s: %v", statement, err)

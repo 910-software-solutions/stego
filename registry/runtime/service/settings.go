@@ -64,6 +64,9 @@ const (
 	// system roots, for a SpiceDB whose certificate a private authority signs; it never replaces them, and it is
 	// optional (ST-SUP-RP14-LC14).
 	SpiceDBCAFileSetting = "STEGO_SPICEDB_CA_FILE"
+	// MoveTablesSetting lets the migration job move the tables of stego of a release before from the schema public to the
+	// schema stego, with the value 1. It changes nothing on a database that is moved or new.
+	MoveTablesSetting = "STEGO_MIGRATION_MOVE_TABLES"
 	// SpiceDBTakeOverSetting lets the migration job take over, once, a SpiceDB that belongs to another service: its
 	// value is the ID of the service that the served schema names, or TakeOverNoService when the schema names none
 	// (ST-SUP-RP14-LC21). It is optional, and only the migration job reads it.
@@ -183,6 +186,9 @@ type MigrationSettings struct {
 	// Grants are the operators and the openers that the deployment names, which ReadProvisioningGrants reads for a
 	// service that declares a relation for them; nil writes nothing (ST-SUP-RP14-LC15).
 	Grants *ProvisioningGrants
+	// MoveTables lets the job move the tables and the functions of the runtime of a release before from the schema public
+	// to the schema stego (ST-SUP-RP14-LC29).
+	MoveTables bool
 	// SpiceDBTakeOver is the ID of the other service whose SpiceDB the job may take over, TakeOverNoService for a schema that
 	// names none, or empty (ST-SUP-RP14-LC21).
 	SpiceDBTakeOver string
@@ -238,7 +244,7 @@ func settingComponent(variable, auth string) string {
 	switch variable {
 	case DatabaseURLSetting, DatabaseURLFileSetting, MigrationDatabaseURLSetting, MigrationDatabaseURLFileSetting,
 		WorkerDatabaseURLSetting, WorkerDatabaseURLFileSetting, RelayDatabaseURLSetting, RelayDatabaseURLFileSetting,
-		TenantConnectionsSetting:
+		TenantConnectionsSetting, MoveTablesSetting:
 		return "postgres-adapter"
 	case IssuerSetting, AudienceSetting, ProvidersFileSetting, CompanyDomainSetting, CompanySetting, PublicURLSetting, KeysURLSetting, KeysFileSetting, CAFileSetting:
 		if auth == "" {
@@ -400,7 +406,11 @@ func ReadMigrationSettings() (MigrationSettings, error) {
 	if takeOver != "" && !takeOverForm.MatchString(takeOver) {
 		return MigrationSettings{}, settingError(SpiceDBTakeOverSetting, "must be the ID of the service whose SpiceDB the job takes over, or "+TakeOverNoService)
 	}
-	return MigrationSettings{DatabaseURL: url, SpiceDB: spice, SpiceDBTakeOver: takeOver}, nil
+	move := os.Getenv(MoveTablesSetting)
+	if move != "" && move != "0" && move != "1" {
+		return MigrationSettings{}, settingError(MoveTablesSetting, "must be 0 or 1")
+	}
+	return MigrationSettings{DatabaseURL: url, SpiceDB: spice, SpiceDBTakeOver: takeOver, MoveTables: move == "1"}, nil
 }
 
 // readSpiceDB reads the address of SpiceDB, its preshared key from the key file, with the checks of settingFile,

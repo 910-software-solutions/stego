@@ -149,7 +149,7 @@ const hookLockWait = 50 * time.Millisecond
 
 // runDDL runs the DDL statements on db in one transaction under a short lock_timeout (hookLockWait), and runs them
 // again when a lock wait times out or ends in a deadlock, for at most 30 s. The running service holds locks on
-// public.audit_event and its partitions. A DROP TRIGGER on the partitioned table takes AccessExclusiveLock on the
+// stego.audit_event and its partitions. A DROP TRIGGER on the partitioned table takes AccessExclusiveLock on the
 // partitions one at a time, so it can hold a later partition and wait for the current one, while a transaction of the
 // service holds the current partition and waits for the later one: PostgreSQL then cancels one of the two. On run
 // 46218527379 of PR #44 it cancelled the DROP TRIGGER ("deadlock detected"), so the trigger stayed, the CREATE of
@@ -239,7 +239,11 @@ func newDatabase(t *testing.T, root *sql.DB, server *url.URL) (*sql.DB, *url.URL
 	_, _ = rand.Read(suffix)
 	name := "wiring_" + hex.EncodeToString(suffix)
 	execAll(t, root, "CREATE DATABASE "+name)
-	t.Cleanup(func() { _, _ = root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+	t.Cleanup(func() {
+		if _, err := root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", name, err)
+		}
+	})
 	u := *server
 	u.Path = "/" + name
 	admin, err := sql.Open("pgx", u.String())
@@ -565,7 +569,7 @@ func (s *service) as(subject, tenantID string, aud ...string) caller {
 	defer verifier.Stop()
 	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
-	accounttest.Give(t, s.admin, "public", id)
+	accounttest.Give(t, s.admin, "stego", id)
 	c := caller{token: token}
 	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
@@ -582,7 +586,7 @@ func (s *service) join(c *caller) {
 	if c == nil || c.subject == "" {
 		return
 	}
-	if _, err := s.admin.Exec(`INSERT INTO stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego_tenants
+	if _, err := s.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) SELECT $1, tenant_id FROM stego.stego_tenants
  WHERE tenant_id = $2 AND retired_at IS NULL ON CONFLICT DO NOTHING`, "user:"+c.subject, c.tenant.ID()); err != nil {
 		s.t.Fatalf("add %s to the tenant %s of the check: %v", c.subject, c.tenant.ID(), err)
 	}
@@ -596,13 +600,13 @@ func (s *service) writeRelation(update *v1.RelationshipUpdate) {
 	tx, err := s.admin.Begin()
 	must(s.t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	_, err = tx.Exec("SELECT token FROM stego.authz_floor WHERE only_row FOR UPDATE")
 	must(s.t, err)
 	written, err := v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{update}})
 	must(s.t, err)
 	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
 	must(s.t, err)
-	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	_, err = tx.Exec("UPDATE stego.authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(s.t, err)
 	must(s.t, tx.Commit())
 }
@@ -667,7 +671,7 @@ func (s *service) provisioned(t *testing.T, id string) {
 func (s *service) listed(t *testing.T, id string) (held, retired bool) {
 	t.Helper()
 	var retiredAt sql.NullTime
-	err := s.admin.QueryRow(`SELECT retired_at FROM stego_tenants WHERE tenant_id = $1`, id).Scan(&retiredAt)
+	err := s.admin.QueryRow(`SELECT retired_at FROM stego.stego_tenants WHERE tenant_id = $1`, id).Scan(&retiredAt)
 	if err == sql.ErrNoRows {
 		return false, false
 	}
@@ -847,10 +851,10 @@ func TestWiring(t *testing.T) {
 
 	t.Run("ST-SUP-RC01-OC21-T03 The generated migration job runs as the owner role and the service as the runtime role", func(t *testing.T) {
 		s.t = t
-		if n := count(t, s.admin, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner <> $1`, stegoruntime.OwnerRole); n != 0 {
+		if n := count(t, s.admin, `SELECT count(*) FROM pg_tables WHERE schemaname IN ('public', 'stego') AND tableowner <> $1`, stegoruntime.OwnerRole); n != 0 {
 			t.Errorf("%d tables of public are not owned by the owner role %s", n, stegoruntime.OwnerRole)
 		}
-		if n := count(t, s.admin, `SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('orders', 'notes', 'idempotency_keys')`); n != 3 {
+		if n := count(t, s.admin, `SELECT count(*) FROM pg_tables WHERE (schemaname, tablename) IN (('public', 'orders'), ('public', 'notes'), ('stego', 'idempotency_keys'))`); n != 3 {
 			t.Errorf("the migration job made %d of the tables orders, notes and idempotency_keys", n)
 		}
 		if n := count(t, s.admin, `SELECT count(*) FROM pg_class c JOIN pg_roles r ON r.oid = c.relowner WHERE r.rolname = $1`, stegoruntime.RuntimeRole); n != 0 {
@@ -939,7 +943,7 @@ func TestWiring(t *testing.T) {
 
 	t.Run("ST-SUP-RC27-OC11-T02 The provisioning routes pass the tenant check on an empty service", func(t *testing.T) {
 		s.t = t
-		if n := count(t, s.admin, `SELECT count(*) FROM stego_tenants`); n != 0 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.stego_tenants`); n != 0 {
 			t.Fatalf("the tenant list holds %d tenants before the first provision, want none", n)
 		}
 		id, resource := "org-a-"+short(), serviceName
@@ -961,7 +965,7 @@ func TestWiring(t *testing.T) {
 
 	t.Run("ST-DECL-UC10-R04-T02 An operator provisions the first tenant of an empty service", func(t *testing.T) {
 		s.t = t
-		if n := count(t, s.admin, `SELECT count(*) FROM stego_tenants WHERE retired_at IS NULL`); n != 0 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.stego_tenants WHERE retired_at IS NULL`); n != 0 {
 			t.Fatalf("the tenant list holds %d active tenants before the first provision, want none", n)
 		}
 		u1 := s.as("u1-"+short(), "org-a-"+short())
@@ -1107,21 +1111,21 @@ func TestWiring(t *testing.T) {
 			must(t, s.admin.QueryRow(query, args...).Scan(&x))
 			return x
 		}
-		const auditRow = `SELECT xmin::text FROM audit_event WHERE tenant_id = $1 AND action = $2 AND resource_type = 'tenant' AND resource_id = $1 AND outcome = 'ok'`
+		const auditRow = `SELECT xmin::text FROM stego.audit_event WHERE tenant_id = $1 AND action = $2 AND resource_type = 'tenant' AND resource_id = $1 AND outcome = 'ok'`
 		s.provisioned(t, id)
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'provision-tenant'`, id); n != 1 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'provision-tenant'`, id); n != 1 {
 			t.Fatalf("the provision of %s left %d audit rows, want one", id, n)
 		}
-		if row, list := xmin(auditRow, id, "provision-tenant"), xmin(`SELECT xmin::text FROM stego_tenants WHERE tenant_id = $1`, id); row != list {
+		if row, list := xmin(auditRow, id, "provision-tenant"), xmin(`SELECT xmin::text FROM stego.stego_tenants WHERE tenant_id = $1`, id); row != list {
 			t.Errorf("the audit row of the provision is of the transaction %s and the tenant row of %s, want one transaction", row, list)
 		}
 		if got := s.retire(&s.operator, id, "k-"+uuid.NewString()); got.status != http.StatusOK {
 			t.Fatalf("the retire of %s answered %d %s, want 200", id, got.status, got.body)
 		}
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'retire-tenant'`, id); n != 1 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'retire-tenant'`, id); n != 1 {
 			t.Fatalf("the retire of %s left %d audit rows, want one", id, n)
 		}
-		if row, list := xmin(auditRow, id, "retire-tenant"), xmin(`SELECT xmin::text FROM stego_tenants WHERE tenant_id = $1`, id); row != list {
+		if row, list := xmin(auditRow, id, "retire-tenant"), xmin(`SELECT xmin::text FROM stego.stego_tenants WHERE tenant_id = $1`, id); row != list {
 			t.Errorf("the audit row of the retire is of the transaction %s and the tenant row of %s, want one transaction", row, list)
 		}
 		// A provision whose hook fails: the audit write of its transaction is refused for org-d. The caller of the route has
@@ -1132,13 +1136,13 @@ func TestWiring(t *testing.T) {
 		// also when the provision stops the check, so no later start finds the trigger.
 		if err := runDDL(s.admin, `CREATE FUNCTION public.wiring_fail_hook() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
 	IF NEW.tenant_id = '`+failing+`' THEN RAISE EXCEPTION 'the hook of the check fails'; END IF; RETURN NEW; END $f$`,
-			`CREATE TRIGGER wiring_fail_hook BEFORE INSERT ON public.audit_event FOR EACH ROW EXECUTE FUNCTION public.wiring_fail_hook()`); err != nil {
+			`CREATE TRIGGER wiring_fail_hook BEFORE INSERT ON stego.audit_event FOR EACH ROW EXECUTE FUNCTION public.wiring_fail_hook()`); err != nil {
 			t.Fatalf("make the fail hook: %v", err)
 		}
 		dropped := false
 		dropHook := func() error {
 			dropped = true
-			return runDDL(s.admin, `DROP TRIGGER wiring_fail_hook ON public.audit_event`, `DROP FUNCTION public.wiring_fail_hook()`)
+			return runDDL(s.admin, `DROP TRIGGER wiring_fail_hook ON stego.audit_event`, `DROP FUNCTION public.wiring_fail_hook()`)
 		}
 		t.Cleanup(func() {
 			if !dropped {
@@ -1157,7 +1161,7 @@ func TestWiring(t *testing.T) {
 		if held, _ := s.listed(t, failing); held {
 			t.Errorf("the failed provision left %s in the tenant list", failing)
 		}
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE resource_id = $1`, failing); n != 0 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.audit_event WHERE resource_id = $1`, failing); n != 0 {
 			t.Errorf("the failed provision left %d audit rows, want none", n)
 		}
 	}
@@ -1178,7 +1182,7 @@ func TestWiring(t *testing.T) {
 		if s.checks.total() != total {
 			t.Error("the command of a tenant that is not provisioned was decided")
 		}
-		if n := count(t, s.admin, `SELECT (SELECT count(*) FROM notes WHERE tenant_id = $1) + (SELECT count(*) FROM audit_event WHERE tenant_id = $1)`, unknown.tenant.ID()); n != 0 {
+		if n := count(t, s.admin, `SELECT (SELECT count(*) FROM notes WHERE tenant_id = $1) + (SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1)`, unknown.tenant.ID()); n != 0 {
 			t.Errorf("the command of a tenant that is not provisioned left %d notes and audit rows", n)
 		}
 		u1 := s.as("u1-"+short(), "org-a-"+short())
@@ -1336,11 +1340,11 @@ func TestWiring(t *testing.T) {
 		// The anchor job of the controller mode anchors the chain of the tenant under the controller lease, at the
 		// declared anchor period of 2 s: the boundary is stored and the anchor is in the outbox for the audit sink.
 		eventually("the anchor job anchors the chain of the tenant", func() bool {
-			return count(t, s.admin, `SELECT count(*) FROM audit_anchor_boundaries WHERE tenant_id = $1`, owner.tenant.ID()) == 1 &&
+			return count(t, s.admin, `SELECT count(*) FROM stego.audit_anchor_boundaries WHERE tenant_id = $1`, owner.tenant.ID()) == 1 &&
 				count(t, s.admin, `SELECT (SELECT count(*) FROM stego_outbox.messages WHERE tenant_id = $1 AND destination = 'audit-sink')
- - (SELECT count(*) FROM audit_event WHERE tenant_id = $1)`, owner.tenant.ID()) >= 1
+ - (SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1)`, owner.tenant.ID()) >= 1
 		})
-		if n := count(t, s.admin, `SELECT count(*) FROM leases WHERE name = 'stego.controller' AND expires_at > now()`); n != 1 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.leases WHERE name = 'stego.controller' AND expires_at > now()`); n != 1 {
 			t.Errorf("%d holders of the controller lease, want one", n)
 		}
 		// The readiness of the modes answers every mode ready.
@@ -1371,12 +1375,12 @@ func TestWiring(t *testing.T) {
 			// at most one entry for each done anchor message, and each names the hash of a row of the chain.
 			const done = `SELECT count(*) FROM stego_outbox.messages m WHERE m.tenant_id = $1 AND m.destination = 'audit-sink' AND m.state = 'done' AND `
 			full := count(t, s.admin, done+`m.payload <> convert_to('{}', 'UTF8')`, owner.tenant.ID())
-			doneEvents := count(t, s.admin, done+`EXISTS (SELECT 1 FROM audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
-			doneAnchors := count(t, s.admin, done+`NOT EXISTS (SELECT 1 FROM audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
-			events := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e JOIN audit_event a ON a.id::text = e.entry_id WHERE e.tenant_id = $1 AND e.kind = 'event'`, owner.tenant.ID())
-			anchors := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e WHERE e.tenant_id = $1 AND e.kind = 'anchor' AND EXISTS (SELECT 1 FROM audit_event a WHERE a.tenant_id = e.tenant_id AND a.hash = e.hash)`, owner.tenant.ID())
+			doneEvents := count(t, s.admin, done+`EXISTS (SELECT 1 FROM stego.audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
+			doneAnchors := count(t, s.admin, done+`NOT EXISTS (SELECT 1 FROM stego.audit_event a WHERE a.id = m.id)`, owner.tenant.ID())
+			events := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e JOIN stego.audit_event a ON a.id::text = e.entry_id WHERE e.tenant_id = $1 AND e.kind = 'event'`, owner.tenant.ID())
+			anchors := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries e WHERE e.tenant_id = $1 AND e.kind = 'anchor' AND EXISTS (SELECT 1 FROM stego.audit_event a WHERE a.tenant_id = e.tenant_id AND a.hash = e.hash)`, owner.tenant.ID())
 			entries := count(t, s.admin, `SELECT count(*) FROM stego_audit_sink.entries WHERE tenant_id = $1`, owner.tenant.ID())
-			audited := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1`, owner.tenant.ID())
+			audited := count(t, s.admin, `SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1`, owner.tenant.ID())
 			last = fmt.Sprintf("%d pending, %d events and %d anchors done, %d with their payload, %d events of %d and %d anchors of %d entries in the table",
 				pending, doneEvents, doneAnchors, full, events, audited, anchors, entries)
 			if pending == 0 && full == 0 && audited > 0 && doneEvents == audited && events == audited && anchors >= 1 && anchors <= doneAnchors && entries == events+anchors {
@@ -1415,7 +1419,7 @@ func TestWiring(t *testing.T) {
 			return ticks(t, kept) >= 1 && ticks(t, retired) >= 1
 		})
 		// A single worker runs under its lease, one instance at a time.
-		if n := count(t, s.admin, `SELECT count(*) FROM leases WHERE name = 'stego.worker.sync-partner-orders'`); n != 1 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.leases WHERE name = 'stego.worker.sync-partner-orders'`); n != 1 {
 			t.Errorf("%d rows of the lease of sync-partner-orders, want one", n)
 		}
 		// The consumer apply-note-replies is the one handler of note-replies, and runs as the worker role, which holds
@@ -1466,7 +1470,7 @@ func TestWiring(t *testing.T) {
 				t.Fatalf("after 60 s the consumer did not write the order (qty %d); the messages of note-replies: %s", count(t, s.admin, `SELECT coalesce(sum(qty), 0) FROM orders WHERE id = $1`, id), states)
 			}
 		}
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND actor_id = 'service_account:apply-note-replies'`, kept, id); n != 1 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND resource_id = $2 AND actor_id = 'service_account:apply-note-replies'`, kept, id); n != 1 {
 			t.Errorf("%d audit rows of the consumer's write, want 1", n)
 		}
 		// The worker role holds the least grants of the declared writes: no DELETE on orders, and nothing on notes,
@@ -1476,7 +1480,7 @@ func TestWiring(t *testing.T) {
 			want             bool
 		}{
 			{"public.orders", "UPDATE", true}, {"public.orders", "INSERT", true}, {"public.orders", "DELETE", false},
-			{"public.notes", "SELECT", false}, {"public.notes", "INSERT", false}, {"public.idempotency_keys", "INSERT", true},
+			{"public.notes", "SELECT", false}, {"public.notes", "INSERT", false}, {"stego.idempotency_keys", "INSERT", true},
 		} {
 			var has bool
 			must(t, s.admin.QueryRow(`SELECT has_table_privilege($1, $2, $3)`, stegoruntime.WorkerRole, c.table, c.privilege).Scan(&has))
@@ -1600,7 +1604,7 @@ func TestWiring(t *testing.T) {
 		if n := count(t, s.admin, `SELECT coalesce(sum(qty), 0) FROM orders WHERE tenant_id = $1 AND id = $2`, retiring, target); n != 1 {
 			t.Errorf("the Order of the message holds the qty %d, want 1: the consumer ran the message of the retired tenant", n)
 		}
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND actor_id = 'service_account:apply-note-replies'`, retiring); n != 0 {
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND actor_id = 'service_account:apply-note-replies'`, retiring); n != 0 {
 			t.Errorf("%d audit rows of the consumer in the retired tenant, want none", n)
 		}
 	})
@@ -1658,9 +1662,9 @@ func TestWiring(t *testing.T) {
 		// Only Provision and Retire change the tenant list: the roles of the service cannot write it.
 		for _, role := range []string{stegoruntime.RuntimeRole, stegoruntime.WorkerRole} {
 			for _, statement := range []string{
-				`INSERT INTO stego_tenants (tenant_id) VALUES ($1)`,
-				`UPDATE stego_tenants SET retired_at = now() WHERE tenant_id = $1`,
-				`DELETE FROM stego_tenants WHERE tenant_id = $1`,
+				`INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1)`,
+				`UPDATE stego.stego_tenants SET retired_at = now() WHERE tenant_id = $1`,
+				`DELETE FROM stego.stego_tenants WHERE tenant_id = $1`,
 			} {
 				target := unlisted
 				if !strings.HasPrefix(statement, "INSERT") {
@@ -2083,7 +2087,7 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 			time.Sleep(200 * time.Millisecond)
 		}
 		others := map[string][]string{}
-		rows, err := s.admin.Query(`SELECT tenant_id FROM stego_tenants WHERE retired_at IS NULL`)
+		rows, err := s.admin.Query(`SELECT tenant_id FROM stego.stego_tenants WHERE retired_at IS NULL`)
 		must(t, err)
 		for rows.Next() {
 			var id string
@@ -2102,7 +2106,7 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		preTenant := "zz-pre-" + uuid.NewString()[:8]
 		resource := s.tenantResource(t, preTenant)
 		restarted := time.Now()
-		execAll(t, s.admin, "INSERT INTO stego_tenants (tenant_id) VALUES ('"+preTenant+"')")
+		execAll(t, s.admin, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('"+preTenant+"')")
 		_, err = v1.NewPermissionsServiceClient(s.spice).WriteRelationships(s.ctx, &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
 			Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
 			Relationship: &v1.Relationship{Resource: &v1.ObjectReference{ObjectType: "tenant", ObjectId: resource},
@@ -2124,7 +2128,7 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 		// A tenant of the earlier release that is retired: the reconcile gives it no tuple. Its ID sorts before the
 		// one of the active tenant, so the reconcile passed it when the active tenant has its tuples.
 		retired := "zz-old-" + uuid.NewString()[:8]
-		execAll(t, s.admin, "INSERT INTO stego_tenants (tenant_id, retired_at) VALUES ('"+retired+"', now())")
+		execAll(t, s.admin, "INSERT INTO stego.stego_tenants (tenant_id, retired_at) VALUES ('"+retired+"', now())")
 		s.restart(t)
 		// The schema declares the relation service of the type tenant, so the reconcile also gives the tenant of the
 		// earlier release the tuple that a Provision of this release writes (decision ST-SUP-Q220 (a)).
@@ -2146,7 +2150,7 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 			t.Fatalf("the reconcile staged %d messages for the retired tenant %s, want none", n, retired)
 		}
 		// One audit row in the tenant's own chain, of the actor kind system.
-		if n := count(t, s.admin, `SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'reconcile-worker-tuples'
+		if n := count(t, s.admin, `SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'reconcile-worker-tuples'
  AND actor_kind = 'system' AND resource_type = 'tenant' AND resource_id = $1 AND outcome = 'ok'`, preTenant); n != 1 {
 			t.Fatalf("%d audit rows of the reconcile in %s, want 1", n, preTenant)
 		}
@@ -2210,7 +2214,7 @@ BEGIN RAISE EXCEPTION 'the check refuses this commit'; END $f$`,
 			return count(t, s.admin, `SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND usename = $2`, s.dbName, stegoruntime.WorkerRole)
 		}
 		leaseHeld := func() bool {
-			return count(t, s.admin, `SELECT count(*) FROM leases WHERE name = 'stego.controller' AND expires_at > now()`) == 1
+			return count(t, s.admin, `SELECT count(*) FROM stego.leases WHERE name = 'stego.controller' AND expires_at > now()`) == 1
 		}
 		ready := func() bool {
 			response, err := http.Get(s.base + "/readyz/modes")

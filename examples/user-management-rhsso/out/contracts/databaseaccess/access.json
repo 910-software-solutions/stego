@@ -2,47 +2,6 @@
   "format": 1,
   "objects": [
     {
-      "component": "audit-log",
-      "schema": "public",
-      "name": "audit_anchor_boundaries",
-      "kind": "table",
-      "privileges": [
-        "INSERT",
-        "SELECT",
-        "UPDATE"
-      ]
-    },
-    {
-      "component": "audit-log",
-      "schema": "public",
-      "name": "audit_chain_heads",
-      "kind": "table",
-      "privileges": [
-        "INSERT",
-        "SELECT",
-        "UPDATE"
-      ]
-    },
-    {
-      "component": "audit-log",
-      "schema": "public",
-      "name": "audit_event",
-      "kind": "table",
-      "privileges": [
-        "INSERT",
-        "SELECT"
-      ]
-    },
-    {
-      "component": "audit-log",
-      "schema": "public",
-      "name": "audit_retention_checkpoints",
-      "kind": "table",
-      "privileges": [
-        "SELECT"
-      ]
-    },
-    {
       "component": "postgres-adapter",
       "schema": "public",
       "name": "org_settings",
@@ -76,6 +35,47 @@
         "INSERT",
         "SELECT",
         "UPDATE"
+      ]
+    },
+    {
+      "component": "audit-log",
+      "schema": "stego",
+      "name": "audit_anchor_boundaries",
+      "kind": "table",
+      "privileges": [
+        "INSERT",
+        "SELECT",
+        "UPDATE"
+      ]
+    },
+    {
+      "component": "audit-log",
+      "schema": "stego",
+      "name": "audit_chain_heads",
+      "kind": "table",
+      "privileges": [
+        "INSERT",
+        "SELECT",
+        "UPDATE"
+      ]
+    },
+    {
+      "component": "audit-log",
+      "schema": "stego",
+      "name": "audit_event",
+      "kind": "table",
+      "privileges": [
+        "INSERT",
+        "SELECT"
+      ]
+    },
+    {
+      "component": "audit-log",
+      "schema": "stego",
+      "name": "audit_retention_checkpoints",
+      "kind": "table",
+      "privileges": [
+        "SELECT"
       ]
     },
     {

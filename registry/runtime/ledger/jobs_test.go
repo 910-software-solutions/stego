@@ -214,10 +214,10 @@ func (f *fixture) snapshots(account string) []string {
 	var out []string
 	f.inTx(f.owner, acme, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(f.ctx, `SELECT b.amount, b.entry_count, b.fence_token, (
-  SELECT coalesce(sum(CASE WHEN e.side = a.normal THEN e.amount ELSE -e.amount END), 0) FROM entries e
+  SELECT coalesce(sum(CASE WHEN e.side = a.normal THEN e.amount ELSE -e.amount END), 0) FROM stego.entries e
   WHERE e.account_id = b.account_id AND NOT e.pending AND e.txid < b.through_xid), (
-  SELECT count(*) FROM entries e WHERE e.account_id = b.account_id AND NOT e.pending AND e.txid < b.through_xid)
- FROM balance_snapshots b JOIN accounts a ON a.id = b.account_id AND a.ledger_id = b.ledger_id
+  SELECT count(*) FROM stego.entries e WHERE e.account_id = b.account_id AND NOT e.pending AND e.txid < b.through_xid)
+ FROM stego.balance_snapshots b JOIN stego.accounts a ON a.id = b.account_id AND a.ledger_id = b.ledger_id
  WHERE b.account_id = $1 ORDER BY b.through_xid`, account)
 		if err != nil {
 			return err
@@ -325,14 +325,14 @@ func TestJobs(t *testing.T) {
 			t.Fatalf("Check of a sound ledger: %v", err)
 		}
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			if _, err := tx.ExecContext(f.ctx, "ALTER TABLE entries DISABLE TRIGGER entries_balance"); err != nil {
+			if _, err := tx.ExecContext(f.ctx, "ALTER TABLE stego.entries DISABLE TRIGGER entries_balance"); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(f.ctx, `INSERT INTO entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
- SELECT tenant_id, ledger_id, id, 9, 'dr', 'debit', 4, currency, false, effective_at, posted_at FROM transfers WHERE id = $1`, tr.ID); err != nil {
+			if _, err := tx.ExecContext(f.ctx, `INSERT INTO stego.entries (tenant_id, ledger_id, transfer_id, seq, account_id, side, amount, currency, pending, effective_at, posted_at)
+ SELECT tenant_id, ledger_id, id, 9, 'dr', 'debit', 4, currency, false, effective_at, posted_at FROM stego.transfers WHERE id = $1`, tr.ID); err != nil {
 				return err
 			}
-			_, err := tx.ExecContext(f.ctx, "ALTER TABLE entries ENABLE TRIGGER entries_balance")
+			_, err := tx.ExecContext(f.ctx, "ALTER TABLE stego.entries ENABLE TRIGGER entries_balance")
 			return err
 		})
 		err := f.settled(j).Check(f.ctx)
@@ -358,7 +358,7 @@ func TestJobs(t *testing.T) {
 		j = f.jobs(h)
 		var through string
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "UPDATE balance_snapshots SET amount = amount + 1 WHERE account_id = 'dr' RETURNING through_xid::text").Scan(&through)
+			return tx.QueryRowContext(f.ctx, "UPDATE stego.balance_snapshots SET amount = amount + 1 WHERE account_id = 'dr' RETURNING through_xid::text").Scan(&through)
 		})
 		err := f.settled(j).Check(f.ctx)
 		want := fmt.Sprintf("the snapshot through_xid %s of the account dr", through)
@@ -472,7 +472,7 @@ func TestJobs(t *testing.T) {
 		// Another holder raised the token: the write is fenced and writes no snapshot row.
 		f.post(f.runtime, "k2", dr("dr", 1), dr("dr", 2), dr("dr", 3), cr("cr", 6))
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "UPDATE leases SET token = token + 5, holder = 'usurper' WHERE name = $1", leaseName)
+			_, err := tx.ExecContext(f.ctx, "UPDATE stego.leases SET token = token + 5, holder = 'usurper' WHERE name = $1", leaseName)
 			return err
 		})
 		if n, err := f.settled(j).Snapshot(f.ctx); !errors.Is(err, lease.ErrFenced) || n != 0 {
@@ -515,7 +515,7 @@ func TestJobs(t *testing.T) {
 		f.burnTo(t, 550)
 		// An autovacuum ANALYZE of the entries would count in their read statistics.
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "ALTER TABLE entries SET (autovacuum_enabled = false)")
+			_, err := tx.ExecContext(f.ctx, "ALTER TABLE stego.entries SET (autovacuum_enabled = false)")
 			return err
 		})
 		for round := range 50 {
@@ -528,8 +528,8 @@ func TestJobs(t *testing.T) {
 		}
 		var through string
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, `UPDATE balance_snapshots SET amount = amount + 1 WHERE account_id = 'dr'
- AND through_xid = (SELECT through_xid FROM balance_snapshots WHERE account_id = 'dr' ORDER BY through_xid OFFSET 24 LIMIT 1)
+			return tx.QueryRowContext(f.ctx, `UPDATE stego.balance_snapshots SET amount = amount + 1 WHERE account_id = 'dr'
+ AND through_xid = (SELECT through_xid FROM stego.balance_snapshots WHERE account_id = 'dr' ORDER BY through_xid OFFSET 24 LIMIT 1)
  RETURNING through_xid::text`).Scan(&through)
 		})
 		// The statistics of the entries table count the rows that each scan reads. A session adds its counts to them
@@ -574,7 +574,7 @@ func TestJobs(t *testing.T) {
 			t.Fatalf("Check does not run as REPEATABLE READ READ ONLY; it sent:\n%s", sent)
 		}
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "UPDATE balance_snapshots SET amount = amount - 1 WHERE account_id = 'dr' AND through_xid = $1::xid8", through)
+			_, err := tx.ExecContext(f.ctx, "UPDATE stego.balance_snapshots SET amount = amount - 1 WHERE account_id = 'dr' AND through_xid = $1::xid8", through)
 			return err
 		})
 		if err := f.settled(j2).Check(f.ctx); err != nil {
@@ -635,7 +635,7 @@ func TestJobs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := locker.ExecContext(f.ctx, "SELECT 1 FROM accounts WHERE id = 'limited' FOR UPDATE"); err != nil {
+			if _, err := locker.ExecContext(f.ctx, "SELECT 1 FROM stego.accounts WHERE id = 'limited' FOR UPDATE"); err != nil {
 				t.Fatal(err)
 			}
 			done := make(chan error, 1)
@@ -686,7 +686,7 @@ func TestJobs(t *testing.T) {
 		b := f.holder()
 		b.take(t)
 		f.inTx(f.owner, acme, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(f.ctx, "UPDATE leases SET expires_at = now() - interval '1 second' WHERE name = $1", leaseName)
+			_, err := tx.ExecContext(f.ctx, "UPDATE stego.leases SET expires_at = now() - interval '1 second' WHERE name = $1", leaseName)
 			return err
 		})
 		a := f.holder()
@@ -704,7 +704,7 @@ func TestJobs(t *testing.T) {
 				t.Fatalf("sweep %d: %d, %v; want %d voids", run+1, n, err, want)
 			}
 		}
-		if n := f.count("transfers", "pending_id = $1 AND kind = 'void' AND idempotency_key = ledger_key('acme', $2)", p.ID, "expire:"+p.ID); n != 1 {
+		if n := f.count("transfers", "pending_id = $1 AND kind = 'void' AND idempotency_key = stego.ledger_key('acme', $2)", p.ID, "expire:"+p.ID); n != 1 {
 			t.Fatalf("%d voids with the key expire:%s; want 1", n, p.ID)
 		}
 		if err := f.settled(ja).Check(f.ctx); err != nil {

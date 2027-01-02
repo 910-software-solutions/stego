@@ -246,12 +246,19 @@ INSERT INTO public.folders VALUES ('t', '00000000-0000-0000-0000-000000000001');
 		// functions, or a shared one, is refused.
 		for name, m := range map[string]Manifest{
 			"runtime table": {Tables: []Table{{Schema: "stego_outbox", Name: "messages", Entity: true}}},
+			"shared table":  {Tables: []Table{{Schema: "stego", Name: "leases", Entity: true}}},
 			"partitioned":   {Tables: []Table{{Schema: "public", Name: "events", Entity: true, Partitioned: true}}},
 			"two schemas":   {Owner: "o", Schemas: []Schema{{Name: "a", Steps: true}, {Name: "b", Steps: true}}},
 			"shared":        {Owner: "o", Schemas: []Schema{{Name: "public", Shared: true, Steps: true}}},
 		} {
 			if err := m.Validate(); err == nil {
 				t.Errorf("Validate accepts a manifest with a %s", name)
+			}
+		}
+		// The runtime has no table in public, so an entity there can have the name of one.
+		for _, name := range []string{"leases", "stego_tenants", "audit_event", "audit_event_p202611", "idempotency_keys"} {
+			if err := (Manifest{Tables: []Table{{Schema: "public", Name: name, Entity: true}, {Schema: "stego", Name: name}}}).Validate(); err != nil {
+				t.Errorf("Validate refuses the table public.%s of an entity: %v", name, err)
 			}
 		}
 	})

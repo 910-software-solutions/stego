@@ -201,20 +201,21 @@ func newEnv(t *testing.T, options ...envOption) *env {
 	}
 	grants := "GRANT SELECT, INSERT, UPDATE, DELETE ON " + strings.Join(entityTables, ", ") + " TO " + roles[0]
 	// The idempotency purge role of the test service, one role of the server, which the migration makes.
-	keysDDL, err := idempotency.Migration("cmd_test_idempotency_purge", roles[0])
+	keysDDL, err := idempotency.Migration(idempotency.KeySchema, "cmd_test_idempotency_purge", roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
 	setup := []string{
+		pgtest.RuntimeSchema(roles[:]...),
 		queueDDL,
 		"CREATE SCHEMA authz",
 		"GRANT USAGE ON SCHEMA authz TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		authzDDL,
 		auditDDL,
 		keysDDL,
-		"GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO " + roles[0],
+		"GRANT SELECT, INSERT, UPDATE ON stego.idempotency_keys TO " + roles[0],
 		lease.LeasesTable,
-		"GRANT SELECT, UPDATE ON leases TO " + roles[0],
+		"GRANT SELECT, UPDATE ON stego.leases TO " + roles[0],
 		entityDDL,
 		grants,
 		// The outbox worker runs the consumers in its own transactions, with the runtime role's grants.
@@ -315,7 +316,7 @@ func (e *env) maintainAudit() {
 				return err
 			}
 			defer tx.Rollback()
-			rows, err := tx.QueryContext(e.ctx, `SELECT step_left FROM `+audit.MaintainFunction+`()`)
+			rows, err := tx.QueryContext(e.ctx, `SELECT step_left FROM `+audit.RecordSchema+"."+audit.MaintainFunction+`()`)
 			if err != nil {
 				return err
 			}
@@ -529,9 +530,9 @@ func (e *env) count(query string, args ...any) int {
 func (e *env) auditRows(tenantID, action string) int {
 	e.t.Helper()
 	if action == "" {
-		return e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1`, tenantID)
+		return e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1`, tenantID)
 	}
-	return e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = $2`, tenantID, action)
+	return e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = $2`, tenantID, action)
 }
 
 // outboxRows counts the outbox messages of the tenant for the destination.

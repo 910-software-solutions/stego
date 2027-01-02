@@ -37,7 +37,7 @@ type shareFixture struct {
 func newShareFixture(t *testing.T, change func(*ShareRoutesSpec)) *shareFixture {
 	t.Helper()
 	f := &shareFixture{rolesFixture: newRolesFixture(t, nil), kept: map[string]bool{}}
-	members, err := tenant.NewMembersAndGuests(f.rt.cfg.DB, "public", time.Second)
+	members, err := tenant.NewMembersAndGuests(f.rt.cfg.DB, "stego", time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func newShareFixture(t *testing.T, change func(*ShareRoutesSpec)) *shareFixture 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.rt.cfg.Authz.GuestsIn("public"); err != nil {
+	if err := f.rt.cfg.Authz.GuestsIn("stego"); err != nil {
 		t.Fatal(err)
 	}
 	gated := func(next http.Handler) http.Handler {
@@ -156,7 +156,7 @@ func TestShareRoutes(t *testing.T) {
 		if got := f.viewers(t, orderOne); got != "guest:bob" {
 			t.Errorf("the viewers are %q", got)
 		}
-		if n := f.count("SELECT count(*) FROM audit_event WHERE action = 'accept-share' AND resource_id = '" + orderOne + "'"); n != 1 {
+		if n := f.count("SELECT count(*) FROM stego.audit_event WHERE action = 'accept-share' AND resource_id = '" + orderOne + "'"); n != 1 {
 			t.Errorf("%d audit rows of the acceptance, want 1", n)
 		}
 		f.must(t, http.StatusNotFound, "invitation.not_valid", "cid", accept, "", secret)
@@ -192,7 +192,7 @@ func TestShareRoutes(t *testing.T) {
 		f.must(t, http.StatusUnauthorized, "sign_in_not_recent", "ann", invite, "i-3", shareBody(orderOne, ""))
 		f.must(t, http.StatusUnauthorized, "sign_in_not_recent", "ann", end, "e-3", shareBody(orderOne, ofPerson("bob")))
 		f.signedIn.Store(0)
-		if n := f.count("SELECT count(*) FROM stego_share_invitations"); n != 0 {
+		if n := f.count("SELECT count(*) FROM stego.stego_share_invitations"); n != 0 {
 			t.Errorf("%d invitations were made", n)
 		}
 	})
@@ -240,7 +240,7 @@ func TestShareRoutes(t *testing.T) {
 		f.exec("CREATE TABLE order_marks (tenant_id text, id text, above text, trashed_at timestamptz, archived_at timestamptz)", "GRANT SELECT ON order_marks TO "+f.roles[0],
 			"INSERT INTO order_marks VALUES ('team', '"+orderOne+"', '"+orderTwo+"'), ('team', '"+orderTwo+"', NULL)")
 		_, secret := f.give(t, "i-0", orderOne)
-		made := f.count("SELECT count(*) FROM stego_share_invitations")
+		made := f.count("SELECT count(*) FROM stego.stego_share_invitations")
 		for i, c := range []struct {
 			row, column, invited, accepted string
 			status                         int
@@ -254,7 +254,7 @@ func TestShareRoutes(t *testing.T) {
 			f.must(t, c.status, c.invited, "ann", invite, "i-"+strconv.Itoa(i+1), shareBody(orderOne, ""))
 			f.must(t, c.status, c.accepted, "bob", accept, "", secret)
 			f.exec("UPDATE order_marks SET " + c.column + " = NULL")
-			if got, n := f.viewers(t, orderOne), f.count("SELECT count(*) FROM stego_share_invitations"); got != "" || n != made {
+			if got, n := f.viewers(t, orderOne), f.count("SELECT count(*) FROM stego.stego_share_invitations"); got != "" || n != made {
 				t.Errorf("with %s of %s the viewers are %q and there are %d invitations, want none and %d", c.column, c.row, got, n, made)
 			}
 		}
@@ -277,7 +277,7 @@ func TestShareRoutes(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(verifier.Stop)
-			f.exec("SELECT public.stego_ensure_account('" + memberIssuer + "', 'bob'), public.stego_ensure_account('" + memberIssuer + "', 'eve')")
+			f.exec("SELECT stego.stego_ensure_account('" + memberIssuer + "', 'bob'), stego.stego_ensure_account('" + memberIssuer + "', 'eve')")
 			signedIn := func(sub string) authn.Identity {
 				identity, err := accounttest.Verified(t, verifier, authntest.Mint(t, authntest.Header("k1"), authntest.Claims(memberIssuer, "orders", sub, time.Now()), f.signing))
 				if err != nil {
@@ -320,14 +320,14 @@ func TestShareRoutes(t *testing.T) {
 				if w.Code != http.StatusOK || !errors.Is(err, account.ErrTaken) {
 					t.Errorf("the acceptance, which came first, answered %d %s, and the move gave %v", w.Code, w.Body, err)
 				}
-			} else if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || err != nil || f.count("SELECT count(*) FROM stego_shares") != 0 {
+			} else if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" || err != nil || f.count("SELECT count(*) FROM stego.stego_shares") != 0 {
 				t.Errorf("the move, which came first, gave %v, and the acceptance answered %d %s", err, w.Code, w.Body)
 			} else {
 				// The same request again opens the account that has the sign-in now.
 				f.must(t, http.StatusOK, orderOne, "bob", accept, "", secret)
 			}
 			want := map[bool]string{true: "bob", false: "eve"}[acceptsFirst]
-			if n := f.count("SELECT count(*) FROM stego_shares WHERE person = $1", memberSubject(want)); n != 1 {
+			if n := f.count("SELECT count(*) FROM stego.stego_shares WHERE person = $1", memberSubject(want)); n != 1 {
 				t.Errorf("%s has %d shares, want 1", want, n)
 			}
 		}
@@ -375,7 +375,7 @@ func TestShareRoutes(t *testing.T) {
 		f.must(t, http.StatusNotFound, "invitation.not_valid", "dan", accept, "", secret)
 		f.must(t, http.StatusOK, "", "cid", end, "e-1", shareBody(orderOne, ofPerson("bob")))
 		f.must(t, http.StatusOK, "", "bob", leave, "l-1", shareBody(orderTwo, ""))
-		if n := f.count("SELECT count(*) FROM stego_shares"); n != 0 {
+		if n := f.count("SELECT count(*) FROM stego.stego_shares"); n != 0 {
 			t.Errorf("%d shares stay", n)
 		}
 	})
@@ -419,7 +419,7 @@ func TestShareRoutes(t *testing.T) {
 		f.must(t, http.StatusOK, "", "bob", leave, "l-1", shareBody(orderOne, ""))
 		f.must(t, http.StatusOK, "", "ann", end, "e-1", shareBody(orderTwo, ofPerson("bob")))
 		f.must(t, http.StatusOK, "", "ann", end, "e-1", shareBody(orderTwo, ofPerson("bob")))
-		rows, err := f.env.admin.QueryContext(f.ctx, `SELECT action || ' ' || split_part(actor_id, ':', 1) || ' ' || count(*) FROM audit_event
+		rows, err := f.env.admin.QueryContext(f.ctx, `SELECT action || ' ' || split_part(actor_id, ':', 1) || ' ' || count(*) FROM stego.audit_event
 			WHERE tenant_id = 'team' AND resource_type = 'order' AND resource_id = ANY($1) AND outcome = 'ok' GROUP BY action, split_part(actor_id, ':', 1) ORDER BY 1`, []string{orderOne, orderTwo})
 		if err != nil {
 			t.Fatal(err)
@@ -436,7 +436,7 @@ func TestShareRoutes(t *testing.T) {
 		if want := []string{"accept-share guest 2", "end-share user 1", "leave-share guest 1", "share-row user 3", "withdraw-share user 1"}; !slices.Equal(got, want) {
 			t.Errorf("the audit rows are %q, want %q", got, want)
 		}
-		if n := f.count("SELECT count(*) FROM audit_event WHERE audit_event::text LIKE '%stgs%'"); n != 0 {
+		if n := f.count("SELECT count(*) FROM stego.audit_event WHERE audit_event::text LIKE '%stgs%'"); n != 0 {
 			t.Errorf("%d audit rows hold a secret", n)
 		}
 	})
@@ -450,16 +450,16 @@ func TestShareRoutes(t *testing.T) {
 		f.must(t, http.StatusOK, "", "cid", accept, "", func() string { _, s := f.give(t, "i-3", orderTwo); return s }())
 		bob, cid := accounttest.ID(memberIssuer, "bob"), accounttest.ID(memberIssuer, "cid")
 		for _, principal := range []string{"guest:" + bob, "user:" + bob, "guest:" + cid} {
-			f.exec("INSERT INTO idempotency_keys (tenant_id, principal_id, key, fingerprint, status, response_code, response_headers, response_body, locked_at, expires_at) VALUES ('team', '" + principal +
+			f.exec("INSERT INTO stego.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, response_code, response_headers, response_body, locked_at, expires_at) VALUES ('team', '" + principal +
 				"', 'old', sha256('x'), 'completed', 201, '{}', 'a row', now(), now() + interval '1 hour')")
 		}
 		f.must(t, http.StatusOK, "", "ann", end, "e-1", shareBody(orderOne, ofPerson("bob")))
 		for principal, want := range map[string]int{"guest:" + bob: 410, "user:" + bob: 201, "guest:" + cid: 201} {
-			if got := f.count("SELECT response_code FROM idempotency_keys WHERE key = 'old' AND principal_id = '" + principal + "'"); got != want {
+			if got := f.count("SELECT response_code FROM stego.idempotency_keys WHERE key = 'old' AND principal_id = '" + principal + "'"); got != want {
 				t.Errorf("the stored answer of %s is %d, want %d", principal, got, want)
 			}
 		}
-		if n := f.count("SELECT count(*) FROM idempotency_keys WHERE principal_id = 'guest:" + bob + "' AND response_body::text LIKE '%row%'"); n != 0 {
+		if n := f.count("SELECT count(*) FROM stego.idempotency_keys WHERE principal_id = 'guest:" + bob + "' AND response_body::text LIKE '%row%'"); n != 0 {
 			t.Error("the closed answer holds the row")
 		}
 		// The guest keeps the other share, and their own change there stores its answer as before.

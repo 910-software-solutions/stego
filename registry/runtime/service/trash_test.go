@@ -74,7 +74,7 @@ func TestTrash(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, statement := range []string{
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')",
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')",
 			`INSERT INTO public.orders (tenant_id, id, status, trashed_at, trashed_by) VALUES ('t1', 'live', 'open', NULL, NULL), ('t1', 'young', 'open', now() - interval '23 hours', 'u-7'),
 				('t1', 'due', 'open', now() - interval '25 hours', 'u-7'), ('t1', 'used', 'open', now() - interval '49 hours', 'u-7')`,
 			"INSERT INTO public.order_uses (tenant_id, order_id) VALUES ('t1', 'used')",

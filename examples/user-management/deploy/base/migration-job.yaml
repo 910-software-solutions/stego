@@ -13,7 +13,7 @@ metadata:
     app.kubernetes.io/component: migration
     app.kubernetes.io/name: user-management
     app.kubernetes.io/part-of: user-management
-  name: user-management-migrate-0537929278
+  name: user-management-migrate-98319eeddb
 spec:
   activeDeadlineSeconds: 7200
   backoffLimit: 2
@@ -291,6 +291,12 @@ spec:
                 secretKeyRef:
                   key: url
                   name: user-management-database-owner
+            - name: STEGO_MIGRATION_MOVE_TABLES
+              valueFrom:
+                configMapKeyRef:
+                  key: STEGO_MIGRATION_MOVE_TABLES
+                  name: user-management-config
+                  optional: true
             - name: STEGO_MODE
               valueFrom:
                 configMapKeyRef:

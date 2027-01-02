@@ -329,7 +329,7 @@ func TestPartitions(t *testing.T) {
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.admin.Exec(lease.LeasesTable + "; INSERT INTO public.leases (name) VALUES ('controller'); GRANT SELECT, INSERT, UPDATE ON public.leases TO " + e.runtimeRole); err != nil {
+		if _, err := e.admin.Exec(lease.LeasesTable + "; INSERT INTO stego.leases (name) VALUES ('controller'); GRANT SELECT, INSERT, UPDATE ON stego.leases TO " + e.runtimeRole); err != nil {
 			t.Fatal(err)
 		}
 		client, err := lease.New(e.runtime, "controller", "holder-1", lease.Settings{})
@@ -343,7 +343,7 @@ func TestPartitions(t *testing.T) {
 		if n, err := Maintain(ctx, e.runtime, held); err != nil || n != 1 {
 			t.Errorf("the maintenance with nothing to do ran %d calls: %v, want 1", n, err)
 		}
-		if _, err := e.admin.Exec("UPDATE public.leases SET holder = 'holder-2', token = token + 1; DROP TABLE stego_audit_sink." + partition(month(3))); err != nil {
+		if _, err := e.admin.Exec("UPDATE stego.leases SET holder = 'holder-2', token = token + 1; DROP TABLE stego_audit_sink." + partition(month(3))); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := Maintain(ctx, e.runtime, held); err == nil {

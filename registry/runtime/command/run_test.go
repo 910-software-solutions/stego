@@ -56,7 +56,7 @@ CREATE CONSTRAINT TRIGGER reservations_at_commit AFTER INSERT ON reservations DE
 
 func (e *env) keyRows(key string) int {
 	e.t.Helper()
-	return e.count(`SELECT count(*) FROM idempotency_keys WHERE key = $1`, key)
+	return e.count(`SELECT count(*) FROM stego.idempotency_keys WHERE key = $1`, key)
 }
 
 // bumpVersion moves the version of a user row from another transaction, so the handle's next write of it conflicts.
@@ -99,11 +99,11 @@ func TestRunLifetime(t *testing.T) {
 		var commits int
 		if err := e.admin.QueryRowContext(e.ctx, `SELECT count(DISTINCT x) FROM (
  SELECT xmin::text AS x FROM reservations WHERE id = 'r-lc09'
- UNION ALL SELECT xmin::text FROM audit_event WHERE resource_id = 'r-lc09'
- UNION ALL SELECT xmin::text FROM idempotency_keys WHERE key = 'k-lc09') s`).Scan(&commits); err != nil {
+ UNION ALL SELECT xmin::text FROM stego.audit_event WHERE resource_id = 'r-lc09'
+ UNION ALL SELECT xmin::text FROM stego.idempotency_keys WHERE key = 'k-lc09') s`).Scan(&commits); err != nil {
 			t.Fatal(err)
 		}
-		if commits != 1 || e.keyRows("k-lc09") != 1 || e.count(`SELECT count(*) FROM audit_event WHERE resource_id = 'r-lc09'`) != 1 {
+		if commits != 1 || e.keyRows("k-lc09") != 1 || e.count(`SELECT count(*) FROM stego.audit_event WHERE resource_id = 'r-lc09'`) != 1 {
 			t.Fatalf("the Reservation, its audit row and the key row are in %d commits, want one", commits)
 		}
 	})
@@ -239,7 +239,7 @@ func TestRunLifetime(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RP10-LC11-T03 A command with an empty key runs without the idempotency wrapper", func(t *testing.T) {
-		keys := e.count(`SELECT count(*) FROM idempotency_keys`)
+		keys := e.count(`SELECT count(*) FROM stego.idempotency_keys`)
 		calls := 0
 		fill := func(id string) func(context.Context, *Handle[testProbe]) (idempotency.Response, error) {
 			return func(ctx context.Context, h *Handle[testProbe]) (idempotency.Response, error) {
@@ -270,13 +270,13 @@ func TestRunLifetime(t *testing.T) {
 		if calls != 2 || e.count(`SELECT count(*) FROM reservations WHERE id IN ('r-empty-1', 'r-empty-2')`) != 2 {
 			t.Fatalf("the fill ran %d times, want once on each run with an empty key", calls)
 		}
-		if n := e.count(`SELECT count(*) FROM idempotency_keys`); n != keys {
+		if n := e.count(`SELECT count(*) FROM stego.idempotency_keys`); n != keys {
 			t.Fatalf("the runs with an empty key left %d key rows", n-keys)
 		}
 		if _, err := e.run(cmd, e.request("t1", u7(t), "k-lc11-t03", `{"sku":"c"}`), fill("r-keyed")); err != nil {
 			t.Fatal(err)
 		}
-		if calls != 3 || e.keyRows("k-lc11-t03") != 1 || e.count(`SELECT count(*) FROM idempotency_keys`) != keys+1 {
+		if calls != 3 || e.keyRows("k-lc11-t03") != 1 || e.count(`SELECT count(*) FROM stego.idempotency_keys`) != keys+1 {
 			t.Fatalf("the run with a key ran the fill %d times and left %d key rows, want one", calls-2, e.keyRows("k-lc11-t03"))
 		}
 	})
@@ -557,13 +557,13 @@ func TestRunConflicts(t *testing.T) {
 			return err
 		}))
 		if err != nil || calls != 2 || res.Attempts != 2 || e.keyRows("k-commit-40001") != 1 ||
-			e.count(`SELECT count(*) FROM audit_event WHERE resource_id = 'r-fail-commit'`) != 1 {
+			e.count(`SELECT count(*) FROM stego.audit_event WHERE resource_id = 'r-fail-commit'`) != 1 {
 			t.Fatalf("the 40001 at COMMIT: %v after %d calls", err, calls)
 		}
 		// Session A holds the in-progress key row of k1, so the key insert waits until its lock timeout.
 		a := e.session()
 		fingerprint, _ := idempotency.Fingerprint("POST", "/commands", []byte(`{}`))
-		a.exec(`INSERT INTO idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
+		a.exec(`INSERT INTO stego.idempotency_keys (tenant_id, principal_id, key, fingerprint, status, locked_at, expires_at)
  VALUES ('t1', 'user:u-7', 'k1', $1, 'in_progress', now(), now() + interval '1 hour')`, fingerprint)
 		calls = 0
 		res, err = e.run(cmd, e.request("t1", u7(t), "k1", `{}`), fillOf(func(context.Context, *Handle[testProbe]) error {
@@ -915,13 +915,13 @@ func TestRunCommit(t *testing.T) {
 			if err := rt.RecordOutcome(e.ctx, req, "reserve-unknown", "reservation", c.id, audit.OutcomeFailed, ErrorCode(err)); err != nil {
 				t.Fatal(err)
 			}
-			if n := e.count(`SELECT count(*) FROM audit_event WHERE request_id = $1 AND outcome = 'failed' AND error_code = 'commit_outcome_unknown'`, req.RequestID); n != 1 {
+			if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE request_id = $1 AND outcome = 'failed' AND error_code = 'commit_outcome_unknown'`, req.RequestID); n != 1 {
 				t.Fatalf("%s: %d outcome rows commit_outcome_unknown, want 1", c.name, n)
 			}
 			// Whether the commit took effect is the server's: each case accepts either outcome, and checks the retry
 			// against the one that the rows show.
 			took := e.count(`SELECT count(*) FROM reservations WHERE id = $1`, c.id) == 1
-			ownRow := e.count(`SELECT count(*) FROM audit_event WHERE resource_id = $1 AND outcome = 'ok' AND action = 'reserve-unknown'`, c.id)
+			ownRow := e.count(`SELECT count(*) FROM stego.audit_event WHERE resource_id = $1 AND outcome = 'ok' AND action = 'reserve-unknown'`, c.id)
 			if (ownRow == 1) != took {
 				t.Fatalf("%s: %d rows with the outcome ok, and the commit took effect: %t", c.name, ownRow, took)
 			}
@@ -937,7 +937,7 @@ func TestRunCommit(t *testing.T) {
 				t.Fatalf("%s: the commit did not take effect, and the request sent again ran the fill %d times, want once", c.name, calls)
 			}
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE outcome NOT IN ('ok', 'denied', 'failed')`); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE outcome NOT IN ('ok', 'denied', 'failed')`); n != 0 {
 			t.Fatalf("%d audit rows with another outcome", n)
 		}
 	})
@@ -991,11 +991,11 @@ func TestRunCommit(t *testing.T) {
 		if time.Since(start) > 5*time.Second || (thirdStart.Before(ended[0]) && thirdStart.Before(ended[1])) {
 			t.Fatalf("the run took %s; the third request started at %s, the two fills ended at %v", time.Since(start), thirdStart, ended)
 		}
-		if n := pools.count(`SELECT count(*) FROM audit_event WHERE action = 'read' AND resource_id = 'c1'`); n != 2 {
+		if n := pools.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'read' AND resource_id = 'c1'`); n != 2 {
 			t.Fatalf("%d read rows, want 2", n)
 		}
 		a := pools.session()
-		a.exec(`LOCK TABLE audit_event IN SHARE MODE`)
+		a.exec(`LOCK TABLE stego.audit_event IN SHARE MODE`)
 		var readErr error
 		var readTook time.Duration
 		_, err := pools.run(cmd, pools.request("t1", u7(t), "k-29-blocked", `{}`), fillOf(func(ctx context.Context, h *Handle[testProbe]) error {

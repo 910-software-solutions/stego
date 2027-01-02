@@ -55,13 +55,13 @@ func TestAuditRows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1' AND action = 'reserve-and-charge'
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1' AND action = 'reserve-and-charge'
  AND operation = 'reserve-and-charge' AND hash_version = 3`); n != 2 {
 			t.Fatalf("%d audit rows carry the operation reserve-and-charge, want 2", n)
 		}
 		rows, err := e.admin.QueryContext(e.ctx, `SELECT a.action, a.actor_id, a.resource_type, coalesce(a.patch::text, ''),
  coalesce(a.after::text, ''), a.xmin::text = r.xmin::text
- FROM audit_event a, reservations r WHERE a.tenant_id = 't1' AND r.id = 'r-lc06' AND a.action = 'reserve-and-charge'
+ FROM stego.audit_event a, reservations r WHERE a.tenant_id = 't1' AND r.id = 'r-lc06' AND a.action = 'reserve-and-charge'
  ORDER BY a.seq`)
 		if err != nil {
 			t.Fatal(err)
@@ -111,7 +111,7 @@ func TestAuditRows(t *testing.T) {
 		rt.beforeCommit = func(ctx context.Context, tx *sql.Tx) error {
 			// Run recorded the write's row after the fill and before COMMIT: the transaction holds the chain head.
 			var n int
-			err := tx.QueryRowContext(ctx, `SELECT count(*) FROM audit_event WHERE tenant_id = 't1' AND action = 'reserve-and-charge' AND resource_id = 'r-lc06-read'`).Scan(&n)
+			err := tx.QueryRowContext(ctx, `SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1' AND action = 'reserve-and-charge' AND resource_id = 'r-lc06-read'`).Scan(&n)
 			heldChain = err == nil && n == 1
 			return err
 		}
@@ -133,14 +133,14 @@ func TestAuditRows(t *testing.T) {
 		}
 		var readSeq, writeSeq int64
 		if err := e.admin.QueryRowContext(e.ctx, `SELECT
- (SELECT seq FROM audit_event WHERE tenant_id = 't1' AND action = 'read' AND resource_id = 'cu1' ORDER BY seq DESC LIMIT 1),
- (SELECT seq FROM audit_event WHERE tenant_id = 't1' AND resource_id = 'r-lc06-read')`).Scan(&readSeq, &writeSeq); err != nil {
+ (SELECT seq FROM stego.audit_event WHERE tenant_id = 't1' AND action = 'read' AND resource_id = 'cu1' ORDER BY seq DESC LIMIT 1),
+ (SELECT seq FROM stego.audit_event WHERE tenant_id = 't1' AND resource_id = 'r-lc06-read')`).Scan(&readSeq, &writeSeq); err != nil {
 			t.Fatal(err)
 		}
 		if writeSeq != readSeq+1 {
 			t.Fatalf("the read row has seq %d and the write's row %d, want them next to each other", readSeq, writeSeq)
 		}
-		if gaps := e.count(`SELECT count(*) FROM (SELECT seq - lag(seq) OVER (ORDER BY seq) AS step FROM audit_event WHERE tenant_id = 't1') s WHERE step <> 1`); gaps != 0 {
+		if gaps := e.count(`SELECT count(*) FROM (SELECT seq - lag(seq) OVER (ORDER BY seq) AS step FROM stego.audit_event WHERE tenant_id = 't1') s WHERE step <> 1`); gaps != 0 {
 			t.Fatalf("t1's chain has %d seq gaps", gaps)
 		}
 	})
@@ -151,7 +151,7 @@ func TestAuditRows(t *testing.T) {
 		rt := e.runtime(func(c *Config) { c.Logger = provider })
 		// Session A holds the chain heads, so the outcome row waits until its lock timeout and fails.
 		a := e.session()
-		a.exec(`LOCK TABLE ` + audit.HeadsTable + ` IN EXCLUSIVE MODE`)
+		a.exec(`LOCK TABLE ` + audit.RecordSchema + "." + audit.HeadsTable + ` IN EXCLUSIVE MODE`)
 		req := e.request("t9", u7(t), "k-denied", `{}`)
 		err := rt.RecordOutcome(e.ctx, req, "reserve-and-charge", "order", "o-secret-1", audit.OutcomeDenied, "forbidden")
 		a.commit()

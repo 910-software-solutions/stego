@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/money"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -108,7 +109,7 @@ type Settings struct {
 	ID string
 	// Currency is the ISO 4217 code of the ledger's one currency.
 	Currency string
-	// Schema holds the ledger tables; the empty schema is public.
+	// Schema holds the ledger tables; the empty schema is the schema stego of the runtime.
 	Schema string
 	// PendingTimeout is the time a pending transfer stays open: ledger_pend sets its expiry this long after the
 	// database clock. Zero declares no two-phase transfers, and Pend refuses then.
@@ -137,7 +138,7 @@ type Ledger struct {
 // New returns the ledger of the settings.
 func New(s Settings) (*Ledger, error) {
 	if s.Schema == "" {
-		s.Schema = "public"
+		s.Schema = runtimeschema.Schema
 	}
 	if !plainName.MatchString(s.Schema) {
 		return nil, errors.New("ledger: the schema must be a plain lower-case name")

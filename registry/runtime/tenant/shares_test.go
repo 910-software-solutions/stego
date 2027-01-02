@@ -26,13 +26,13 @@ func newSharesPG(t *testing.T) *pgEnv {
 
 func (e *pgEnv) addShares(t *testing.T) {
 	t.Helper()
-	text, err := SharesMigration("public", e.runtime, true)
+	text, err := SharesMigration("stego", e.runtime, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The accounts, which account.Migration makes in the same run of the job before these texts.
-	adminExec(t, e.ownerDB, `CREATE TABLE IF NOT EXISTS public.stego_sign_ins (account_id uuid)`,
-		`CREATE TABLE IF NOT EXISTS public.stego_sign_in_changes (change text, account_id uuid, from_account uuid, sign_in bytea)`, text, text)
+	adminExec(t, e.ownerDB, `CREATE TABLE IF NOT EXISTS stego.stego_sign_ins (account_id uuid)`,
+		`CREATE TABLE IF NOT EXISTS stego.stego_sign_in_changes (change text, account_id uuid, from_account uuid, sign_in bytea)`, text, text)
 }
 
 var testLimits = ShareLimits{Guests: 100, RowPeople: 100, PersonShares: DefaultPersonShares, Tenants: DefaultShareTenants}
@@ -43,19 +43,19 @@ func (e *pgEnv) inviteTo(t *testing.T, id, inviter, row, relation, secret string
 	made := RowInvitation{SharedRow: SharedRow{Entity: "e1", Row: row, Relation: relation}, ID: uuid.NewString(),
 		Digest: sha256.Sum256([]byte(secret)), Inviter: inviter, Life: time.Hour, MaxOpen: 100}
 	return made.ID, e.change(t, id, func(ctx context.Context, q Querier, tenant Tenant) error {
-		_, err := InviteToRow(ctx, q, "public", tenant, made)
+		_, err := InviteToRow(ctx, q, "stego", tenant, made)
 		return err
 	})
 }
 
 // take gives what the acceptance of secret by who does.
 func (e *pgEnv) take(t *testing.T, who, secret string, limits ShareLimits) (member, again bool, err error) {
-	invited, err := InvitedTo(context.Background(), e.runtimeDB, GivenSecret{Schema: "public", Digest: sha256.Sum256([]byte(secret))}, personOf(who))
+	invited, err := InvitedTo(context.Background(), e.runtimeDB, GivenSecret{Schema: "stego", Digest: sha256.Sum256([]byte(secret))}, personOf(who))
 	if err != nil {
 		return false, false, err
 	}
-	err = ChangeMembers(context.Background(), e.runtimeDB, "public", invited.Tenant, 5*time.Second, []Hook{func(ctx context.Context, q Querier, tenant Tenant) (err error) {
-		member, again, err = AcceptToRow(ctx, q, "public", tenant, invited.ID, newcomer(who, "sign-in of "+who), limits)
+	err = ChangeMembers(context.Background(), e.runtimeDB, "stego", invited.Tenant, 5*time.Second, []Hook{func(ctx context.Context, q Querier, tenant Tenant) (err error) {
+		member, again, err = AcceptToRow(ctx, q, "stego", tenant, invited.ID, newcomer(who, "sign-in of "+who), limits)
 		return err
 	}})
 	return member, again, err
@@ -75,7 +75,7 @@ func (e *pgEnv) share(t *testing.T, id, who, row string) {
 
 func (e *pgEnv) guests(t *testing.T) *Members {
 	t.Helper()
-	members, err := NewMembersAndGuests(e.runtimeDB, "public", MaxMembersAge)
+	members, err := NewMembersAndGuests(e.runtimeDB, "stego", MaxMembersAge)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func (e *pgEnv) settle(t *testing.T, id string, change Hook, persons ...string) 
 		if err := change(ctx, q, tenant); err != nil {
 			return err
 		}
-		changes, err := SettleShares(ctx, q, "public", tenant, persons...)
+		changes, err := SettleShares(ctx, q, "stego", tenant, persons...)
 		for _, c := range changes {
 			out = append(out, fmt.Sprintf("%s %s %s ended:%t", c.Person, c.Row, c.Relation, c.Ended))
 		}
@@ -113,7 +113,7 @@ func (e *pgEnv) kept(t *testing.T, id string) string {
 	var out []string
 	var after ShareRow
 	for {
-		shares, more, err := SharesIn(context.Background(), querier{tx: tx}, "public", target, ShareFilter{}, after, 2)
+		shares, more, err := SharesIn(context.Background(), querier{tx: tx}, "stego", target, ShareFilter{}, after, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +175,7 @@ func TestShares(t *testing.T) {
 		}
 		// The end of the last share ends the way in.
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			member, err := EndShare(ctx, q, "public", tenant, "user:g", SharedRow{Entity: "e1", Row: "r1", Relation: "viewer"})
+			member, err := EndShare(ctx, q, "stego", tenant, "user:g", SharedRow{Entity: "e1", Row: "r1", Relation: "viewer"})
 			if member {
 				t.Error("the ended share says that the guest is a member")
 			}
@@ -188,7 +188,7 @@ func TestShares(t *testing.T) {
 			t.Errorf("after the end of the share the selection gave %v, want ErrNotMember", err)
 		}
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			_, err := EndShare(ctx, q, "public", tenant, "user:g", SharedRow{Entity: "e1", Row: "r1", Relation: "viewer"})
+			_, err := EndShare(ctx, q, "stego", tenant, "user:g", SharedRow{Entity: "e1", Row: "r1", Relation: "viewer"})
 			return err
 		}); !errors.Is(err, ErrNoShare) {
 			t.Errorf("the second end gave %v, want ErrNoShare", err)
@@ -227,7 +227,7 @@ func TestShares(t *testing.T) {
 		}
 		// A share that ended does not come back by the same secret.
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			_, err := EndShare(ctx, q, "public", tenant, who, SharedRow{Entity: "e1", Row: "r1", Relation: "viewer"})
+			_, err := EndShare(ctx, q, "stego", tenant, who, SharedRow{Entity: "e1", Row: "r1", Relation: "viewer"})
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -250,27 +250,27 @@ func TestShares(t *testing.T) {
 				withdrawn = id
 			}
 		}
-		adminExec(t, env.ownerDB, "UPDATE stego_share_invitations SET expires_at = now() - interval '1 second' WHERE digest = sha256('ended')")
-		end, err := EndSharesOf("public", "e1")
+		adminExec(t, env.ownerDB, "UPDATE stego.stego_share_invitations SET expires_at = now() - interval '1 second' WHERE digest = sha256('ended')")
+		end, err := EndSharesOf("stego", "e1")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			if err := WithdrawToRow(ctx, q, "public", tenant, withdrawn); err != nil {
+			if err := WithdrawToRow(ctx, q, "stego", tenant, withdrawn); err != nil {
 				return err
 			}
-			if err := WithdrawToRow(ctx, q, "public", tenant, withdrawn); !errors.Is(err, ErrNoInvitation) {
+			if err := WithdrawToRow(ctx, q, "stego", tenant, withdrawn); !errors.Is(err, ErrNoInvitation) {
 				t.Errorf("the second withdrawal gave %v", err)
 			}
 			if _, err := q.ExecContext(ctx, end, tenant.ID(), []string{"r3"}); err != nil {
 				return err
 			}
-			return Block(ctx, q, "public", tenant, "user:b")
+			return Block(ctx, q, "stego", tenant, "user:b")
 		}); err != nil {
 			t.Fatal(err)
 		}
 		env.admins(t, "t1", "user:a")
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "gone"), nil); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "gone"), nil); err != nil {
 			t.Fatal(err)
 		}
 		for secret, person := range map[string]string{"one": who, "withdrawn": "user:c", "ended": "user:c", "retired": "user:c", "of a former member": "user:c",
@@ -301,7 +301,7 @@ func TestShares(t *testing.T) {
 		env.share(t, "t1", "user:g", "r1")
 		env.share(t, "t1", "user:h", "r1")
 		join := func(ctx context.Context, q Querier, tenant Tenant) error {
-			_, err := Admit(ctx, q, "public", tenant, admission("user:g"))
+			_, err := Admit(ctx, q, "stego", tenant, admission("user:g"))
 			return err
 		}
 		if got := env.settle(t, "t1", join, "user:g"); got != "user:g r1 viewer ended:false" {
@@ -316,7 +316,7 @@ func TestShares(t *testing.T) {
 		if _, err := env.inviteTo(t, "t1", "user:g", "r1", "viewer", "of g"); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_share_invitations WHERE accepted_by IS NULL"); n != 1 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_share_invitations WHERE accepted_by IS NULL"); n != 1 {
 			t.Fatalf("%d open invitations", n)
 		}
 		// No share gives a person who was taken out a way back in, also before it is settled.
@@ -332,7 +332,7 @@ func TestShares(t *testing.T) {
 		if got := env.kept(t, "t1"); got != "r1:user:h member:false" {
 			t.Errorf("the shares are %q, want that of the other guest only", got)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_share_invitations WHERE accepted_by IS NULL"); n != 0 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_share_invitations WHERE accepted_by IS NULL"); n != 0 {
 			t.Errorf("%d invitations of the person who left stay open", n)
 		}
 	})
@@ -341,8 +341,8 @@ func TestShares(t *testing.T) {
 		env := newSharesPG(t)
 		env.admins(t, "t1", "user:a")
 		env.share(t, "t1", "user:g", "r1")
-		for _, statement := range []string{"SELECT * FROM stego_shares", "SELECT * FROM stego_share_invitations", "DELETE FROM stego_shares",
-			"INSERT INTO stego_shares VALUES ('t1', 'e1', 'r2', 'user:g', 'viewer', false, gen_random_uuid())", "UPDATE stego_shares SET member = true"} {
+		for _, statement := range []string{"SELECT * FROM stego.stego_shares", "SELECT * FROM stego.stego_share_invitations", "DELETE FROM stego.stego_shares",
+			"INSERT INTO stego.stego_shares VALUES ('t1', 'e1', 'r2', 'user:g', 'viewer', false, gen_random_uuid())", "UPDATE stego.stego_shares SET member = true"} {
 			var refused *pgconn.PgError
 			if _, err := env.runtimeDB.ExecContext(ctx, statement); !errors.As(err, &refused) || refused.Code != "42501" {
 				t.Errorf("%s as the runtime role gave %v, want a refusal for privilege (42501)", statement, err)
@@ -352,21 +352,21 @@ func TestShares(t *testing.T) {
 		for _, call := range []string{"stego_settle_shares('t1', NULL)", "stego_end_share('t1', 'e1', 'r1', 'user:g', 'viewer')", "stego_end_shares_of('t1', 'e1', '{r1}')",
 			"stego_end_shares('t1')", "stego_invite_to_row('t1', '" + id + "', 'user:a', sha256('x'), 'e1', 'r1', 'viewer', 60, 10)", "stego_withdraw_to_row('t1', '" + id + "')",
 			"stego_accept_to_row('t1', '" + id + "', 'user:g', sha256('x'), 1, 1, 1, 1)"} {
-			if err := ChangeMembers(ctx, env.runtimeDB, "public", mustRequested(t, "t2"), 5*time.Second, []Hook{func(ctx context.Context, q Querier, _ Tenant) error {
-				_, err := q.ExecContext(ctx, "SELECT * FROM "+call)
+			if err := ChangeMembers(ctx, env.runtimeDB, "stego", mustRequested(t, "t2"), 5*time.Second, []Hook{func(ctx context.Context, q Querier, _ Tenant) error {
+				_, err := q.ExecContext(ctx, "SELECT * FROM stego."+call)
 				return err
 			}}); errors.Is(err, ErrNotProvisioned) {
 				env.admins(t, "t2", "user:a")
 			}
 			if err := env.change(t, "t2", func(ctx context.Context, q Querier, _ Tenant) error {
-				_, err := q.ExecContext(ctx, "SELECT * FROM "+call)
+				_, err := q.ExecContext(ctx, "SELECT * FROM stego."+call)
 				return err
 			}); err == nil || !strings.Contains(err.Error(), "is not the tenant of the transaction") {
 				t.Errorf("%s in a transaction of t2 gave %v, want a refusal", call, err)
 			}
 		}
 		for _, call := range []string{"stego_shares_page('t1', NULL, NULL, NULL, NULL, 10)", "stego_invitations_to_rows('t1', NULL, NULL, NULL)"} {
-			if n := env.runtimeCount(t, "t2", "SELECT count(*) FROM "+call); n != 0 {
+			if n := env.runtimeCount(t, "t2", "SELECT count(*) FROM stego."+call); n != 0 {
 				t.Errorf("%s in a transaction of t2 gives %d rows of t1", call, n)
 			}
 		}
@@ -379,7 +379,7 @@ func TestShares(t *testing.T) {
 			" OR has_function_privilege('public', oid, 'EXECUTE'))").Scan(&weak); err != nil || weak != 0 {
 			t.Errorf("%d functions lack SECURITY DEFINER or the fixed search_path, or admit everyone (%v)", weak, err)
 		}
-		if ready, err := SharesReady(ctx, env.runtimeDB, "public"); err != nil || !ready {
+		if ready, err := SharesReady(ctx, env.runtimeDB, "stego"); err != nil || !ready {
 			t.Errorf("the shares are ready: %t, %v", ready, err)
 		}
 	})
@@ -435,7 +435,7 @@ func TestShares(t *testing.T) {
 		if _, err := env.inviteTo(t, "t1", "user:a", "r1", "viewer", "open"); err != nil {
 			t.Fatal(err)
 		}
-		end, err := EndSharesOf("public", "e1")
+		end, err := EndSharesOf("stego", "e1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -448,27 +448,27 @@ func TestShares(t *testing.T) {
 		if got := env.kept(t, "t1") + " | " + env.kept(t, "t2"); got != "r2:user:g member:false | r1:user:g member:false" {
 			t.Errorf("after the delete of r1 of t1 the shares are %q", got)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_share_invitations WHERE tenant_id = 't1' AND row_id = 'r1'"); n != 0 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_share_invitations WHERE tenant_id = 't1' AND row_id = 'r1'"); n != 0 {
 			t.Errorf("%d invitations to the deleted row stay", n)
 		}
-		own, more, err := SharesOf(ctx, env.runtimeDB, "public", personOf("user:g"), OwnShare{}, 1)
+		own, more, err := SharesOf(ctx, env.runtimeDB, "stego", personOf("user:g"), OwnShare{}, 1)
 		if err != nil || !more || len(own) != 1 || own[0].TenantID != "t1" || own[0].Row != "r2" {
 			t.Fatalf("the first page of the person's shares is %+v, more:%t, %v", own, more, err)
 		}
-		if own, more, err = SharesOf(ctx, env.runtimeDB, "public", personOf("user:g"), own[0], 1); err != nil || more || len(own) != 1 || own[0].TenantID != "t2" {
+		if own, more, err = SharesOf(ctx, env.runtimeDB, "stego", personOf("user:g"), own[0], 1); err != nil || more || len(own) != 1 || own[0].TenantID != "t2" {
 			t.Errorf("the second page of the person's shares is %+v, more:%t, %v", own, more, err)
 		}
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			return EndShares(ctx, q, "public", tenant)
+			return EndShares(ctx, q, "stego", tenant)
 		}); err == nil || !strings.Contains(err.Error(), "is not retired") {
 			t.Errorf("the end of all shares of an active tenant gave %v, want a refusal", err)
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
-			return EndShares(ctx, q, "public", tenant)
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+			return EndShares(ctx, q, "stego", tenant)
 		}}); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_shares WHERE tenant_id = 't1'") + env.count(t, "SELECT count(*) FROM stego_share_invitations WHERE tenant_id = 't1'"); n != 0 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_shares WHERE tenant_id = 't1'") + env.count(t, "SELECT count(*) FROM stego.stego_share_invitations WHERE tenant_id = 't1'"); n != 0 {
 			t.Errorf("the retired tenant keeps %d shares and invitations", n)
 		}
 		if _, err := env.guests(t).Select(ctx, personOf("user:g"), "", "t1"); !errors.Is(err, ErrNotMember) {
@@ -503,16 +503,16 @@ func TestShares(t *testing.T) {
 				t.Errorf("%s: a later invitation gave member:%t, %v", name, member, err)
 			}
 			env.admins(t, "t1", "user:a", "user:b")
-			if n := env.count(t, "SELECT count(*) FROM stego_join_blocks"); n != 0 {
+			if n := env.count(t, "SELECT count(*) FROM stego.stego_join_blocks"); n != 0 {
 				t.Errorf("%s: the block stays after the operator admits the person", name)
 			}
 			env.admins(t, "t1", "user:a")
-			if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
-				return errors.Join(EndShares(ctx, q, "public", tenant), EndMembers(ctx, q, "public", tenant))
+			if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+				return errors.Join(EndShares(ctx, q, "stego", tenant), EndMembers(ctx, q, "stego", tenant))
 			}}); err != nil {
 				t.Fatal(err)
 			}
-			if n := env.count(t, "SELECT count(*) FROM stego_join_blocks"); n != 0 {
+			if n := env.count(t, "SELECT count(*) FROM stego.stego_join_blocks"); n != 0 {
 				t.Errorf("%s: a retired tenant keeps the block", name)
 			}
 		}
@@ -527,7 +527,7 @@ func TestShares(t *testing.T) {
 		}
 		env.admins(t, "t1", "user:a")
 		digest := sha256.Sum256([]byte("sign-in of " + c))
-		if _, err := env.ownerDB.Exec("INSERT INTO public.stego_sign_in_changes (change, account_id, from_account, sign_in) VALUES ('recovered', $1, $2, $3)", account("c"), account("b"), digest[:]); err != nil {
+		if _, err := env.ownerDB.Exec("INSERT INTO stego.stego_sign_in_changes (change, account_id, from_account, sign_in) VALUES ('recovered', $1, $2, $3)", account("c"), account("b"), digest[:]); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := env.take(t, c, "older", testLimits); !errors.Is(err, ErrNoInvitation) {
@@ -539,8 +539,8 @@ func TestShares(t *testing.T) {
 		env := newSharesPG(t)
 		env.admins(t, "t1", "user:a")
 		const moved, other, kept = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"
-		adminExec(t, env.ownerDB, "INSERT INTO public.stego_sign_in_changes (change, account_id, from_account) VALUES ('moved', '"+other+"', '"+moved+"'), ('moved', '"+other+"', '"+kept+"')",
-			"INSERT INTO public.stego_sign_ins (account_id) VALUES ('"+other+"'), ('"+kept+"')")
+		adminExec(t, env.ownerDB, "INSERT INTO stego.stego_sign_in_changes (change, account_id, from_account) VALUES ('moved', '"+other+"', '"+moved+"'), ('moved', '"+other+"', '"+kept+"')",
+			"INSERT INTO stego.stego_sign_ins (account_id) VALUES ('"+other+"'), ('"+kept+"')")
 		if _, err := env.inviteTo(t, "t1", "user:a", "r1", "viewer", "one"); err != nil {
 			t.Fatal(err)
 		}

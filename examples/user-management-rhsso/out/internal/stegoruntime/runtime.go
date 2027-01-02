@@ -115,11 +115,12 @@ var grants = []string{
 	"GRANT SELECT ON TABLE \"stego_schema\".\"identity\"",
 	"GRANT SELECT, USAGE ON SEQUENCE \"stego_schema\".\"epoch_seq\"",
 	"GRANT SELECT ON TABLE \"stego_schema\".\"migrations\"",
-	"GRANT INSERT, SELECT ON TABLE \"public\".\"audit_event\"",
-	"GRANT INSERT, SELECT, UPDATE ON TABLE \"public\".\"audit_chain_heads\"",
-	"GRANT INSERT, SELECT, UPDATE ON TABLE \"public\".\"audit_anchor_boundaries\"",
-	"GRANT SELECT ON TABLE \"public\".\"audit_retention_checkpoints\"",
-	"GRANT SELECT, INSERT, UPDATE ON TABLE \"public\".\"idempotency_keys\"",
+	"GRANT USAGE ON SCHEMA \"stego\"",
+	"GRANT INSERT, SELECT ON TABLE \"stego\".\"audit_event\"",
+	"GRANT INSERT, SELECT, UPDATE ON TABLE \"stego\".\"audit_chain_heads\"",
+	"GRANT INSERT, SELECT, UPDATE ON TABLE \"stego\".\"audit_anchor_boundaries\"",
+	"GRANT SELECT ON TABLE \"stego\".\"audit_retention_checkpoints\"",
+	"GRANT SELECT, INSERT, UPDATE ON TABLE \"stego\".\"idempotency_keys\"",
 }
 
 // Runtime holds the runtime of the running service, which the service runtime wires (ST-SUP-RP14-LC02), and the
@@ -607,7 +608,7 @@ func (rt *Runtime) Readiness() http.Handler {
 
 // tenantSchema is the schema of the tenant list stego_tenants that the migration job makes and the audit jobs visit
 // (ST-SUP-RP04-LC07).
-const tenantSchema = "public"
+const tenantSchema = "stego"
 
 // Routes serves the declared commands and queries, each at its route, the revocation status route and, in the api
 // mode, the parked-message routes.

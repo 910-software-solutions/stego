@@ -26,11 +26,6 @@ var (
 // declaredTable is a table of the schema manifest that a generated service declares.
 var declaredTable = regexp.MustCompile(`\{Schema: "[a-z_][a-z0-9_]*", Name: "([a-z_][a-z0-9_]*)"`)
 
-// ownerDDL are the files whose statements only the owner role runs, in the migration job, and which make the
-// objects in the schema of the migration (ST-STD-TXN-R19 names the statements of the runtime, worker and relay
-// roles).
-var ownerDDL = []string{"registry/runtime/idempotency/migration.go"}
-
 // unknown stands for a part of a string expression that is no constant the scanner knows, and argument for an
 // argument of a format that it does not know.
 const (
@@ -525,8 +520,7 @@ func withoutComments(text string) string {
 // table after it, such as the FROM of a part, is matched in any case; in another text, such as prose, only the
 // keywords in upper case count, but for a table of a manifest after FROM, JOIN, INTO or UPDATE, in any case. A common table expression with the name of a table of a manifest is that table,
 // and the cursor that a FETCH at the start of a statement reads is no table. A text that ends with a table keyword
-// is a statement whose table another value names, and the role list of a GRANT or a REVOKE is no table. The files
-// of ownerDDL give their constants to the fold, and are not read for statements.
+// is a statement whose table another value names, and the role list of a GRANT or a REVOKE is no table.
 func unqualifiedSQL(tree Tree) []string {
 	tables := slices.Clone(runtimeTables)
 	var files, read []string
@@ -539,9 +533,6 @@ func unqualifiedSQL(tree Tree) []string {
 			continue
 		}
 		read = append(read, p)
-		if slices.Contains(ownerDDL, p) {
-			continue
-		}
 		files = append(files, p)
 		if strings.HasSuffix(p, "/schema_manifest.go") {
 			data, _ := tree.File(p)
@@ -702,7 +693,7 @@ func TestQualifiedSQL(t *testing.T) {
 			"owner":      "import \"github.com/910-software-solutions/stego/registry/runtime/idempotency\"\n\nconst a = `SELECT 1 FROM ` + idempotency.Keys",
 			"replaceall": "import \"strings\"\n\nconst tmpl = \"SELECT 1 FROM {t} WHERE x\"\n\nfunc f() string { return strings.ReplaceAll(tmpl, \"{t}\", \"leases\") }",
 			"replacer":   "import \"strings\"\n\nvar r = strings.NewReplacer(\"{t}\", \"leases\")\n\nfunc f() string { return r.Replace(\"DELETE FROM {t}\") }",
-			"reassigned": "var t = \"public.leases\"\n\nfunc init() { t = \"x\" }\n\nfunc f() string { return \"SELECT 1 FROM \" + t }",
+			"reassigned": "var t = \"stego.leases\"\n\nfunc init() { t = \"x\" }\n\nfunc f() string { return \"SELECT 1 FROM \" + t }",
 			"local":      "func f() string {\n\tt := \"leases\"\n\treturn \"SELECT 1 FROM \" + t\n}",
 			"loop":       "func f(ts []string) string {\n\tq := \"SELECT 1\"\n\tfor _, t := range ts {\n\t\tq += \" FROM \" + t\n\t}\n\treturn q\n}",
 			"unknown":    "func f(t string) string { return \"SELECT 1 FROM \" + t + \" WHERE x\" }",
@@ -738,14 +729,14 @@ func TestQualifiedSQL(t *testing.T) {
 			"clean": "import \"errors\"\n\ntype q struct{ table string }\n\nfunc g(schema, name string) q { return q{table: schema + \".\" + name} }\n\n" +
 				"func f(v q, role string) []any {\n\tstep := \"lock \" + role\n\treturn []any{step, errors.New(\"cannot read the leases\"), \"move (the key), claim (the row)\",\n" +
 				"\t\t\"WITH rows AS (SELECT 1) SELECT * FROM rows\", \"SELECT 1 FROM \" + v.table + \" WHERE x\",\n" +
-				"\t\t\"SELECT x FROM public.leases WHERE k = $1 FOR UPDATE \", \"REVOKE ALL ON public.leases FROM \" + role,\n" +
+				"\t\t\"SELECT x FROM stego.leases WHERE k = $1 FOR UPDATE \", \"REVOKE ALL ON stego.leases FROM \" + role,\n" +
 				"\t\t\"FETCH FORWARD \" + role + \" FROM \" + role, \"FETCH NEXT IN \" + role, \"FETCH 10 FROM \" + role}\n}",
-			"qualified": "import \"fmt\"\n\nfunc f(t string) string { return fmt.Sprintf(\"UPDATE public.%s SET x = 1\", t) }\n\nconst a = `SELECT public.leases.x FROM public.leases, stego_outbox.messages m WHERE stego_outbox.claim($1) AND 'public.leases'::regclass IS NOT NULL`\n// FROM leases in a comment is no statement\n",
+			"qualified": "import \"fmt\"\n\nfunc f(t string) string { return fmt.Sprintf(\"UPDATE public.%s SET x = 1\", t) }\n\nconst a = `SELECT stego.leases.x FROM stego.leases, stego_outbox.messages m WHERE stego_outbox.claim($1) AND 'stego.leases'::regclass IS NOT NULL`\n// FROM leases in a comment is no statement\n",
 		}
 		files := map[string][]byte{"examples/e/out/internal/storage/schema_manifest.go": []byte("package storage\n\nvar m = `{Schema: \"public\", Name: \"orders\",`\n"),
 			"registry/runtime/go.mod":                   []byte("module github.com/910-software-solutions/stego/registry/runtime\n"),
 			"registry/runtime/names/names.go":           []byte("package names\n\nconst Leases = \"leases\"\n"),
-			"registry/runtime/idempotency/migration.go": []byte("package idempotency\n\nconst Keys = \"idempotency_keys\"\n\nconst ddl = `ALTER TABLE idempotency_keys ENABLE ROW LEVEL SECURITY`\n"),
+			"registry/runtime/idempotency/migration.go": []byte("package idempotency\n\nconst Keys = \"idempotency_keys\"\n\nconst ddl = `ALTER TABLE {{schema}}.idempotency_keys ENABLE ROW LEVEL SECURITY`\n"),
 			"internal/generator/g/query.go.tmpl":        []byte("const q = `SELECT 1 FROM leases WHERE {{.Key}}`\n"),
 			"internal/generator/g/low.go.tmpl":          []byte("var q = \"SELECT 1\" + \" from leases\"\n"),
 			"internal/generator/g/c.sql.tmpl":           []byte("-- header\ndelete from leases;\n"),
@@ -756,8 +747,8 @@ func TestQualifiedSQL(t *testing.T) {
 			"internal/generator/g/w.sql.tmpl":   []byte("{{.Prelude}}\ntruncate leases;\n"),
 			"internal/generator/g/cte.sql.tmpl": []byte("WITH leases AS (SELECT 1) SELECT * FROM public.x;\nDELETE FROM leases;\n"),
 			// The comments of a .sql file are no statement.
-			"internal/generator/g/clean.sql.tmpl": []byte("-- the rows from leases\n/* and into leases */\nSELECT 1 FROM public.leases WHERE {{.Key}};\n" +
-				"DO $do$ BEGIN -- reads from leases\n\tPERFORM 1 FROM public.leases; END $do$;\nSELECT '--', \"a--b\" FROM public.leases;\n"),
+			"internal/generator/g/clean.sql.tmpl": []byte("-- the rows from leases\n/* and into leases */\nSELECT 1 FROM stego.leases WHERE {{.Key}};\n" +
+				"DO $do$ BEGIN -- reads from leases\n\tPERFORM 1 FROM stego.leases; END $do$;\nSELECT '--', \"a--b\" FROM stego.leases;\n"),
 			"registry/runtime/alias/alias.go": []byte("package alias\n\nimport \"github.com/910-software-solutions/stego/registry/runtime/names\"\n\nconst Leases = names.Leases\n"),
 			// A template whose Go comments and Go code, and its text outside a literal, name a table or a function.
 			"internal/generator/g/clean.go.tmpl": []byte("// SELECT 1 FROM leases\nfunc f() { _ = move(1); _ = x(claim(2)) }\n{{if .X}}FROM leases{{end}}\nvar s = \"LOCK TABLE \" + name\n"),

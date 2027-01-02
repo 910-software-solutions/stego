@@ -58,6 +58,8 @@ func TestRun(t *testing.T) {
 			var n int
 			var actorKind, before, after, operation, version, declaration string
 			if err := e.admin.QueryRowContext(context.Background(), "SELECT count(*), min(actor_kind), min(before->>'card_last4'), min(after->>'card_last4'), min(operation), min(service_version), min(declaration_version) FROM "+
+				audit.RecordSchema+
+				"."+
 				audit.EventsTable+" WHERE action = 'read' AND outcome = 'ok' AND actor_id = 'user:u-7' AND resource_type = 'charge' AND resource_id = $1 AND tenant_id = 't1' AND hash_version = $2",
 				id, audit.HashVersionCurrent).Scan(&n, &actorKind, &before, &after, &operation, &version, &declaration); err != nil {
 				t.Fatal(err)
@@ -77,7 +79,7 @@ func TestRun(t *testing.T) {
 				t.Errorf("the read row of %s holds card_last4 %q and %q, want it redacted", id, before, after)
 			}
 		}
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable); n != len(ids) {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable); n != len(ids) {
 			t.Errorf("the audit table holds %d rows, want one per resource read, %d", n, len(ids))
 		}
 	}
@@ -152,10 +154,10 @@ func TestRun(t *testing.T) {
 		if err != nil || len(amounts) != 2 {
 			t.Fatalf("the control run gives %v, %v", amounts, err)
 		}
-		if n := e.count(t, "SELECT count(*) FROM "+audit.EventsTable+" WHERE action = 'read' AND actor_id = 'user:u-7'"); n != 2 {
+		if n := e.count(t, "SELECT count(*) FROM "+audit.RecordSchema+"."+audit.EventsTable+" WHERE action = 'read' AND actor_id = 'user:u-7'"); n != 2 {
 			t.Fatalf("the control run left %d read rows, want 2", n)
 		}
-		if _, err := e.admin.ExecContext(context.Background(), "REVOKE INSERT ON "+audit.EventsTable+" FROM "+e.runtime); err != nil {
+		if _, err := e.admin.ExecContext(context.Background(), "REVOKE INSERT ON "+audit.RecordSchema+"."+audit.EventsTable+" FROM "+e.runtime); err != nil {
 			t.Fatal(err)
 		}
 		// A fill that swallows the audit error and returns a result still gives no result.

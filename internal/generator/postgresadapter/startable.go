@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// This file refuses a table that PostgreSQL or the runtime library would refuse when the migration job runs
+// This file refuses a table that PostgreSQL would refuse when the migration job runs
 // (ST-DECL-INV135). It counts what the migration makes, with the columns of stego, so its limits are exact.
 
 // The limits of PostgreSQL: the columns of a table (MaxHeapAttributeNumber) and the key columns of an index
@@ -15,21 +15,11 @@ const (
 	maxIndexColumns = 32
 )
 
-// RuntimeTables are the tables that the runtime library makes in the schema public, where the tables of the entities are,
-// so no entity can have one of these names. The names with the prefix RuntimeTablePrefix are of the runtime too.
-var RuntimeTables = []string{"attempt_counts", "audit_anchor_boundaries", "audit_chain_heads", "audit_event", "audit_retention_checkpoints",
-	"authz_floor", "authz_revocation_tuples", "authz_revocations", "idempotency_keys", "idempotency_rows", "leases"}
-
-// RuntimeTablePrefix is the prefix of the tables of stego, such as stego_tenants.
-const RuntimeTablePrefix = "stego_"
-
-// checkStartable refuses a table with the name of a table of the runtime library, a table with more columns than
-// PostgreSQL takes, and a unique index with more columns than an index holds.
+// checkStartable refuses a table with more columns than PostgreSQL takes, and a unique index with more columns than an
+// index holds. It refuses no name: the tables of the entities are alone in the schema public, and those of the runtime
+// library are in the schema stego, so an entity can have the name of a table of the runtime, such as Lease.
 func checkStartable(models []tableModel) error {
 	for _, table := range models {
-		if runtimeTable(table.name) {
-			return tableFault(table, fmt.Errorf("the table %s of the entity %s is a table of the runtime library in the same schema; give the entity another name", table.name, table.entity))
-		}
 		if count := len(table.columns) + len(table.prefix); count > maxTableColumns {
 			return tableFault(table, fmt.Errorf("the table %s has %d columns with those of stego, and PostgreSQL takes at most %d; move fields to an entity of their own, or keep them in one field of type jsonb", table.name, count, maxTableColumns))
 		}
@@ -44,17 +34,4 @@ func checkStartable(models []tableModel) error {
 		}
 	}
 	return nil
-}
-
-// runtimeTable tells whether name is a table of the runtime library in the schema public.
-func runtimeTable(name string) bool {
-	if strings.HasPrefix(name, RuntimeTablePrefix) {
-		return true
-	}
-	for _, table := range RuntimeTables {
-		if name == table {
-			return true
-		}
-	}
-	return false
 }

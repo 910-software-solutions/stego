@@ -18,6 +18,7 @@ import (
 
 	"github.com/910-software-solutions/stego/registry/runtime/authn"
 	"github.com/910-software-solutions/stego/registry/runtime/authz"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/seal"
 	"github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
@@ -98,7 +99,7 @@ func members(tb testing.TB, id string, guest bool) *tenant.Members {
 	if guest {
 		read = tenant.NewMembersAndGuests
 	}
-	m, err := read(db, "public", tenant.MaxMembersAge)
+	m, err := read(db, runtimeschema.Schema, tenant.MaxMembersAge)
 	if err != nil {
 		tb.Fatal(err)
 	}

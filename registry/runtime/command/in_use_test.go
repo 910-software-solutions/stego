@@ -133,13 +133,13 @@ func TestDeleteInUse(t *testing.T) {
 				return err
 			})
 		}
-		stored, tuples, events := f.stored(), len(f.tuples()), f.count(`SELECT count(*) FROM audit_event`)
+		stored, tuples, events := f.stored(), len(f.tuples()), f.count(`SELECT count(*) FROM stego.audit_event`)
 		for _, some := range []int{0, 2} {
 			for _, drop := range []bool{false, true} {
 				refused(t, fmt.Sprintf("a delete of the list with the part %d", some), remove(some, drop))
 			}
 		}
-		if n := f.count(`SELECT count(*) FROM pictures`); n != 3 || f.stored() != stored || len(f.tuples()) != tuples || f.count(`SELECT count(*) FROM audit_event`) != events {
+		if n := f.count(`SELECT count(*) FROM pictures`); n != 3 || f.stored() != stored || len(f.tuples()) != tuples || f.count(`SELECT count(*) FROM stego.audit_event`) != events {
 			t.Fatalf("the refused deletes left %d rows, %v in the store, %d tuples", n, f.stored(), len(f.tuples()))
 		}
 		f.exec(`DELETE FROM frames`)

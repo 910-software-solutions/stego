@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 )
 
 // The tables and the functions of the ledger. Every declared ledger of a service shares the four tables, and each
@@ -74,7 +76,7 @@ var plainName = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 // Config is what the DDL text needs. The table owner runs the text in the migration job, as the owner role, so the
 // tables and the functions belong to that role (ST-SUP-RP04-LC06).
 type Config struct {
-	// Schema holds the ledger tables; the empty schema is public.
+	// Schema holds the ledger tables; the empty schema is the schema stego of the runtime.
 	Schema string
 	// RuntimeRole is the role of the running service.
 	RuntimeRole string
@@ -98,7 +100,7 @@ type Config struct {
 // (ST-STD-RUNTIME-R05): the CHECK constraints of the declared transfer codes.
 func DDL(c Config) (string, error) {
 	if c.Schema == "" {
-		c.Schema = "public"
+		c.Schema = runtimeschema.Schema
 	}
 	if !plainName.MatchString(c.Schema) || !plainName.MatchString(c.RuntimeRole) {
 		return "", errors.New("ledger: the schema and the runtime role must be plain lower-case names")

@@ -271,7 +271,7 @@ func start(t *testing.T, extra ...string) *service {
 	tx, err := s.admin.Begin()
 	must(t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	_, err = tx.Exec("SELECT token FROM stego.authz_floor WHERE only_row FOR UPDATE")
 	must(t, err)
 	written, err := v1.NewPermissionsServiceClient(conn).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{{
 		Operation: v1.RelationshipUpdate_OPERATION_TOUCH,
@@ -280,7 +280,7 @@ func start(t *testing.T, extra ...string) *service {
 	must(t, err)
 	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
 	must(t, err)
-	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	_, err = tx.Exec("UPDATE stego.authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(t, err)
 	must(t, tx.Commit())
 	return s
@@ -299,7 +299,7 @@ func (s *service) as(t *testing.T, subject, tenantID string) caller {
 	defer verifier.Stop()
 	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
-	accounttest.Give(t, s.admin, "public", id)
+	accounttest.Give(t, s.admin, "stego", id)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	return caller{token: token, subject: principal.Subject().ID, tenant: tenantID}
@@ -311,7 +311,7 @@ func (s *service) provisioned(t *testing.T, id string, people ...caller) {
 	t.Helper()
 	s.post(t, s.operator, "/stego/tenants", `{"tenant_id":"`+id+`","admins":[{"subject":"admin-of-`+id+`"}]}`).want(t, "the provisioning of "+id, http.StatusCreated)
 	for _, c := range people {
-		_, err := s.admin.Exec("INSERT INTO stego_members (person, tenant_id) VALUES ($1, $2)", "user:"+c.subject, id)
+		_, err := s.admin.Exec("INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, $2)", "user:"+c.subject, id)
 		must(t, err)
 	}
 }
@@ -574,7 +574,7 @@ func TestFiles(t *testing.T) {
 	})
 
 	t.Run("ST-SUP-RC20-OC63-T15 In a generated service the same bytes change nothing and other bytes give 409", func(t *testing.T) {
-		rows := s.count(t, "SELECT count(*) FROM audit_event WHERE operation <> 'download'")
+		rows := s.count(t, "SELECT count(*) FROM stego.audit_event WHERE operation <> 'download'")
 		s.put(t, owner, path+"/sound", "audio/flac", sound).want(t, "the same upload again", http.StatusOK)
 		s.put(t, owner, path+"/sound", "audio/flac", flac(len(sound))).want(t, "an upload of other bytes", http.StatusConflict)
 		if got := s.get(t, owner, path+"/sound").want(t, "the download", http.StatusOK); !bytes.Equal(got.body, sound) {
@@ -583,7 +583,7 @@ func TestFiles(t *testing.T) {
 		if n, used := s.count(t, "SELECT count(*) FROM stego_files.files"), s.count(t, "SELECT bytes FROM stego_files.usage WHERE tenant_id = 't1'"); n != 1 || used != int64(len(sound)) {
 			t.Errorf("%d files with %d bytes stay, want the one with %d", n, used, len(sound))
 		}
-		if after := s.count(t, "SELECT count(*) FROM audit_event WHERE operation <> 'download'"); after > rows+1 {
+		if after := s.count(t, "SELECT count(*) FROM stego.audit_event WHERE operation <> 'download'"); after > rows+1 {
 			t.Errorf("the second uploads wrote %d audit rows, want at most the one of the refusal", after-rows)
 		}
 	})
@@ -631,7 +631,7 @@ func TestFiles(t *testing.T) {
 	t.Run("ST-SUP-RC20-OC64-T08 A command writes a file, and its download writes one audit row that names the field and the version", func(t *testing.T) {
 		id := s.post(t, owner, "/albums/"+first+"/documents:cover-sheet", `{}`).want(t, "add-cover-sheet", http.StatusOK).text(t, "documentId")
 		reads := func() int64 {
-			return s.count(t, "SELECT count(*) FROM audit_event WHERE resource_type = 'document' AND action = 'read' AND operation = 'download' AND jsonb_exists_all(after, ARRAY['field_id', 'version'])")
+			return s.count(t, "SELECT count(*) FROM stego.audit_event WHERE resource_type = 'document' AND action = 'read' AND operation = 'download' AND jsonb_exists_all(after, ARRAY['field_id', 'version'])")
 		}
 		eventually(t, "the owner cannot read the cover sheet", func() bool { return s.get(t, owner, "/documents/"+id).status == http.StatusOK })
 		before := reads()
@@ -646,7 +646,7 @@ func TestFiles(t *testing.T) {
 		shown := album(t, "An album with a preview")
 		picture := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)
 		s.put(t, owner, "/albums/"+shown+"/preview", "image/png", picture).want(t, "the upload of the preview", http.StatusCreated)
-		all := func() int64 { return s.count(t, "SELECT count(*) FROM audit_event") }
+		all := func() int64 { return s.count(t, "SELECT count(*) FROM stego.audit_event") }
 		before = all()
 		if got := s.get(t, owner, "/albums/"+shown+"/preview").want(t, "the download of the preview", http.StatusOK); !bytes.Equal(got.body, picture) {
 			t.Error("the preview came with other bytes")

@@ -28,7 +28,6 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
-	runtimetenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 )
 
 func TestSealSteps(t *testing.T) {
@@ -74,7 +73,7 @@ func TestSealSteps(t *testing.T) {
 		t.Helper()
 		own, db := database(t, cfg, admin)
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return sealbase.Migrate(ctx, conn) }, "sealbase_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,9 +82,9 @@ func TestSealSteps(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list,
-			"INSERT INTO public.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')", lease.LeasesTable,
-			"INSERT INTO public.leases (name) VALUES ('stego.backfill.vault-note-seal'), ('stego.backfill.vault-code-seal')",
-			"GRANT SELECT, UPDATE ON TABLE public.leases TO " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize()} {
+			"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('tenant-a'), ('tenant-b')", lease.LeasesTable,
+			"INSERT INTO stego.leases (name) VALUES ('stego.backfill.vault-note-seal'), ('stego.backfill.vault-code-seal')",
+			"GRANT SELECT, UPDATE ON TABLE stego.leases TO " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize()} {
 			if _, err := tx.Exec(statement); err != nil {
 				_ = tx.Rollback()
 				t.Fatalf("%.60s: %v", statement, err)
@@ -127,7 +126,7 @@ func TestSealSteps(t *testing.T) {
 	// job runs the seal job of the release of the seals once over the tenant list of public.
 	job := func(t *testing.T, reader *sql.DB) []command.SealResult {
 		t.Helper()
-		j, err := command.NewSealJob(reader, "public", ring, seal.SealColumns, "holder-"+uuid.NewString(), lease.Settings{})
+		j, err := command.NewSealJob(reader, "stego", ring, seal.SealColumns, "holder-"+uuid.NewString(), lease.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +304,7 @@ func TestSealSteps(t *testing.T) {
 		// A restore of a backup of the release before: the lease table is there with no lease of a seal job, as the job
 		// of the release of the expand step made it (walkthrough 14, W14-B7).
 		own, db, reader := base(t)
-		if _, err := db.Exec(`DELETE FROM public.leases WHERE name LIKE 'stego.backfill.%'`); err != nil {
+		if _, err := db.Exec(`DELETE FROM stego.leases WHERE name LIKE 'stego.backfill.%'`); err != nil {
 			t.Fatal(err)
 		}
 		// The job of the release of the contract step applies the expand step and refuses at the contract.
@@ -315,7 +314,7 @@ func TestSealSteps(t *testing.T) {
 			t.Fatalf("the job of the contract release on the database before the seal ends with %v, want the refusal of the contract with the remedy", err)
 		}
 		var leases int
-		if err := db.QueryRow(`SELECT count(*) FROM public.leases WHERE name IN ('stego.backfill.vault-note-seal', 'stego.backfill.vault-code-seal')`).Scan(&leases); err != nil {
+		if err := db.QueryRow(`SELECT count(*) FROM stego.leases WHERE name IN ('stego.backfill.vault-note-seal', 'stego.backfill.vault-code-seal')`).Scan(&leases); err != nil {
 			t.Fatal(err)
 		}
 		if leases != 2 {
@@ -642,7 +641,7 @@ func TestSealSteps(t *testing.T) {
 		}
 		retire := func(id string) {
 			t.Helper()
-			if code := write(t, db, id, `SELECT public.stego_retire_tenant($1)`, id); code != "" {
+			if code := write(t, db, id, `SELECT stego.stego_retire_tenant($1)`, id); code != "" {
 				t.Fatalf("the retire of %s: %s", id, code)
 			}
 		}
@@ -652,7 +651,7 @@ func TestSealSteps(t *testing.T) {
 		expand(t, own, db)
 		retire("tenant-a")
 		var active int
-		if err := db.QueryRow(`SELECT count(*) FROM public.stego_tenants WHERE retired_at IS NULL`).Scan(&active); err != nil || active != 0 {
+		if err := db.QueryRow(`SELECT count(*) FROM stego.stego_tenants WHERE retired_at IS NULL`).Scan(&active); err != nil || active != 0 {
 			t.Fatalf("%d active tenants after the retires (%v), want none", active, err)
 		}
 		// The clear values that the contract drops, by tenant and row.
@@ -736,13 +735,13 @@ func TestSealSteps(t *testing.T) {
 			t.Run(mode, func(t *testing.T) {
 				own, db, reader := base(t)
 				expand(t, own, db)
-				if code := write(t, db, "tenant-a", `SELECT public.stego_retire_tenant('tenant-a')`); code != "" {
+				if code := write(t, db, "tenant-a", `SELECT stego.stego_retire_tenant('tenant-a')`); code != "" {
 					t.Fatalf("the retire of tenant-a: %s", code)
 				}
 				// The seal job of a runtime before v0.207.0 read the active tenants alone: it runs here over a copy of
 				// the tenant list that holds only them.
 				for _, statement := range []string{"CREATE SCHEMA oldlist",
-					"CREATE TABLE oldlist.stego_tenants AS SELECT * FROM public.stego_tenants WHERE retired_at IS NULL",
+					"CREATE TABLE oldlist.stego_tenants AS SELECT * FROM stego.stego_tenants WHERE retired_at IS NULL",
 					"GRANT USAGE ON SCHEMA oldlist TO " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize(),
 					"GRANT SELECT ON oldlist.stego_tenants TO " + pgx.Identifier{tenancy.RuntimeRole}.Sanitize()} {
 					if _, err := db.Exec(statement); err != nil {
@@ -919,12 +918,12 @@ func TestSealSteps(t *testing.T) {
 		// A new database runs the expand and the contract of each seal on its empty tables, after a pass of the job
 		// over no row, which the contract needs.
 		migrate(t, freshCfg, fresh, func(ctx context.Context, conn *sql.Conn) error { return seal.Migrate(ctx, conn) }, "seal_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, statement := range []string{"SET ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize() + "; " + list + "; " + lease.LeasesTable +
-			"; INSERT INTO public.leases (name) VALUES ('stego.backfill.vault-note-seal'), ('stego.backfill.vault-code-seal'); GRANT SELECT, UPDATE ON TABLE public.leases TO " +
+			"; INSERT INTO stego.leases (name) VALUES ('stego.backfill.vault-note-seal'), ('stego.backfill.vault-code-seal'); GRANT SELECT, UPDATE ON TABLE stego.leases TO " +
 			pgx.Identifier{tenancy.RuntimeRole}.Sanitize() + "; RESET ROLE"} {
 			if _, err := fresh.Exec(statement); err != nil {
 				t.Fatal(err)

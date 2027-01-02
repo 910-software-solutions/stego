@@ -139,7 +139,7 @@ func preparedWith(t *testing.T, seed bool, spicedb spiceDBVariables) *database {
 		t.Fatalf("the migration job of v1 failed:\n%s", j.out)
 	}
 	if !seed {
-		_, err := d.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t-00')`)
+		_, err := d.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t-00')`)
 		must(t, err)
 		return d
 	}
@@ -227,7 +227,11 @@ func emptyOn(t *testing.T, spicedb spiceDBVariables) *database {
 	name := "td04_" + hex.EncodeToString(suffix)
 	_, err = root.Exec("CREATE DATABASE " + name)
 	must(t, err)
-	t.Cleanup(func() { _, _ = root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+	t.Cleanup(func() {
+		if _, err := root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", name, err)
+		}
+	})
 	u := *server
 	u.Path = "/" + name
 	d := &database{t: t}
@@ -529,13 +533,13 @@ func (d *database) caller(subject, tenantID string, roles ...string) caller {
 	defer verifier.Stop()
 	id, err := accounttest.Verified(t, verifier, token)
 	must(t, err)
-	accounttest.Give(t, d.admin, "public", id)
+	accounttest.Give(t, d.admin, "stego", id)
 	c := caller{token: token}
 	c.tenant = tenanttest.Tenant(t, tenantID)
 	principal, err := authz.Person("user", id)
 	must(t, err)
 	c.subject = principal.Subject().ID
-	if _, err := d.admin.Exec(`INSERT INTO public.stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
+	if _, err := d.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, "user:"+c.subject, tenantID); err != nil {
 		t.Fatalf("add %s to the tenant %s of the check: %v", subject, tenantID, err)
 	}
 	return c
@@ -549,13 +553,13 @@ func (d *database) writeRelation(update *v1.RelationshipUpdate) {
 	tx, err := d.admin.Begin()
 	must(d.t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec("SELECT token FROM authz_floor WHERE only_row FOR UPDATE")
+	_, err = tx.Exec("SELECT token FROM stego.authz_floor WHERE only_row FOR UPDATE")
 	must(d.t, err)
 	written, err := v1.NewPermissionsServiceClient(d.spice).WriteRelationships(context.Background(), &v1.WriteRelationshipsRequest{Updates: []*v1.RelationshipUpdate{update}})
 	must(d.t, err)
 	token, err := authz.NewToken(written.GetWrittenAt().GetToken())
 	must(d.t, err)
-	_, err = tx.Exec("UPDATE authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
+	_, err = tx.Exec("UPDATE stego.authz_floor SET token = $1, sequence = sequence + 1 WHERE only_row", token.Text())
 	must(d.t, err)
 	must(d.t, tx.Commit())
 }
@@ -709,7 +713,7 @@ func (d *database) held(tenantID string) (*job, func()) {
 // job that starts later would wait behind the lock and hold the batches of the others in the lock queue.
 func (d *database) heldJobs(tenantID string, n int) ([]*job, func()) {
 	t := d.t
-	_, err := d.admin.Exec(`INSERT INTO public.leases (name, holder, expires_at) VALUES ($1, 'td04-gate', now() + interval '1 hour')`, leaseOf)
+	_, err := d.admin.Exec(`INSERT INTO stego.leases (name, holder, expires_at) VALUES ($1, 'td04-gate', now() + interval '1 hour')`, leaseOf)
 	must(t, err)
 	// Each job starts when the one before it waits for the lease: the job waits for the lease once its steps end,
 	// and its lease session last ran the acquire statement. A runtime step of the job takes an ACCESS EXCLUSIVE lock
@@ -719,7 +723,7 @@ func (d *database) heldJobs(tenantID string, n int) ([]*job, func()) {
 		jobs = append(jobs, d.migrate("v2"))
 		until(t, time.Minute, "the migration job of v2 waits for the lease of the backfill", func() bool {
 			return d.count(`SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database()
-  AND query LIKE 'UPDATE public.leases SET holder=%' AND state = 'idle'`) > i
+  AND query LIKE 'UPDATE stego.leases SET holder=%' AND state = 'idle'`) > i
 		})
 	}
 	release := d.lockRow(tenantID)
@@ -749,7 +753,7 @@ FROM pg_catalog.pg_stat_activity WHERE datname = pg_catalog.current_database()`)
 			t.Logf("while the row lock holds: locks\n%s\nsessions\n%s", strings.Join(locks, "\n"), strings.Join(activity, "\n"))
 		}
 	})
-	_, err = d.admin.Exec(`UPDATE public.leases SET expires_at = now() - interval '1 second' WHERE name = $1 AND holder = 'td04-gate'`, leaseOf)
+	_, err = d.admin.Exec(`UPDATE stego.leases SET expires_at = now() - interval '1 second' WHERE name = $1 AND holder = 'td04-gate'`, leaseOf)
 	must(t, err)
 	return jobs, release
 }
@@ -774,7 +778,7 @@ func holding(t *testing.T, jobs []*job) (*job, *job) {
 func (d *database) leaseRow() (string, int64) {
 	var holder string
 	var token int64
-	if err := d.admin.QueryRow(`SELECT holder, token FROM public.leases WHERE name = $1`, leaseOf).Scan(&holder, &token); err != nil {
+	if err := d.admin.QueryRow(`SELECT holder, token FROM stego.leases WHERE name = $1`, leaseOf).Scan(&holder, &token); err != nil {
 		return "", 0
 	}
 	return holder, token
@@ -1818,7 +1822,7 @@ func TestRelate(t *testing.T) {
 				t.Errorf("the auditor of t-00 does not see the organization %s through the relation tenant", id)
 			}
 		}
-		if n := d.count(`SELECT count(*) FROM audit_event WHERE action = 'backfill-relation'`); n == 0 {
+		if n := d.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'backfill-relation'`); n == 0 {
 			t.Error("the relate job wrote no audit row")
 		}
 	})

@@ -108,7 +108,7 @@ func TestPeriodic(t *testing.T) {
 		}
 
 		// Another holder takes the lease: the renew fails, the holder stops, and the job runs no more.
-		d.exec(t, "UPDATE leases SET holder = 'controller-b', token = token + 1 WHERE name = 'stego.controller'")
+		d.exec(t, "UPDATE stego.leases SET holder = 'controller-b', token = token + 1 WHERE name = 'stego.controller'")
 		if err := held.Renew(ctx); !errors.Is(err, ErrLost) {
 			t.Fatalf("the renew gave %v, want ErrLost", err)
 		}

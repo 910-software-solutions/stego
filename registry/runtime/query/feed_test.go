@@ -134,7 +134,7 @@ func (e *feedEnv) decisions() []string {
 // reads gives the read audit rows of the tenant since the last call, as "actor operation resource outcome stated".
 func (e *feedEnv) reads(t *testing.T) []string {
 	t.Helper()
-	rows, err := e.admin.Query("SELECT actor_id || ' ' || operation || ' ' || resource_type || '/' || resource_id || ' ' || outcome || ' ' || (before IS NOT NULL OR after IS NOT NULL) FROM public.audit_event WHERE action = 'read' ORDER BY seq")
+	rows, err := e.admin.Query("SELECT actor_id || ' ' || operation || ' ' || resource_type || '/' || resource_id || ' ' || outcome || ' ' || (before IS NOT NULL OR after IS NOT NULL) FROM stego.audit_event WHERE action = 'read' ORDER BY seq")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +621,7 @@ func TestFeed(t *testing.T) {
 		if err := e.admin.QueryRow("SELECT count(*) FROM stego_viewers.entries").Scan(&views); err != nil || views != 0 {
 			t.Errorf("the feeds wrote %d views (%v), want none", views, err)
 		}
-		e.insert(t, "REVOKE INSERT ON public.audit_event FROM "+e.runtime)
+		e.insert(t, "REVOKE INSERT ON stego.audit_event FROM "+e.runtime)
 		if page, err := e.readActivity(t, "t1", "user:lee", FeedRequest{ID: noteOne}); !errors.Is(err, errAudit) || page.Items != nil {
 			t.Errorf("an activity whose audit row fails gave %+v, %v, want no answer", page, err)
 		}

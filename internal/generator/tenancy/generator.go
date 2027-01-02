@@ -240,16 +240,17 @@ func purgeRole(runtime string) string {
 // revoke, with a COMMIT of its own, and then refuses to go on while a session of a role that is not a role of this
 // service, nor a superuser, is open in the database, other than its own (the first part opens with BEGIN, so psql
 // with autocommit gives no warning at the COMMIT, walkthrough 9, rank 3); the refusal names how many and no role,
-// and the text runs again once they are closed. It terminates no session. The owner may create in the database and in the schema public, and may grant
-// CREATE on public, which the idempotency migration gives the purge role only while it makes the purge function; the
+// and the text runs again once they are closed. It terminates no session. The owner may create in the database, where
+// the migration job makes the schema stego of the runtime and grants each role USAGE on it, and in the schema public,
+// where it makes the tables of the entities, and may grant CREATE on public; the
 // public role may not create in public, so the runtime role gets only the grants of the database access contract. It
 // gives the owner membership in the purge role WITH SET TRUE, INHERIT FALSE, so the idempotency migration can make
 // the purge function as that role, and the owner cannot read or delete the key rows of every tenant through it
 // (ST-SUP-RP07-LC11). It gives the owner membership in the outbox relay role of the service WITH SET TRUE, INHERIT
 // FALSE, so the outbox and authorization migrations can make the relay and state hook functions as that role, and
 // the owner does not hold its rights on the messages of every tenant (ST-SUP-RP01-LC19); the outbox relay role gets
-// no CREATE on public, which the authorization migration gives it only while it makes its state hook functions
-// (ST-SUP-RP06-LC21). So the first migration job needs no role or grant that the database administrator makes by
+// no CREATE on public; the authorization migration gives it CREATE on the schema stego only while it makes its state
+// hook functions (ST-SUP-RP06-LC21), as the idempotency migration does for the purge role. So the first migration job needs no role or grant that the database administrator makes by
 // hand. Before it changes anything it refuses a role of its names that exists and is not this service's alone: one
 // that holds a privilege on another database, or owns one, where the owner of this service holds no CREATE, so the
 // role migration of this service may run on more than one database of the cluster; one that can log in where the service makes it NOLOGIN

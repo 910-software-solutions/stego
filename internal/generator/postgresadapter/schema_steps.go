@@ -473,7 +473,7 @@ func schemaSteps(ctx gen.Context) ([]schemaStep, error) {
 			}
 			var earlier []string
 			if change.Kind == "drop" {
-				earlier = []string{ledgerDigest(dropBodyBefore(contract))}
+				earlier = []string{ledgerDigest(PublicSchemaBody(dropBodyBefore(contract)))}
 			}
 			steps = append(steps, schemaStep{Name: StepMigrationName(i+1, change.ID, step.Phase), Change: change, Phase: step.Phase,
 				Body: body.String(), Contract: contract, Expand: expand, Earlier: earlier})
@@ -822,7 +822,7 @@ CREATE OR REPLACE FUNCTION stego_schema.backfill_checkpoint(text, bytea, bigint,
  RETURNS bigint LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
  AS $stego_backfill$DECLARE n bigint;
 BEGIN
-  PERFORM 1 FROM public.leases l WHERE l.name = $10 AND $10 = 'stego.backfill.' || $1 AND l.holder = $11 AND l.token = $8 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
+  PERFORM 1 FROM stego.leases l WHERE l.name = $10 AND $10 = 'stego.backfill.' || $1 AND l.holder = $11 AND l.token = $8 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN
     RETURN 0;
   END IF;
@@ -1025,7 +1025,7 @@ func contractSQL(ctx gen.Context, before, after []tableModel, change types.Schem
 	out := &contractStep{change: change.ID, table: table, schema: "public", tableName: name, check: complete, definition: completeDefinitionOf(pair), trigger: trigger,
 		from: k.name, old: sqlIdentifier(k.name), new: sqlIdentifier(u.name)}
 	if old.owned {
-		out.tenant, out.tenantSchema = sqlIdentifier(tenantColumn(ctx)), "public"
+		out.tenant, out.tenantSchema = sqlIdentifier(tenantColumn(ctx)), runtimeSchema
 	}
 	add := func(s contractStatement) { out.statements = append(out.statements, s) }
 	if u.defaultClause != "" {

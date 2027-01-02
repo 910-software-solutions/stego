@@ -236,14 +236,14 @@ func eraseLockID(tenant string) int64 {
 // purge role, which the purge function deletes the entries of a purged key with, SELECT, INSERT and DELETE for the
 // runtime role, and no UPDATE for any role. Each object is read in the catalog first.
 var rowsMigration = func() string {
-	const table = "'idempotency_rows'"
+	const table = "'{{schema}}.idempotency_rows'"
 	policy := func(p catalogfirst.Policy, create string) string {
 		p.Relation = table
-		return catalogfirst.Unless(p.Holds(), "DROP POLICY IF EXISTS "+p.Name+" ON idempotency_rows;\n"+create)
+		return catalogfirst.Unless(p.Holds(), "DROP POLICY IF EXISTS "+p.Name+" ON {{schema}}.idempotency_rows;\n"+create)
 	}
 	purge := []string{"'{{purge}}'"}
 	return `
-CREATE TABLE IF NOT EXISTS idempotency_rows (
+CREATE TABLE IF NOT EXISTS {{schema}}.idempotency_rows (
 	tenant_id text NOT NULL,
 	resource_type text NOT NULL,
 	row_id text NOT NULL,
@@ -252,21 +252,21 @@ CREATE TABLE IF NOT EXISTS idempotency_rows (
 	expires_at timestamptz NOT NULL,
 	PRIMARY KEY (tenant_id, principal_id, key, resource_type, row_id)
 );
-` + catalogfirst.Unless(catalogfirst.Exists("'idempotency_rows_row'"),
-		"CREATE INDEX IF NOT EXISTS idempotency_rows_row ON idempotency_rows (tenant_id, resource_type, row_id);") +
-		catalogfirst.Unless(catalogfirst.RowSecurity(table), `ALTER TABLE idempotency_rows ENABLE ROW LEVEL SECURITY;
-ALTER TABLE idempotency_rows FORCE ROW LEVEL SECURITY;`) +
+` + catalogfirst.Unless(catalogfirst.Exists("'{{schema}}.idempotency_rows_row'"),
+		"CREATE INDEX IF NOT EXISTS idempotency_rows_row ON {{schema}}.idempotency_rows (tenant_id, resource_type, row_id);") +
+		catalogfirst.Unless(catalogfirst.RowSecurity(table), `ALTER TABLE {{schema}}.idempotency_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {{schema}}.idempotency_rows FORCE ROW LEVEL SECURITY;`) +
 		policy(catalogfirst.Policy{Name: "idempotency_rows_tenant", Command: catalogfirst.EveryCommand, Using: catalogfirst.TenantForm, Check: catalogfirst.TenantForm},
-			`CREATE POLICY idempotency_rows_tenant ON idempotency_rows
+			`CREATE POLICY idempotency_rows_tenant ON {{schema}}.idempotency_rows
 	USING (tenant_id = pg_catalog.current_setting('app.tenant', true))
 	WITH CHECK (tenant_id = pg_catalog.current_setting('app.tenant', true));`) +
 		policy(catalogfirst.Policy{Name: "idempotency_rows_purge_select", Command: "r", Roles: purge, Using: catalogfirst.TrueForm},
-			`CREATE POLICY idempotency_rows_purge_select ON idempotency_rows FOR SELECT TO {{purge}} USING (true);`) +
+			`CREATE POLICY idempotency_rows_purge_select ON {{schema}}.idempotency_rows FOR SELECT TO {{purge}} USING (true);`) +
 		policy(catalogfirst.Policy{Name: "idempotency_rows_purge_delete", Command: "d", Roles: purge, Using: catalogfirst.TrueForm},
-			`CREATE POLICY idempotency_rows_purge_delete ON idempotency_rows FOR DELETE TO {{purge}} USING (true);`) + `
-REVOKE ALL ON idempotency_rows FROM {{purge}};
-GRANT SELECT, DELETE ON idempotency_rows TO {{purge}};
-GRANT SELECT, INSERT, DELETE ON idempotency_rows TO {{runtime}};
+			`CREATE POLICY idempotency_rows_purge_delete ON {{schema}}.idempotency_rows FOR DELETE TO {{purge}} USING (true);`) + `
+REVOKE ALL ON {{schema}}.idempotency_rows FROM {{purge}};
+GRANT SELECT, DELETE ON {{schema}}.idempotency_rows TO {{purge}};
+GRANT SELECT, INSERT, DELETE ON {{schema}}.idempotency_rows TO {{runtime}};
 `
 }()
 

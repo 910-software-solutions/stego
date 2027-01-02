@@ -883,7 +883,7 @@ func TestTicker(t *testing.T) {
 		f2.none()
 		// h2 takes the row while it is not expired: the renew of h1 at A + 11 s fails, so h1 stops its ticks and
 		// waits to retry. At A + 12 s h2 acquires the lease that it holds now, and its ticker waits for A + 20 s.
-		e.exec(`UPDATE leases SET holder = 'h2', token = token + 1, expires_at = now() + interval '1 minute' WHERE name = 'stego.worker.sync-partner-orders'`)
+		e.exec(`UPDATE stego.leases SET holder = 'h2', token = token + 1, expires_at = now() + interval '1 minute' WHERE name = 'stego.worker.sync-partner-orders'`)
 		clock.advance(time.Second)
 		tick1.asked(t, "the ticker of h1 after the renew of its lease failed", retry)
 		clock.advance(time.Second)

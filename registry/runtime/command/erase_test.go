@@ -73,13 +73,13 @@ func (e *eraser) seedCustomers(t *testing.T, n int, prefix string) []string {
 // entries counts the entries of the key.
 func (e *eraser) entries(key string) int {
 	e.t.Helper()
-	return e.count(`SELECT count(*) FROM idempotency_rows WHERE key = $1`, key)
+	return e.count(`SELECT count(*) FROM stego.idempotency_rows WHERE key = $1`, key)
 }
 
 // answers opens each completed stored answer and gives its status and body by key.
 func (e *eraser) answers() map[string]idempotency.Response {
 	e.t.Helper()
-	rows, err := e.admin.QueryContext(e.ctx, `SELECT tenant_id, principal_id, key, response_code, response_body FROM idempotency_keys WHERE status = 'completed'`)
+	rows, err := e.admin.QueryContext(e.ctx, `SELECT tenant_id, principal_id, key, response_code, response_body FROM stego.idempotency_keys WHERE status = 'completed'`)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestEraseAnswers(t *testing.T) {
 		if err != nil || !res.Replayed || res.Response.Status != 200 || !strings.Contains(string(res.Response.Body), "ann@mark.example") {
 			t.Fatalf("a retry before the delete gave %v and %s", err, res.Response.Body)
 		}
-		before := e.count(`SELECT count(*) FROM idempotency_keys k WHERE key IN ('k-create','k-patch','k-two') AND fingerprint LIKE 's1:%' AND expires_at > now() + interval '23 hours'`)
+		before := e.count(`SELECT count(*) FROM stego.idempotency_keys k WHERE key IN ('k-create','k-patch','k-two') AND fingerprint LIKE 's1:%' AND expires_at > now() + interval '23 hours'`)
 		e.must(remove, "k-delete", erase("c1"))
 		for _, key := range []string{"k-create", "k-patch", "k-two"} {
 			res, err := e.send(keep, key, never(t))
@@ -189,7 +189,7 @@ func TestEraseAnswers(t *testing.T) {
 				t.Errorf("the entries of %s are left", key)
 			}
 		}
-		if after := e.count(`SELECT count(*) FROM idempotency_keys k WHERE key IN ('k-create','k-patch','k-two') AND fingerprint LIKE 's1:%' AND expires_at > now() + interval '23 hours'`); before != 3 || after != 3 {
+		if after := e.count(`SELECT count(*) FROM stego.idempotency_keys k WHERE key IN ('k-create','k-patch','k-two') AND fingerprint LIKE 's1:%' AND expires_at > now() + interval '23 hours'`); before != 3 || after != 3 {
 			t.Errorf("%d keys before and %d after hold their fingerprint and expiry, want 3", before, after)
 		}
 		if n := e.count(`SELECT count(*) FROM customers WHERE id = 'c1'`); n != 0 {
@@ -525,7 +525,7 @@ func TestEraseAnswers(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if n := e.count(`SELECT count(*) FROM idempotency_rows WHERE key = 'k-collection' AND resource_type = 'charge' AND row_id = 'ch-col'`); n != 1 || e.entries("k-collection") != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.idempotency_rows WHERE key = 'k-collection' AND resource_type = 'charge' AND row_id = 'ch-col'`); n != 1 || e.entries("k-collection") != 1 {
 			t.Errorf("%d entries for the charge of %d, want 1 of 1", n, e.entries("k-collection"))
 		}
 		for _, statement := range e.statements.all() {
@@ -594,9 +594,9 @@ func TestEraseAnswers(t *testing.T) {
 
 	t.Run("ST-SUP-RP10-LC62-T01 When the answers cannot be closed, the delete fails and the row, the answers and the entries stay", func(t *testing.T) {
 		e.must(keep, "k-fail", create("fail-1", "fail@mark.example"))
-		e.exec(`REVOKE UPDATE ON idempotency_keys FROM `+e.roles[0], `GRANT UPDATE (status, response_code, response_headers) ON idempotency_keys TO `+e.roles[0])
+		e.exec(`REVOKE UPDATE ON stego.idempotency_keys FROM `+e.roles[0], `GRANT UPDATE (status, response_code, response_headers) ON stego.idempotency_keys TO `+e.roles[0])
 		_, err := e.runOn(e.rt, remove, func() Request { r := e.request("t1", u7(t), "", `{}`); return r }(), erase("fail-1"))
-		e.exec(`GRANT UPDATE ON idempotency_keys TO ` + e.roles[0])
+		e.exec(`GRANT UPDATE ON stego.idempotency_keys TO ` + e.roles[0])
 		if !errors.Is(err, ErrInternal) {
 			t.Errorf("the delete gave %v, want an internal error", err)
 		}

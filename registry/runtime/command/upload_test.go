@@ -210,14 +210,14 @@ func TestUpload(t *testing.T) {
 			if a := u.put(id, c.field, "image/png", append(other, 1), nil); a.status != http.StatusConflict && a.status != http.StatusRequestEntityTooLarge {
 				t.Errorf("more bytes gave %d %v", a.status, a.body)
 			}
-			if n := u.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't1' AND action = 'upload' AND outcome = 'ok' AND resource_id = $1`, id); n != 1 {
+			if n := u.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't1' AND action = 'upload' AND outcome = 'ok' AND resource_id = $1`, id); n != 1 {
 				t.Errorf("%d audit rows of the upload of %s, want 1", n, id)
 			}
 		}
 		if got := u.stored(); got != [3]int{2, 7, 60 + len(large)} {
 			t.Errorf("the store holds %v", got)
 		}
-		if n := u.count(`SELECT count(*) FROM audit_event WHERE action = 'upload' AND outcome = 'failed'`); n < 2 {
+		if n := u.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'upload' AND outcome = 'failed'`); n < 2 {
 			t.Errorf("%d audit rows of refused uploads, want one for each", n)
 		}
 	})
@@ -546,7 +546,7 @@ func TestFairPlaces(t *testing.T) {
 				t.Errorf("a command with no permission gave %d %v", a.status, a.body)
 			}
 		}
-		if n := u.count(`SELECT count(*) FROM audit_event WHERE outcome = 'denied'`); n != 4*3+4 {
+		if n := u.count(`SELECT count(*) FROM stego.audit_event WHERE outcome = 'denied'`); n != 4*3+4 {
 			t.Errorf("%d audit rows of the refusals, want one for each of the 16", n)
 		}
 	})

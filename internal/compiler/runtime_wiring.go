@@ -796,7 +796,7 @@ func runtimeGrants(wirings []ComponentWiring) []string {
 				quoteName(object.Schema)+"."+quoteName(object.Name))
 		}
 	}
-	return append(grants, "GRANT SELECT, INSERT, UPDATE ON TABLE \"public\".\"idempotency_keys\"")
+	return append(grants, "GRANT SELECT, INSERT, UPDATE ON TABLE \"stego\".\"idempotency_keys\"")
 }
 
 // quoteName quotes one SQL name.

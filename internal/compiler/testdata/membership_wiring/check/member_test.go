@@ -25,7 +25,7 @@ func (f *fixture) memberTuples(id string) (tuples, members []string) {
 			tuples = append(tuples, subject)
 		}
 	}
-	rows, err := f.admin.Query("SELECT person FROM stego_members WHERE tenant_id = $1", id)
+	rows, err := f.admin.Query("SELECT person FROM stego.stego_members WHERE tenant_id = $1", id)
 	must(f.t, err)
 	defer rows.Close()
 	for rows.Next() {
@@ -133,7 +133,7 @@ func TestMembers(t *testing.T) {
 			}
 		}
 		rows := func() (n int) {
-			must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM audit_event) + (SELECT count(*) FROM idempotency_keys)").Scan(&n))
+			must(t, f.admin.QueryRow("SELECT (SELECT count(*) FROM stego.audit_event) + (SELECT count(*) FROM stego.idempotency_keys)").Scan(&n))
 			return n
 		}
 		before, first := rows(), ""

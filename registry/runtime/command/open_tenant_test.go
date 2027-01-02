@@ -25,17 +25,17 @@ func TestOpenByMovedAccount(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
 		// The account of the token is read before the sign-in moves away from it.
 		id := accounttest.ID(memberIssuer, "ann")
-		f.exec(`INSERT INTO public.stego_accounts (account_id) VALUES ('` + id + `') ON CONFLICT DO NOTHING`)
-		f.exec(`INSERT INTO public.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in, from_account)
+		f.exec(`INSERT INTO stego.stego_accounts (account_id) VALUES ('` + id + `') ON CONFLICT DO NOTHING`)
+		f.exec(`INSERT INTO stego.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in, from_account)
 			VALUES ('moved', '` + id + `', gen_random_uuid(), 'x', sha256(''), '` + id + `')`)
-		f.exec(`CREATE OR REPLACE FUNCTION public.stego_ensure_account(p_issuer text, p_subject text) RETURNS uuid LANGUAGE sql AS $$ SELECT '` + id + `'::uuid $$`)
-		f.exec(`CREATE OR REPLACE FUNCTION public.stego_account_of(p_issuer text, p_subject text) RETURNS TABLE (o_account uuid, o_sign_in uuid) LANGUAGE sql AS $$
+		f.exec(`CREATE OR REPLACE FUNCTION stego.stego_ensure_account(p_issuer text, p_subject text) RETURNS uuid LANGUAGE sql AS $$ SELECT '` + id + `'::uuid $$`)
+		f.exec(`CREATE OR REPLACE FUNCTION stego.stego_account_of(p_issuer text, p_subject text) RETURNS TABLE (o_account uuid, o_sign_in uuid) LANGUAGE sql AS $$
 			SELECT '` + id + `'::uuid, '` + id + `'::uuid $$`)
 		w := f.open(t, "ann", "k-1")
 		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
 			t.Errorf("the opening gave %d %s", w.Code, w.Body)
 		}
-		if n := f.count(`SELECT (SELECT count(*) FROM public.stego_members) + (SELECT count(*) FROM public.stego_tenants)`); n != 0 {
+		if n := f.count(`SELECT (SELECT count(*) FROM stego.stego_members) + (SELECT count(*) FROM stego.stego_tenants)`); n != 0 {
 			t.Errorf("%d rows are left", n)
 		}
 	})
@@ -72,7 +72,7 @@ func openAnswer(t *testing.T, w *httptest.ResponseRecorder) (int, string, string
 // left counts what the calls left: the rows of the tenant list, of the openings and of the members, the audit rows, the
 // keys and the tuples.
 func (f *memberFixture) left() (n [6]int) {
-	for i, table := range []string{"public.stego_tenants", "public.stego_openings", "public.stego_members", "audit_event", "idempotency_keys",
+	for i, table := range []string{"stego.stego_tenants", "stego.stego_openings", "stego.stego_members", "stego.audit_event", "stego.idempotency_keys",
 		"stego_outbox.messages WHERE destination = 'authz'"} {
 		n[i] = f.count(`SELECT count(*) FROM ` + table)
 	}
@@ -84,7 +84,7 @@ func TestOpenTenant(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
 		f.exec(`CREATE FUNCTION public.refuse_open() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
-			`CREATE CONSTRAINT TRIGGER refuse_open AFTER INSERT ON public.stego_tenants DEFERRABLE INITIALLY DEFERRED
+			`CREATE CONSTRAINT TRIGGER refuse_open AFTER INSERT ON stego.stego_tenants DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION public.refuse_open()`)
 		if w := f.open(t, "ann", "k-1"); w.Code != http.StatusInternalServerError {
 			t.Fatalf("the opening whose COMMIT fails answered %d, want 500", w.Code)
@@ -92,7 +92,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 		if f.left() != [6]int{} {
 			t.Fatalf("the failed opening left %v (tenants, openings, members, audit rows, keys, tuples), want nothing", f.left())
 		}
-		f.exec("DROP TRIGGER refuse_open ON public.stego_tenants", "DROP FUNCTION public.refuse_open()")
+		f.exec("DROP TRIGGER refuse_open ON stego.stego_tenants", "DROP FUNCTION public.refuse_open()")
 		if w := f.open(t, "ann", "k-1"); w.Code != http.StatusCreated {
 			t.Fatalf("the retry answered %d %s, want 201", w.Code, w.Body)
 		}
@@ -108,7 +108,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 		first := f.opened(t, "ann", "k-1")
 		f.opened(t, "bob", "k-1")
 		before := f.left()
-		f.exec(`UPDATE public.stego_tenants SET provisioned_at = now() - interval '45 minutes' WHERE tenant_id = '` + first + `'`)
+		f.exec(`UPDATE stego.stego_tenants SET provisioned_at = now() - interval '45 minutes' WHERE tenant_id = '` + first + `'`)
 		w := f.open(t, "mallory", "k-1")
 		status, code, _ := openAnswer(t, w)
 		after, _ := strconv.Atoi(w.Header().Get("Retry-After"))
@@ -124,7 +124,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 			t.Fatalf("the log of the held back opening is %s", text)
 		}
 		// The first tenant leaves the hour, and there is room again.
-		f.exec(`UPDATE public.stego_tenants SET provisioned_at = now() - interval '61 minutes' WHERE tenant_id = '` + first + `'`)
+		f.exec(`UPDATE stego.stego_tenants SET provisioned_at = now() - interval '61 minutes' WHERE tenant_id = '` + first + `'`)
 		if w := f.open(t, "mallory", "k-1"); w.Code != http.StatusCreated {
 			t.Fatalf("the opening after the hour answered %d %s, want 201", w.Code, w.Body)
 		}
@@ -154,7 +154,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 		if w := f.open(t, "ann", ""); w.Code != http.StatusBadRequest {
 			t.Errorf("a call with no Idempotency-Key answered %d, want 400", w.Code)
 		}
-		if n := f.count(`SELECT count(*) FROM public.stego_tenants`); n != 0 {
+		if n := f.count(`SELECT count(*) FROM stego.stego_tenants`); n != 0 {
 			t.Errorf("the refused calls left %d tenants, want none", n)
 		}
 		// The names that a request can send choose nothing.
@@ -166,7 +166,7 @@ BEGIN RAISE EXCEPTION 'the test refuses the commit of the opening'; END $$`,
 	t.Run("ST-SUP-RC27-OC19-T12 A lock wait that ends in the opening, after its first lock, answers so that a retry can pass and leaves nothing", func(t *testing.T) {
 		f := newMemberFixture(t, 1, 100)
 		// The key of the request is 409 as for each other command, whose wait for a key is a call that runs still.
-		for table, want := range map[string]int{"idempotency_keys": http.StatusConflict, audit.RecordSchema + "." + audit.HeadsTable: http.StatusServiceUnavailable,
+		for table, want := range map[string]int{"stego.idempotency_keys": http.StatusConflict, audit.RecordSchema + "." + audit.HeadsTable: http.StatusServiceUnavailable,
 			"stego_outbox.messages": http.StatusServiceUnavailable} {
 			tx, err := f.env.admin.Begin()
 			if err != nil {

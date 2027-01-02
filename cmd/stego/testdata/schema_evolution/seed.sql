@@ -2,7 +2,7 @@
 -- rows each with its own email and badge, and 10 OrgSetting rows with distinct keys, each with a rank. The check runs it as a superuser in one
 -- transaction; the tables are owned and row-level security does not apply to a superuser.
 BEGIN;
-INSERT INTO public.stego_tenants (tenant_id)
+INSERT INTO stego.stego_tenants (tenant_id)
   SELECT 't-' || pg_catalog.lpad(n::text, 2, '0') FROM pg_catalog.generate_series(0, 9) AS n;
 INSERT INTO public.organizations (tenant_id, id, name)
   SELECT 't-' || pg_catalog.lpad(n::text, 2, '0'), ('00000000-0000-0000-0000-0000000000' || pg_catalog.lpad(n::text, 2, '0'))::uuid, 'org ' || n

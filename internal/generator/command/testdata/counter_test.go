@@ -71,7 +71,7 @@ func TestCounterReset(t *testing.T) {
 		e.relate(desk, "hold", hold, "owner", payer.subject())
 		checks := func() int {
 			t.Helper()
-			return e.count(`SELECT coalesce(sum(checks), 0) FROM attempt_counts WHERE counter = 'Order.pin' AND row_id = $1`, order)
+			return e.count(`SELECT coalesce(sum(checks), 0) FROM stego.attempt_counts WHERE counter = 'Order.pin' AND row_id = $1`, order)
 		}
 		body := func(pin string, locked bool) string {
 			lock := "false"

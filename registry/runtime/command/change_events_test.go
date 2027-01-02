@@ -324,7 +324,7 @@ func TestChangeEvents(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		e.exec(`UPDATE leases SET expires_at = now() - interval '1 second' WHERE name = '` + name + `'`)
+		e.exec(`UPDATE stego.leases SET expires_at = now() - interval '1 second' WHERE name = '` + name + `'`)
 		h2, err := lease.New(e.pool, name, "h2", lease.Settings{})
 		if err != nil {
 			t.Fatal(err)

@@ -272,6 +272,10 @@ var partsClassifiedFor = map[string]string{
 	// that wait at their start. It has no new public package. Parts and WorkerParts have no new field. Guests of Parts has
 	// the new fields Administrator and NotInNewTenants, and the migration job reads Guests.
 	"v0.272.0": "h1:9DBSwZYWDWBMKUumqZah8014XPCInDhMSZXcysRFt7k=",
+	// v0.273.0 is v0.272.0 with the tables of stego in the database schema stego, and the move of an older database
+	// (ST-SUP-RP14-LC29). Parts and WorkerParts have no new field. The migration job also reads RelayRole of Parts, for
+	// the rights on the new schema; partsNotRead does not hold it.
+	"v0.273.0": "h1:tvqgTxYvDv+Xw3jwl1wRnta4ztNZr/Q2agRUhcCgZkI=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library

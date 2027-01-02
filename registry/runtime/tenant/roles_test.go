@@ -25,7 +25,7 @@ func newRolesPG(t *testing.T) *pgEnv {
 
 func (e *pgEnv) addRoles(t *testing.T) {
 	t.Helper()
-	text, err := MemberRolesMigration("public", e.runtime, "admin")
+	text, err := MemberRolesMigration("stego", e.runtime, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,12 +34,12 @@ func (e *pgEnv) addRoles(t *testing.T) {
 
 // change runs one hook of ChangeMembers on the tenant id.
 func (e *pgEnv) change(t *testing.T, id string, hook Hook) error {
-	return ChangeMembers(context.Background(), e.runtimeDB, "public", mustRequested(t, id), 5*time.Second, []Hook{hook})
+	return ChangeMembers(context.Background(), e.runtimeDB, "stego", mustRequested(t, id), 5*time.Second, []Hook{hook})
 }
 
 func (e *pgEnv) setRoles(t *testing.T, id, person string, roles ...string) error {
 	return e.change(t, id, func(ctx context.Context, q Querier, tenant Tenant) error {
-		return SetRoles(ctx, q, "public", tenant, person, roles)
+		return SetRoles(ctx, q, "stego", tenant, person, roles)
 	})
 }
 
@@ -48,7 +48,7 @@ func (e *pgEnv) invite(t *testing.T, id, inviter, secret string, roles ...string
 	t.Helper()
 	made := NewInvitation{ID: uuid.NewString(), Digest: sha256.Sum256([]byte(secret)), Roles: roles, Inviter: inviter, Life: time.Hour, MaxOpen: 100}
 	if err := e.change(t, id, func(ctx context.Context, q Querier, tenant Tenant) error {
-		ends, err := Invite(ctx, q, "public", tenant, made)
+		ends, err := Invite(ctx, q, "stego", tenant, made)
 		if err == nil && (ends.Before(time.Now().Add(59*time.Minute)) || ends.After(time.Now().Add(61*time.Minute))) {
 			t.Errorf("the invitation ends at %s, want one hour from now", ends)
 		}
@@ -62,12 +62,12 @@ func (e *pgEnv) invite(t *testing.T, id, inviter, secret string, roles ...string
 // accept gives what the acceptance of secret by who does, with the roles editor and manager declared.
 func (e *pgEnv) accept(t *testing.T, who, secret string, maxMembers int) (accepted Acceptance, err error) {
 	digest := sha256.Sum256([]byte(secret))
-	target, err := Invited(context.Background(), e.runtimeDB, GivenSecret{Schema: "public", Digest: digest}, personOf(who))
+	target, err := Invited(context.Background(), e.runtimeDB, GivenSecret{Schema: "stego", Digest: digest}, personOf(who))
 	if err != nil {
 		return Acceptance{}, err
 	}
-	err = ChangeMembers(context.Background(), e.runtimeDB, "public", target, 5*time.Second, []Hook{func(ctx context.Context, q Querier, tenant Tenant) (err error) {
-		accepted, err = Accept(ctx, q, "public", tenant, digest, newcomer(who, "sign-in of "+who), []string{"editor", "manager"}, maxMembers)
+	err = ChangeMembers(context.Background(), e.runtimeDB, "stego", target, 5*time.Second, []Hook{func(ctx context.Context, q Querier, tenant Tenant) (err error) {
+		accepted, err = Accept(ctx, q, "stego", tenant, digest, newcomer(who, "sign-in of "+who), []string{"editor", "manager"}, maxMembers)
 		return err
 	}})
 	return accepted, err
@@ -82,7 +82,7 @@ func (e *pgEnv) listed(t *testing.T, id string) string {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	members, _, err := MembersOf(context.Background(), querier{tx: tx}, "public", target, "", MaxMemberPage)
+	members, _, err := MembersOf(context.Background(), querier{tx: tx}, "stego", target, "", MaxMemberPage)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,10 +140,10 @@ func TestInvitation(t *testing.T) {
 		withdrawn := env.invite(t, "t1", "user:a", "withdrawn", "editor")
 		env.invite(t, "t1", "user:a", "undeclared", "auditor")
 		env.invite(t, "gone", "user:a", "retired", "editor")
-		adminExec(t, env.ownerDB, "UPDATE stego_invitations SET expires_at = now() - interval '1 second' WHERE digest = sha256('ended')")
+		adminExec(t, env.ownerDB, "UPDATE stego.stego_invitations SET expires_at = now() - interval '1 second' WHERE digest = sha256('ended')")
 		for _, want := range []string{InvitationWithdrawn, InvitationWithdrawn} {
 			if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-				state, err := Withdraw(ctx, q, "public", tenant, withdrawn)
+				state, err := Withdraw(ctx, q, "stego", tenant, withdrawn)
 				if err == nil && state != want {
 					t.Errorf("the withdrawal gave the state %q", state)
 				}
@@ -152,12 +152,12 @@ func TestInvitation(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := Retire(context.Background(), env.runtimeDB, "public", mustRequested(t, "gone"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
-			return EndMembers(ctx, q, "public", tenant)
+		if err := Retire(context.Background(), env.runtimeDB, "stego", mustRequested(t, "gone"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+			return EndMembers(ctx, q, "stego", tenant)
 		}}); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_invitations WHERE tenant_id = 'gone'") + env.count(t, "SELECT count(*) FROM stego_member_roles WHERE tenant_id = 'gone'"); n != 0 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_invitations WHERE tenant_id = 'gone'") + env.count(t, "SELECT count(*) FROM stego.stego_member_roles WHERE tenant_id = 'gone'"); n != 0 {
 			t.Errorf("the retired tenant keeps %d roles and invitations", n)
 		}
 		for _, secret := range []string{"unknown", "", "ended", "withdrawn", "undeclared", "retired"} {
@@ -169,7 +169,7 @@ func TestInvitation(t *testing.T) {
 			t.Errorf("the members are %q", got)
 		}
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			_, err := Withdraw(ctx, q, "public", tenant, uuid.NewString())
+			_, err := Withdraw(ctx, q, "stego", tenant, uuid.NewString())
 			return err
 		}); !errors.Is(err, ErrNoInvitation) {
 			t.Errorf("the withdrawal of an unknown invitation gave %v", err)
@@ -210,28 +210,28 @@ func TestInvitation(t *testing.T) {
 		if _, err := env.accept(t, "user:b", "s", 1); !errors.Is(err, ErrTenantFull) {
 			t.Errorf("a full tenant gave %v, want ErrTenantFull", err)
 		}
-		adminExec(t, env.ownerDB, "INSERT INTO stego_tenants (tenant_id) SELECT 'x' || n FROM generate_series(1, 100) AS n")
-		adminExec(t, env.ownerDB, "INSERT INTO stego_members (person, tenant_id) SELECT 'user:b', 'x' || n FROM generate_series(1, 100) AS n")
+		adminExec(t, env.ownerDB, "INSERT INTO stego.stego_tenants (tenant_id) SELECT 'x' || n FROM generate_series(1, 100) AS n")
+		adminExec(t, env.ownerDB, "INSERT INTO stego.stego_members (person, tenant_id) SELECT 'user:b', 'x' || n FROM generate_series(1, 100) AS n")
 		if _, err := env.accept(t, "user:b", "s", 100); !errors.Is(err, ErrMemberLimit) {
 			t.Errorf("a person with 100 tenants gave %v, want ErrMemberLimit", err)
 		}
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			open, err := OpenInvitations(ctx, q, "public", tenant)
+			open, err := OpenInvitations(ctx, q, "stego", tenant)
 			if err != nil || len(open) != 1 || open[0].ID != id || open[0].Inviter != "user:a" || !slices.Equal(open[0].Roles, []string{"editor"}) {
 				t.Errorf("the open invitations are %+v, %v, want the one", open, err)
 			}
-			if state, roles, err := InvitationState(ctx, q, "public", tenant, id); err != nil || state != InvitationOpen || !slices.Equal(roles, []string{"editor"}) {
+			if state, roles, err := InvitationState(ctx, q, "stego", tenant, id); err != nil || state != InvitationOpen || !slices.Equal(roles, []string{"editor"}) {
 				t.Errorf("the invitation is %q with %v, %v", state, roles, err)
 			}
-			_, err = Invite(ctx, q, "public", tenant, NewInvitation{ID: uuid.NewString(), Digest: sha256.Sum256([]byte("s2")), Roles: []string{"editor"}, Inviter: "user:a", Life: time.Hour, MaxOpen: 1})
+			_, err = Invite(ctx, q, "stego", tenant, NewInvitation{ID: uuid.NewString(), Digest: sha256.Sum256([]byte("s2")), Roles: []string{"editor"}, Inviter: "user:a", Life: time.Hour, MaxOpen: 1})
 			return err
 		}); !errors.Is(err, ErrInvitationLimit) {
 			t.Errorf("a second open invitation gave %v, want ErrInvitationLimit", err)
 		}
 		// An invitation that ended leaves its place, and a person of another tenant can make none.
-		adminExec(t, env.ownerDB, "UPDATE stego_invitations SET expires_at = now()")
+		adminExec(t, env.ownerDB, "UPDATE stego.stego_invitations SET expires_at = now()")
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			_, err := Invite(ctx, q, "public", tenant, NewInvitation{ID: uuid.NewString(), Digest: sha256.Sum256([]byte("s3")), Roles: []string{"editor"}, Inviter: "user:a", Life: time.Hour, MaxOpen: 1})
+			_, err := Invite(ctx, q, "stego", tenant, NewInvitation{ID: uuid.NewString(), Digest: sha256.Sum256([]byte("s3")), Roles: []string{"editor"}, Inviter: "user:a", Life: time.Hour, MaxOpen: 1})
 			return err
 		}); err != nil {
 			t.Errorf("after the end of the first the second gave %v", err)
@@ -244,7 +244,7 @@ func TestInvitation(t *testing.T) {
 		} {
 			bad.ID, bad.Digest = uuid.NewString(), sha256.Sum256([]byte(name))
 			if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-				_, err := Invite(ctx, q, "public", tenant, bad)
+				_, err := Invite(ctx, q, "stego", tenant, bad)
 				return err
 			}); err == nil {
 				t.Errorf("an invitation with %s was made", name)
@@ -284,9 +284,9 @@ func TestMemberRoles(t *testing.T) {
 		env.admins(t, "t1", "user:a")
 		env.admins(t, "t2", "user:b")
 		invitation := env.invite(t, "t2", "user:b", "s", "editor")
-		for _, statement := range []string{"SELECT 1 FROM stego_member_roles", "SELECT 1 FROM stego_invitations", "DELETE FROM stego_member_roles",
-			"INSERT INTO stego_member_roles VALUES ('t1', 'user:a', 'editor')", "UPDATE stego_invitations SET withdrawn_at = NULL",
-			"SELECT stego_drop_member('t1', 'user:a')", "SELECT stego_end_invitations('t2', 'user:b')", "SELECT stego_add_member('user:z', 't1')"} {
+		for _, statement := range []string{"SELECT 1 FROM stego.stego_member_roles", "SELECT 1 FROM stego.stego_invitations", "DELETE FROM stego.stego_member_roles",
+			"INSERT INTO stego.stego_member_roles VALUES ('t1', 'user:a', 'editor')", "UPDATE stego.stego_invitations SET withdrawn_at = NULL",
+			"SELECT stego.stego_drop_member('t1', 'user:a')", "SELECT stego.stego_end_invitations('t2', 'user:b')", "SELECT stego.stego_add_member('user:z', 't1')"} {
 			if _, err := env.runtimeDB.ExecContext(ctx, statement); err == nil || !strings.Contains(err.Error(), "permission denied") {
 				t.Errorf("%s gave %v, want permission denied", statement, err)
 			}
@@ -294,14 +294,14 @@ func TestMemberRoles(t *testing.T) {
 		other := mustRequested(t, "t2")
 		for name, hook := range map[string]Hook{
 			"SetRoles": func(ctx context.Context, q Querier, _ Tenant) error {
-				return SetRoles(ctx, q, "public", other, "user:b", []string{"admin", "editor"})
+				return SetRoles(ctx, q, "stego", other, "user:b", []string{"admin", "editor"})
 			},
 			"Withdraw": func(ctx context.Context, q Querier, _ Tenant) error {
-				_, err := Withdraw(ctx, q, "public", other, invitation)
+				_, err := Withdraw(ctx, q, "stego", other, invitation)
 				return err
 			},
 			"InvitationState": func(ctx context.Context, q Querier, _ Tenant) error {
-				_, _, err := InvitationState(ctx, q, "public", other, invitation)
+				_, _, err := InvitationState(ctx, q, "stego", other, invitation)
 				return err
 			},
 		} {
@@ -310,9 +310,9 @@ func TestMemberRoles(t *testing.T) {
 			}
 		}
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, _ Tenant) error {
-			roles, err := RolesOf(ctx, q, "public", other, "user:b")
-			members, _, err2 := MembersOf(ctx, q, "public", other, "", 10)
-			open, err3 := OpenInvitations(ctx, q, "public", other)
+			roles, err := RolesOf(ctx, q, "stego", other, "user:b")
+			members, _, err2 := MembersOf(ctx, q, "stego", other, "", 10)
+			open, err3 := OpenInvitations(ctx, q, "stego", other)
 			if len(roles)+len(members)+len(open) != 0 {
 				t.Errorf("a transaction of t1 read %v, %v and %v of t2", roles, members, open)
 			}
@@ -378,8 +378,8 @@ func TestMemberRoles(t *testing.T) {
 				for n := range 10 {
 					persons = append(persons, fmt.Sprintf("user:p%d", (i+n)%10))
 				}
-				if err := ChangeAdmins(ctx, env.runtimeDB, "public", mustRequested(t, []string{"t1", "t2"}[i%2]), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
-					_, err := SetAdmins(ctx, q, "public", tenant, persons)
+				if err := ChangeAdmins(ctx, env.runtimeDB, "stego", mustRequested(t, []string{"t1", "t2"}[i%2]), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+					_, err := SetAdmins(ctx, q, "stego", tenant, persons)
 					return err
 				}}); err != nil {
 					t.Error(err)
@@ -397,16 +397,16 @@ func TestMemberRoles(t *testing.T) {
 		}
 		// Byte order, whatever the collation of the database is: B comes before a.
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			first, more, err := MembersOf(ctx, q, "public", tenant, "", 1)
+			first, more, err := MembersOf(ctx, q, "stego", tenant, "", 1)
 			if err != nil || !more || len(first) != 1 || first[0].Person != "user:B" || !slices.Equal(first[0].Roles, []string{"editor", "manager"}) || first[0].Way != ByInvitation || first[0].Source != invitation {
 				t.Errorf("the first page is %+v, %t, %v", first, more, err)
 			}
-			second, more, err := MembersOf(ctx, q, "public", tenant, "user:B", 1)
+			second, more, err := MembersOf(ctx, q, "stego", tenant, "user:B", 1)
 			if err != nil || more || len(second) != 1 || second[0].Person != "user:a" || second[0].Way != "" || time.Since(second[0].AddedAt) > time.Hour {
 				t.Errorf("the second page is %+v, %t, %v", second, more, err)
 			}
 			for _, limit := range []int{0, MaxMemberPage + 1} {
-				if _, _, err := MembersOf(ctx, q, "public", tenant, "", limit); err == nil {
+				if _, _, err := MembersOf(ctx, q, "stego", tenant, "", limit); err == nil {
 					t.Errorf("a page of %d was read", limit)
 				}
 			}
@@ -440,7 +440,7 @@ func TestMemberRoles(t *testing.T) {
 			t.Errorf("after the text the roles are ready: %t, %v", ready, err)
 		}
 		for _, role := range []string{"", "Admin", "a'b", "a b", strings.Repeat("a", 65)} {
-			if _, err := MemberRolesMigration("public", env.runtime, role); err == nil {
+			if _, err := MemberRolesMigration("stego", env.runtime, role); err == nil {
 				t.Errorf("the admin role %q was taken", role)
 			}
 		}

@@ -138,7 +138,7 @@ func newLockedReads(t *testing.T) *lockedReads {
 			e.rt.recorder = record
 			return err
 		}
-		before := e.count(`SELECT coalesce(max(seq), 0) FROM audit_event`)
+		before := e.count(`SELECT coalesce(max(seq), 0) FROM stego.audit_event`)
 		r := httptest.NewRequest(http.MethodPost, "/orders/o7/cancel", strings.NewReader(`{"order_id":"o7"}`))
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
@@ -150,7 +150,7 @@ func newLockedReads(t *testing.T) *lockedReads {
 		// The seconds of Retry-After are random for each answer, so only its presence is compared.
 		a.answer = fmt.Sprintf("%d Retry-After:%t %s", w.Code, w.Header().Get("Retry-After") != "", w.Body)
 		if err := e.admin.QueryRowContext(e.ctx, `SELECT coalesce(string_agg(concat_ws(' ', tenant_id, action, outcome, error_code, resource_type, resource_id), '; ' ORDER BY seq), '')
- FROM audit_event WHERE seq > $1`, before).Scan(&a.audit); err != nil {
+ FROM stego.audit_event WHERE seq > $1`, before).Scan(&a.audit); err != nil {
 			t.Fatal(err)
 		}
 		return a

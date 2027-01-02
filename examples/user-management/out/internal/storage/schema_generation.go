@@ -90,7 +90,8 @@ func AppliedMigrations(ctx context.Context, db Database) ([]string, error) {
 	return versions, nil
 }
 
-// BootstrapSchema initializes only an empty database. All callback statements
+// BootstrapSchema initializes only an empty database. The empty schema stego of
+// the runtime may be there, which the migration job makes first. All callback statements
 // must use the supplied transaction and must not commit it. A complete marker
 // and the schema commit together. A retry does not repeat a completed callback.
 func BootstrapSchema(ctx context.Context, db Database, initialize func(context.Context, *sql.Tx) error) error {
@@ -115,10 +116,10 @@ func BootstrapSchema(ctx context.Context, db Database, initialize func(context.C
 			return nil
 		}
 		var empty bool
-		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname NOT LIKE 'pg\_%' ESCAPE '\')
-   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public')
-   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public')
-   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public')`).Scan(&empty)
+		err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname NOT IN ('public','stego','information_schema') AND nspname NOT LIKE 'pg\_%' ESCAPE '\')
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname IN ('public','stego'))
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname IN ('public','stego'))
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname IN ('public','stego'))`).Scan(&empty)
 		if err != nil || !empty {
 			return ErrSchemaGeneration
 		}

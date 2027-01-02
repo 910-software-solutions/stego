@@ -129,7 +129,7 @@ func (g *grantsFixture) tuples(t *testing.T) []string {
 // person gives the account of the person sub of issuer, which it makes when the job made none.
 func (g *grantsFixture) person(t *testing.T, issuer, sub string) (id string) {
 	t.Helper()
-	if err := g.admin.QueryRow("SELECT public.stego_ensure_account($1, $2)", issuer, sub).Scan(&id); err != nil {
+	if err := g.admin.QueryRow("SELECT stego.stego_ensure_account($1, $2)", issuer, sub).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -221,7 +221,7 @@ func TestProvisioningGrants(t *testing.T) {
 	t.Run("ST-SUP-RP14-LC15-T07 The job makes the account of each person of a list who has none, once, and one account with two sign-ins gets one grant", func(t *testing.T) {
 		count := func() (n int) {
 			t.Helper()
-			if err := g.admin.QueryRow("SELECT count(*) FROM public.stego_sign_ins WHERE subject = 'newcomer'").Scan(&n); err != nil {
+			if err := g.admin.QueryRow("SELECT count(*) FROM stego.stego_sign_ins WHERE subject = 'newcomer'").Scan(&n); err != nil {
 				t.Fatal(err)
 			}
 			return n
@@ -235,8 +235,8 @@ func TestProvisioningGrants(t *testing.T) {
 			}
 		}
 		want(t, tuple("operator", issuer, "newcomer"))
-		if _, err := g.admin.Exec(`INSERT INTO public.stego_sign_ins (issuer, subject, sign_in_id, account_id)
-			SELECT 'https://next.example', subject, gen_random_uuid(), account_id FROM public.stego_sign_ins WHERE subject = 'newcomer'`); err != nil {
+		if _, err := g.admin.Exec(`INSERT INTO stego.stego_sign_ins (issuer, subject, sign_in_id, account_id)
+			SELECT 'https://next.example', subject, gen_random_uuid(), account_id FROM stego.stego_sign_ins WHERE subject = 'newcomer'`); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv(OperatorsSetting, `[{"subject":"newcomer"},{"subject":"newcomer","issuer":"https://next.example"}]`)
@@ -263,11 +263,11 @@ func TestProvisioningGrants(t *testing.T) {
 		}
 		to := g.person(t, issuer, "the account that stays")
 		g.person(t, issuer, "leaver")
-		exec("INSERT INTO public.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in) SELECT 'detached', account_id, sign_in_id, issuer, sha256(convert_to(issuer, 'UTF8') || '\\x00'::bytea || convert_to(subject, 'UTF8')) FROM public.stego_sign_ins WHERE subject = 'leaver'")
-		exec("DELETE FROM public.stego_sign_ins WHERE subject = 'leaver'")
-		moves := &firstWrite{ClientConnInterface: g.conn, act: func() { exec("UPDATE public.stego_sign_ins SET account_id = $1 WHERE subject = 'mover'", to) }}
+		exec("INSERT INTO stego.stego_sign_in_changes (change, account_id, sign_in_id, issuer, sign_in) SELECT 'detached', account_id, sign_in_id, issuer, sha256(convert_to(issuer, 'UTF8') || '\\x00'::bytea || convert_to(subject, 'UTF8')) FROM stego.stego_sign_ins WHERE subject = 'leaver'")
+		exec("DELETE FROM stego.stego_sign_ins WHERE subject = 'leaver'")
+		moves := &firstWrite{ClientConnInterface: g.conn, act: func() { exec("UPDATE stego.stego_sign_ins SET account_id = $1 WHERE subject = 'mover'", to) }}
 		text := logged(func() {
-			if err := grants.apply(context.Background(), moves, conn, g.migration(nil).OwnerRole, "public"); err != nil {
+			if err := grants.apply(context.Background(), moves, conn, g.migration(nil).OwnerRole, "stego"); err != nil {
 				t.Error(err)
 			}
 		})
@@ -286,10 +286,10 @@ func TestProvisioningGrants(t *testing.T) {
 			t.Errorf("the lines of the job are %s", text)
 		}
 		// A recovery that ended the sign-in gives the same line.
-		exec("UPDATE public.stego_sign_in_changes SET change = 'ended' WHERE change = 'detached'")
-		exec("DELETE FROM public.stego_sign_ins WHERE subject = 'leaver'")
+		exec("UPDATE stego.stego_sign_in_changes SET change = 'ended' WHERE change = 'detached'")
+		exec("DELETE FROM stego.stego_sign_ins WHERE subject = 'leaver'")
 		text = logged(func() {
-			if err := grants.apply(context.Background(), g.conn, conn, g.migration(nil).OwnerRole, "public"); err != nil {
+			if err := grants.apply(context.Background(), g.conn, conn, g.migration(nil).OwnerRole, "stego"); err != nil {
 				t.Error(err)
 			}
 		})

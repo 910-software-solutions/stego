@@ -195,7 +195,7 @@ func TestRevocationLimitAnswers(t *testing.T) {
 		if _, err := rpc(ctx, mustStruct(t, map[string]any{"order_id": "lim2"})); status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "revocation_pending" {
 			t.Fatalf("a gRPC amend over the limit gave %v, want Unavailable revocation_pending", err)
 		}
-		if r.count(`SELECT count(*) FROM audit_event WHERE action = 'amend'`) != 0 {
+		if r.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'amend'`) != 0 {
 			t.Fatal("an amend over the limit ran")
 		}
 		// A call with no Authz-Revocation-After is no wait and is answered as before: the grants do not exist yet.

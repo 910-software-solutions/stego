@@ -101,7 +101,7 @@ func form(s string) string {
 }
 
 // Trigger is one trigger as the catalog holds it: its relation and name, the function it runs (a regprocedure,
-// such as 'public.f()'), its pg_trigger.tgtype, and for a constraint trigger that is deferrable and initially
+// such as 'stego.f()'), its pg_trigger.tgtype, and for a constraint trigger that is deferrable and initially
 // deferred, Deferred. It is enabled, with no argument, no column list and no WHEN condition.
 type Trigger struct {
 	Relation, Name, Function string

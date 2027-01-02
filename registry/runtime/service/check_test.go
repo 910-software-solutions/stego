@@ -136,7 +136,7 @@ func TestCheck(t *testing.T) {
 			"parts with no grant":                {func(c *CheckConfig) { c.Parts.Grants = nil }, start, "declaration.parts", "service", "GRANT"},
 			"a table of the runtime as an entity": {func(c *CheckConfig) {
 				table := ordersManifest().Tables[0]
-				table.Schema, table.Name, table.TenantKey = "public", "authz_floor", nil
+				table.Schema, table.Name, table.TenantKey = "stego", "authz_floor", nil
 				c.Migration.Parts.Schema.Tables = append(c.Migration.Parts.Schema.Tables, table)
 			}, "migrate.settings", "declaration.schema_manifest", "tables", "authz_floor"},
 			"a seal change that is no change ID": {func(c *CheckConfig) { c.Migration.SealLeases = []string{"Not An ID"} }, "migrate.settings", "declaration.migration", "seal_changes", "kebab"},

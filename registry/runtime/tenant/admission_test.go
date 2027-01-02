@@ -26,7 +26,7 @@ func admission(who string) Admission {
 
 func (e *pgEnv) admit(t *testing.T, id string, a Admission) (already bool, err error) {
 	err = e.change(t, id, func(ctx context.Context, q Querier, tenant Tenant) (err error) {
-		already, err = Admit(ctx, q, "public", tenant, a)
+		already, err = Admit(ctx, q, "stego", tenant, a)
 		return err
 	})
 	return already, err
@@ -36,10 +36,10 @@ func (e *pgEnv) admit(t *testing.T, id string, a Admission) (already bool, err e
 func (e *pgEnv) remove(t *testing.T, id, who string) {
 	t.Helper()
 	if err := e.change(t, id, func(ctx context.Context, q Querier, tenant Tenant) error {
-		if err := Block(ctx, q, "public", tenant, who); err != nil {
+		if err := Block(ctx, q, "stego", tenant, who); err != nil {
 			return err
 		}
-		return SetRoles(ctx, q, "public", tenant, who, nil)
+		return SetRoles(ctx, q, "stego", tenant, who, nil)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -81,10 +81,10 @@ func TestAdmission(t *testing.T) {
 		if got := env.listed(t, "t1"); got != "user:a=admin user:b=editor" {
 			t.Errorf("a second way left %q", got)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_joins WHERE tenant_id = 't1' AND person = 'user:b' AND way = 'domain' AND source_id = '"+by.Source+"' AND sign_in_id = '"+by.SignIn+"'"); n != 1 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_joins WHERE tenant_id = 't1' AND person = 'user:b' AND way = 'domain' AND source_id = '"+by.Source+"' AND sign_in_id = '"+by.SignIn+"'"); n != 1 {
 			t.Error("the membership does not hold its way and its sign-in")
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_joins"); n != 1 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_joins"); n != 1 {
 			t.Errorf("%d rows of ways, want one", n)
 		}
 	})
@@ -127,7 +127,7 @@ func TestAdmission(t *testing.T) {
 		if _, err := env.accept(t, "user:b", "new", 100); err != nil {
 			t.Fatalf("an invitation after the removal gave %v", err)
 		}
-		if got := env.listed(t, "t1"); got != "user:a=admin user:b=manager user:c=editor" || env.count(t, "SELECT count(*) FROM stego_join_blocks") != 0 {
+		if got := env.listed(t, "t1"); got != "user:a=admin user:b=manager user:c=editor" || env.count(t, "SELECT count(*) FROM stego.stego_join_blocks") != 0 {
 			t.Errorf("the members are %q, and the block stays", got)
 		}
 		// Who left by their own act comes back, and so does whom the operator names.
@@ -138,10 +138,10 @@ func TestAdmission(t *testing.T) {
 			t.Errorf("a person who left gave %v", err)
 		}
 		env.remove(t, "t1", "user:c")
-		if err := ChangeAdmins(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
-			_, err := SetAdmins(ctx, q, "public", tenant, []string{"user:a", "user:c"})
+		if err := ChangeAdmins(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+			_, err := SetAdmins(ctx, q, "stego", tenant, []string{"user:a", "user:c"})
 			return err
-		}}); err != nil || env.count(t, "SELECT count(*) FROM stego_join_blocks") != 0 {
+		}}); err != nil || env.count(t, "SELECT count(*) FROM stego.stego_join_blocks") != 0 {
 			t.Errorf("the operator gave %v, or left the block", err)
 		}
 	})
@@ -157,7 +157,7 @@ func TestAdmission(t *testing.T) {
 		env.remove(t, "t1", b)
 		for signIn, accounts := range map[string][2]any{"taken off": {account("b"), nil}, "moved": {account("c"), account("b")}, "of another": {account("d"), nil}} {
 			digest := sha256.Sum256([]byte(signIn))
-			if _, err := env.ownerDB.Exec("INSERT INTO public.stego_sign_in_changes (account_id, from_account, sign_in) VALUES ($1, $2, $3)", accounts[0], accounts[1], digest[:]); err != nil {
+			if _, err := env.ownerDB.Exec("INSERT INTO stego.stego_sign_in_changes (account_id, from_account, sign_in) VALUES ($1, $2, $3)", accounts[0], accounts[1], digest[:]); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -173,7 +173,7 @@ func TestAdmission(t *testing.T) {
 		// A later invitation admits them, and ends the block of the account that they had.
 		invited := by(c, "moved")
 		invited.Way, invited.Source = ByInvitation, env.invite(t, "t1", "user:a", "new", "manager")
-		if _, err := env.admit(t, "t1", invited); err != nil || env.count(t, "SELECT count(*) FROM stego_join_blocks") != 0 {
+		if _, err := env.admit(t, "t1", invited); err != nil || env.count(t, "SELECT count(*) FROM stego.stego_join_blocks") != 0 {
 			t.Errorf("an invitation after the removal gave %v, or left the block", err)
 		}
 	})
@@ -184,7 +184,7 @@ func TestAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 		env.admins(t, "t1", "user:a")
-		if got := env.listed(t, "t1"); got != "user:a=admin user:c=editor" || env.count(t, "SELECT count(*) FROM stego_join_blocks") != 1 {
+		if got := env.listed(t, "t1"); got != "user:a=admin user:c=editor" || env.count(t, "SELECT count(*) FROM stego.stego_join_blocks") != 1 {
 			t.Fatalf("the members are %q", got)
 		}
 		if _, err := env.admit(t, "t1", admission("user:b")); !errors.Is(err, ErrBlocked) {
@@ -203,8 +203,8 @@ func TestAdmission(t *testing.T) {
 		if _, err := env.admit(t, "t1", full); !errors.Is(err, ErrTenantFull) {
 			t.Errorf("a full tenant gave %v", err)
 		}
-		adminExec(t, env.ownerDB, "INSERT INTO stego_tenants (tenant_id) SELECT 'x' || n FROM generate_series(1, 100) AS n")
-		adminExec(t, env.ownerDB, "INSERT INTO stego_members (person, tenant_id) SELECT 'user:b', 'x' || n FROM generate_series(1, 100) AS n")
+		adminExec(t, env.ownerDB, "INSERT INTO stego.stego_tenants (tenant_id) SELECT 'x' || n FROM generate_series(1, 100) AS n")
+		adminExec(t, env.ownerDB, "INSERT INTO stego.stego_members (person, tenant_id) SELECT 'user:b', 'x' || n FROM generate_series(1, 100) AS n")
 		if _, err := env.admit(t, "t1", admission("user:b")); !errors.Is(err, ErrMemberLimit) {
 			t.Errorf("a person with 100 tenants gave %v", err)
 		}
@@ -231,12 +231,12 @@ func TestAdmission(t *testing.T) {
 		}
 		other := mustRequested(t, "x1")
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, _ Tenant) error {
-			_, err := Admit(ctx, q, "public", other, admission("user:c"))
+			_, err := Admit(ctx, q, "stego", other, admission("user:c"))
 			return err
 		}); err == nil {
 			t.Error("an admission served a tenant that is not the one of the transaction")
 		}
-		if got := env.listed(t, "t1"); got != "user:a=admin" || env.count(t, "SELECT count(*) FROM stego_joins") != 0 {
+		if got := env.listed(t, "t1"); got != "user:a=admin" || env.count(t, "SELECT count(*) FROM stego.stego_joins") != 0 {
 			t.Errorf("the refused admissions left %q", got)
 		}
 	})
@@ -249,15 +249,15 @@ func TestAdmission(t *testing.T) {
 			}
 		}
 		env.remove(t, "t1", "user:c")
-		for _, statement := range []string{"SELECT 1 FROM stego_joins", "SELECT 1 FROM stego_join_blocks", "DELETE FROM stego_join_blocks",
-			"UPDATE stego_joins SET way = 'invitation'"} {
+		for _, statement := range []string{"SELECT 1 FROM stego.stego_joins", "SELECT 1 FROM stego.stego_join_blocks", "DELETE FROM stego.stego_join_blocks",
+			"UPDATE stego.stego_joins SET way = 'invitation'"} {
 			if _, err := env.runtimeDB.ExecContext(ctx, statement); err == nil || !strings.Contains(err.Error(), "permission denied") {
 				t.Errorf("%s gave %v, want permission denied", statement, err)
 			}
 		}
 		var members []MemberRow
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) (err error) {
-			members, _, err = MembersOf(ctx, q, "public", tenant, "", 10)
+			members, _, err = MembersOf(ctx, q, "stego", tenant, "", 10)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -269,22 +269,22 @@ func TestAdmission(t *testing.T) {
 		if want := []string{"user:a  ", "user:b domain " + admission("user:b").Source}; !slices.Equal(ways, want) {
 			t.Errorf("the ways are %q, want %q", ways, want)
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
-			return EndMembers(ctx, q, "public", tenant)
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error {
+			return EndMembers(ctx, q, "stego", tenant)
 		}}); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.count(t, "SELECT count(*) FROM stego_joins") + env.count(t, "SELECT count(*) FROM stego_join_blocks"); n != 0 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_joins") + env.count(t, "SELECT count(*) FROM stego.stego_join_blocks"); n != 0 {
 			t.Errorf("the retired tenant keeps %d rows", n)
 		}
 		// A release before the directories made the table with no by_directory, which the change of the admins writes now.
-		adminExec(t, env.ownerDB, "ALTER TABLE stego_join_blocks DROP COLUMN by_directory")
+		adminExec(t, env.ownerDB, "ALTER TABLE stego.stego_join_blocks DROP COLUMN by_directory")
 		for range 2 {
 			env.addRoles(t)
 		}
 		env.admins(t, "t2", "user:a")
 		env.admins(t, "t2", "user:b")
-		if n := env.count(t, "SELECT count(*) FROM stego_join_blocks WHERE person = 'user:a' AND NOT by_directory"); n != 1 {
+		if n := env.count(t, "SELECT count(*) FROM stego.stego_join_blocks WHERE person = 'user:a' AND NOT by_directory"); n != 1 {
 			t.Errorf("the blocks of the older table hold %d rows of the admin whom the operator took out, want 1", n)
 		}
 	})

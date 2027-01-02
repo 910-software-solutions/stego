@@ -1440,7 +1440,7 @@ func renderEntity(w *writer, e *entity, tenantKey string) {
 	}
 	if len(e.decl.Shares) > 0 {
 		// Each delete of a row ends its shares and its open invitations (ST-SUP-RP04-LC23).
-		w.f("\tEndShares: %q,\n", fmt.Sprintf("SELECT * FROM \"public\".stego_end_shares_of($1, '%s', $2)", e.decl.Name))
+		w.f("\tEndShares: %q,\n", fmt.Sprintf("SELECT * FROM \"stego\".stego_end_shares_of($1, '%s', $2)", e.decl.Name))
 	}
 	renderFiles(w, e)
 	w.f("\tSelect: %q,\n\tSelectForUpdate: %q,\n\tSelectForDelete: %q,\n", selectRow, forUpdate, forDelete)

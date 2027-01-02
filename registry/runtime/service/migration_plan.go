@@ -9,6 +9,7 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/audit/auditsink"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
@@ -53,7 +54,7 @@ func (m Migration) plan() (migrationPlan, error) {
 			return refuse("worker_leases", fmt.Errorf("the worker lease %q is not a worker name in lower kebab case", name))
 		}
 	}
-	keys, err := idempotency.MigrationWithConsumers(m.PurgeRole, m.RuntimeRole, consumerRoles(m.Parts, m.WorkerRole))
+	keys, err := idempotency.MigrationWithConsumers(idempotency.KeySchema, m.PurgeRole, m.RuntimeRole, consumerRoles(m.Parts, m.WorkerRole))
 	if err != nil {
 		return refuse("idempotency_keys", err)
 	}
@@ -67,7 +68,7 @@ func (m Migration) plan() (migrationPlan, error) {
 	}
 	plan := migrationPlan{tenants: m.TenantSchema}
 	if plan.tenants == "" {
-		plan.tenants = "public"
+		plan.tenants = runtimeschema.Schema
 	}
 	if plan.tenantList, err = tenant.Migration(plan.tenants, m.RuntimeRole); err != nil {
 		return refuse("tenant_list", err)

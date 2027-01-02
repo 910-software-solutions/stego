@@ -128,7 +128,7 @@ func newDoorFixture(t *testing.T, l Limits, setting *string) *doorFixture {
 	f.svc = &Service{verifier: verifier, parts: Parts{SubjectType: "user"}, tenants: gateFixture(t), door: newDoor(applied, f.recorder, "user", "https://api.example/errors/", f.accounts)}
 	db := sql.OpenDB(twoTenants{})
 	t.Cleanup(func() { _ = db.Close() })
-	if f.svc.tenants.members, err = tenant.NewMembers(db, "public", time.Second); err != nil {
+	if f.svc.tenants.members, err = tenant.NewMembers(db, "stego", time.Second); err != nil {
 		t.Fatal(err)
 	}
 	for _, pattern := range []string{"GET /api/v1/orders", "POST /api/v1/orders", "POST /api/v1/campaigns", "GET /api/v1/free", "POST /api/v1/stego/tenants"} {
@@ -535,12 +535,12 @@ func TestDoorWithDatabase(t *testing.T) {
 	if err := Migrate(context.Background(), MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, f.migration(nil)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')`); err != nil {
+	if _, err := f.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')`); err != nil {
 		t.Fatal(err)
 	}
 	fixAccounts(t, f.admin)
 	newAccount(t, f.admin, "u-7")
-	if _, err := f.admin.Exec(`INSERT INTO public.stego_members (person, tenant_id) VALUES ($1, 't1')`, personOf(t, "u-7")); err != nil {
+	if _, err := f.admin.Exec(`INSERT INTO stego.stego_members (person, tenant_id) VALUES ($1, 't1')`, personOf(t, "u-7")); err != nil {
 		t.Fatal(err)
 	}
 	relate(t, f, endpoint, key, "service", "todo-svc", "operator", personOf(t, "u-7"))
@@ -607,7 +607,7 @@ func TestDoorWithDatabase(t *testing.T) {
 	}
 	rows := func() string {
 		var keys, audits int
-		if err := f.admin.QueryRow(`SELECT (SELECT count(*) FROM public.idempotency_keys), (SELECT count(*) FROM public.audit_event)`).Scan(&keys, &audits); err != nil {
+		if err := f.admin.QueryRow(`SELECT (SELECT count(*) FROM stego.idempotency_keys), (SELECT count(*) FROM stego.audit_event)`).Scan(&keys, &audits); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("%d keys and %d audit rows", keys, audits)

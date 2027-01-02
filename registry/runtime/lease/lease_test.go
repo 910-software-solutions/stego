@@ -132,7 +132,7 @@ func openDatabase(t *testing.T) *database {
 	config.Tracer = rec
 	d := &database{db: stdlib.OpenDB(*config), other: stdlib.OpenDB(*plain), rec: rec, dsn: dsn}
 	t.Cleanup(func() { _ = d.db.Close(); _ = d.other.Close() })
-	for _, ddl := range []string{LeasesTable, "CREATE SCHEMA stego_schema", BackfillsTable, BackfillFunctions} {
+	for _, ddl := range []string{pgtest.RuntimeSchema(), LeasesTable, "CREATE SCHEMA stego_schema", BackfillsTable, BackfillFunctions} {
 		if _, err := d.other.ExecContext(ctx, ddl); err != nil {
 			t.Fatal(err)
 		}
@@ -150,7 +150,7 @@ func (d *database) exec(t *testing.T, query string, args ...any) {
 // leaseRow reads the lease row from the second session.
 func (d *database) leaseRow(t *testing.T, name string) (holder string, token int64, expires time.Time) {
 	t.Helper()
-	err := d.other.QueryRowContext(context.Background(), "SELECT holder, token, CASE WHEN isfinite(expires_at) THEN expires_at ELSE 'epoch' END FROM leases WHERE name=$1", name).Scan(&holder, &token, &expires)
+	err := d.other.QueryRowContext(context.Background(), "SELECT holder, token, CASE WHEN isfinite(expires_at) THEN expires_at ELSE 'epoch' END FROM stego.leases WHERE name=$1", name).Scan(&holder, &token, &expires)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func (d *database) leaseRow(t *testing.T, name string) (holder string, token int
 // expire moves expires_at of the lease into the past from the second session, as the database clock would.
 func (d *database) expire(t *testing.T, name string) {
 	t.Helper()
-	d.exec(t, "UPDATE leases SET expires_at=now()-interval '1 second' WHERE name=$1", name)
+	d.exec(t, "UPDATE stego.leases SET expires_at=now()-interval '1 second' WHERE name=$1", name)
 }
 
 // fakeClock is a process clock that moves only when the test advances it.
@@ -279,8 +279,8 @@ func TestLeaseIsOneRow(t *testing.T) {
 		if err := h.Renew(ctx); err != nil {
 			t.Fatal(err)
 		}
-		wantAcquire := "UPDATE public.leases SET holder=$1, expires_at=pg_catalog.now() OPERATOR(pg_catalog.+) ttl, token=token OPERATOR(pg_catalog.+) 1 WHERE name OPERATOR(pg_catalog.=) $2 AND (holder OPERATOR(pg_catalog.=) $1 OR expires_at OPERATOR(pg_catalog.<) pg_catalog.now()) RETURNING token"
-		wantRenew := "UPDATE public.leases SET expires_at=pg_catalog.now() OPERATOR(pg_catalog.+) ttl, token=token OPERATOR(pg_catalog.+) 1 WHERE name OPERATOR(pg_catalog.=) $2 AND holder OPERATOR(pg_catalog.=) $1 AND token OPERATOR(pg_catalog.=) $3 AND expires_at OPERATOR(pg_catalog.>=) pg_catalog.now() RETURNING token"
+		wantAcquire := "UPDATE stego.leases SET holder=$1, expires_at=pg_catalog.now() OPERATOR(pg_catalog.+) ttl, token=token OPERATOR(pg_catalog.+) 1 WHERE name OPERATOR(pg_catalog.=) $2 AND (holder OPERATOR(pg_catalog.=) $1 OR expires_at OPERATOR(pg_catalog.<) pg_catalog.now()) RETURNING token"
+		wantRenew := "UPDATE stego.leases SET expires_at=pg_catalog.now() OPERATOR(pg_catalog.+) ttl, token=token OPERATOR(pg_catalog.+) 1 WHERE name OPERATOR(pg_catalog.=) $2 AND holder OPERATOR(pg_catalog.=) $1 AND token OPERATOR(pg_catalog.=) $3 AND expires_at OPERATOR(pg_catalog.>=) pg_catalog.now() RETURNING token"
 		sent := d.rec.all()
 		if len(sent) != 2 {
 			t.Fatalf("Acquire and Renew sent %d statements, want 2: %v", len(sent), sent)
@@ -687,7 +687,7 @@ func TestHolderStops(t *testing.T) {
 		d := openDatabase(t)
 		clock, h, cancelled, result := holdUntilCancel(t, d, nil)
 		_, _, expires := d.leaseRow(t, "stego.controller")
-		d.exec(t, "ALTER TABLE leases RENAME TO leases_refused")
+		d.exec(t, "ALTER TABLE stego.leases RENAME TO leases_refused")
 		failure := clock.Now().Add(h.RenewEvery())
 		clock.Advance(h.RenewEvery())
 		select {
@@ -710,7 +710,7 @@ func TestHolderStops(t *testing.T) {
 		d := openDatabase(t)
 		clock, h, cancelled, result := holdUntilCancel(t, d, nil)
 		_, _, expires := d.leaseRow(t, "stego.controller")
-		d.exec(t, "UPDATE leases SET token=token+5 WHERE name='stego.controller'")
+		d.exec(t, "UPDATE stego.leases SET token=token+5 WHERE name='stego.controller'")
 		renewAt := clock.Now().Add(h.RenewEvery())
 		clock.Advance(h.RenewEvery())
 		select {
@@ -736,7 +736,7 @@ func TestHolderStops(t *testing.T) {
 				return err
 			})
 		})
-		d.exec(t, "UPDATE leases SET token=token+5 WHERE name='stego.controller'")
+		d.exec(t, "UPDATE stego.leases SET token=token+5 WHERE name='stego.controller'")
 		clock.Advance(h.RenewEvery())
 		if err := within(t, late, "the write after the stop"); !errors.Is(err, ErrStopped) {
 			t.Fatalf("the write after the stop gave %v, want ErrStopped", err)
@@ -1013,7 +1013,7 @@ func holdReleaseAfterRenew(t *testing.T, during bool) {
 			t.Fatal(err)
 		}
 		defer func() { _ = lock.Rollback() }()
-		if _, err := lock.Exec("SELECT 1 FROM leases WHERE name='stego.controller' FOR UPDATE"); err != nil {
+		if _, err := lock.Exec("SELECT 1 FROM stego.leases WHERE name='stego.controller' FOR UPDATE"); err != nil {
 			t.Fatal(err)
 		}
 		close(gate.proceed)
@@ -1161,7 +1161,7 @@ func TestHoldLostWithContextEnd(t *testing.T) {
 		(<-clock.armed) <- clock.Now()
 		<-gate.sent
 		// Another holder takes the lease before the renew goes to the database, and ctx ends at the same time.
-		d.exec(t, "UPDATE leases SET holder='h2', token=token+1, expires_at=now()+interval '1 hour' WHERE name='stego.controller'")
+		d.exec(t, "UPDATE stego.leases SET holder='h2', token=token+1, expires_at=now()+interval '1 hour' WHERE name='stego.controller'")
 		_, taken, _ := d.leaseRow(t, "stego.controller")
 		cancel()
 		close(gate.proceed)

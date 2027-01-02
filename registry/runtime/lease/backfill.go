@@ -106,7 +106,7 @@ const BackfillsTable = `CREATE TABLE IF NOT EXISTS stego_schema.backfills (
 // backfill in the migration job, can run them, and the runtime role cannot read, lock or change a row
 // (ST-SUP-RC01-OC25; decision on finding M1 of the security review of PR #291, orchestrator under the owner's
 // delegation, 2026-11-14). The migration of a step at expand with a backfill runs it after BackfillsTable, as the
-// owner role. backfill_checkpoint is PL/pgSQL, so it reads public.leases only when it runs, and a migration can make
+// owner role. backfill_checkpoint is PL/pgSQL, so it reads stego.leases only when it runs, and a migration can make
 // it before the lease table. Each statement runs again with no error on a database that it made.
 const BackfillFunctions = `CREATE OR REPLACE FUNCTION stego_schema.backfill_read(text)
  RETURNS TABLE (last_key bytea, last_key_type text, rows_moved bigint, failed_rows bigint, duplicate_groups bigint, fill_digest text, token bigint, completed boolean)
@@ -117,7 +117,7 @@ CREATE OR REPLACE FUNCTION stego_schema.backfill_checkpoint(text, bytea, bigint,
  RETURNS bigint LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
  AS $stego_backfill$DECLARE n bigint;
 BEGIN
-  PERFORM 1 FROM public.leases l WHERE l.name = $10 AND $10 = 'stego.backfill.' || $1 AND l.holder = $11 AND l.token = $8 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
+  PERFORM 1 FROM stego.leases l WHERE l.name = $10 AND $10 = 'stego.backfill.' || $1 AND l.holder = $11 AND l.token = $8 AND l.expires_at > pg_catalog.clock_timestamp() FOR SHARE;
   IF NOT FOUND THEN
     RETURN 0;
   END IF;
@@ -952,7 +952,7 @@ func (b *Backfill) watch(ctx context.Context, held *Held) {
 // Copy is the batch of a retype at expand (ST-SUP-RC01-OC36): in the table public.Table it converts the old column
 // From into the new column To for each row after the checkpoint key whose new value is unset and whose old value is
 // set, in the order of the key. The key is (TenantColumn, id) for an owned table, a composite key of a text and a
-// uuid, and id for a shared one, a uuid key. Tenants is the qualified tenant list, such as public.stego_tenants: the
+// uuid, and id for a shared one, a uuid key. Tenants is the qualified tenant list, such as stego.stego_tenants: the
 // batch reads its schema and its name from the catalog and quotes each, so its statement names the list with its
 // schema (ST-STD-TXN-R19).
 //

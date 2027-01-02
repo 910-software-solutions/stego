@@ -242,7 +242,7 @@ func (d *downloads) ask(t *testing.T, method, tenantID, id, path string, header 
 
 func (d *downloads) reads(t *testing.T, operation string) int {
 	t.Helper()
-	return d.count(t, `SELECT count(*) FROM audit_event WHERE action = 'read' AND operation = $1`, operation)
+	return d.count(t, `SELECT count(*) FROM stego.audit_event WHERE action = 'read' AND operation = $1`, operation)
 }
 
 // person is the principal of the tokens of the test.
@@ -319,7 +319,7 @@ func TestDownload(t *testing.T) {
 			t.Errorf("%d and %d read audit rows of two downloads and a HEAD", n, checks)
 		}
 		var state string
-		if err := d.admin.QueryRow(`SELECT after::text FROM audit_event WHERE operation = 'download' AND resource_id = 'p1' LIMIT 1`).Scan(&state); err != nil {
+		if err := d.admin.QueryRow(`SELECT after::text FROM stego.audit_event WHERE operation = 'download' AND resource_id = 'p1' LIMIT 1`).Scan(&state); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Contains(state, f.ID()) || strings.Contains(state, f.SHA256()) {
@@ -416,7 +416,7 @@ func TestDownload(t *testing.T) {
 			t.Errorf("no free place gave %v, %v, %s", response, err, body)
 		}
 		release()
-		d.insert(t, "REVOKE INSERT ON "+audit.EventsTable+" FROM "+d.runtime)
+		d.insert(t, "REVOKE INSERT ON "+audit.RecordSchema+"."+audit.EventsTable+" FROM "+d.runtime)
 		response, body, err = d.ask(t, http.MethodGet, "t1", "p1", "content")
 		if err != nil || response.StatusCode != http.StatusInternalServerError || bytes.Contains(body, []byte("\xff\xd8")) {
 			t.Errorf("a refused audit row gave %v, %v, %q", response, err, body)
@@ -456,7 +456,7 @@ func TestDownload(t *testing.T) {
 					t.Errorf("%d audit rows with the operation %s, want %d", got, operation, n)
 				}
 			}
-			if all := d.count(t, `SELECT count(*) FROM audit_event`); all != want[OperationDownload]+want[OperationDownloadCheck] {
+			if all := d.count(t, `SELECT count(*) FROM stego.audit_event`); all != want[OperationDownload]+want[OperationDownloadCheck] {
 				t.Errorf("%d audit rows in all, want %d", all, want[OperationDownload]+want[OperationDownloadCheck])
 			}
 		}
@@ -469,7 +469,7 @@ func TestDownload(t *testing.T) {
 		ask(http.MethodGet, "p1", "content", http.StatusOK)
 		ask(http.MethodGet, "p1", "open", http.StatusOK)
 		rows(map[string]int{OperationDownload: 2, OperationDownloadCheck: 0})
-		if n := d.count(t, `SELECT count(*) FROM audit_event WHERE resource_type = 'photo' AND resource_id = 'p1' AND actor_id LIKE 'user:%' AND outcome = 'ok'
+		if n := d.count(t, `SELECT count(*) FROM stego.audit_event WHERE resource_type = 'photo' AND resource_id = 'p1' AND actor_id LIKE 'user:%' AND outcome = 'ok'
 			AND after::text::jsonb = '{"field_id": "content", "version": 3}'`); n != 2 {
 			t.Errorf("%d of the 2 rows name the person, the field and the version", n)
 		}
@@ -485,7 +485,7 @@ func TestDownload(t *testing.T) {
 		ask(http.MethodGet, "nowhere", "open", http.StatusNotFound)
 		rows(map[string]int{OperationDownload: 2, OperationDownloadCheck: 3})
 		// With no row there is no byte, also of a file that is not personal.
-		d.insert(t, "REVOKE INSERT ON "+audit.EventsTable+" FROM "+d.runtime)
+		d.insert(t, "REVOKE INSERT ON "+audit.RecordSchema+"."+audit.EventsTable+" FROM "+d.runtime)
 		for _, path := range []string{"content", "open"} {
 			response, body, err := d.ask(t, http.MethodGet, "t1", "p1", path)
 			if err != nil || response.StatusCode != http.StatusInternalServerError || bytes.Contains(body, []byte("\xff\xd8")) || response.Header.Get("Etag") != "" || response.Header.Get("Content-Disposition") != "" {
@@ -503,7 +503,7 @@ func TestDownload(t *testing.T) {
 			if response, body, err := d.ask(t, http.MethodGet, "t1", "p1", path); err != nil || response.StatusCode != http.StatusOK || !bytes.Equal(body, data) {
 				t.Errorf("%s gave %v, %v and %d bytes", path, response, err, len(body))
 			}
-			if n, all := d.reads(t, OperationDownload), d.count(t, `SELECT count(*) FROM audit_event`); n != i || all != i {
+			if n, all := d.reads(t, OperationDownload), d.count(t, `SELECT count(*) FROM stego.audit_event`); n != i || all != i {
 				t.Errorf("after %s there are %d downloads in %d audit rows, want %d", path, n, all, i)
 			}
 		}
@@ -691,13 +691,13 @@ func TestReadAuditPage(t *testing.T) {
 		if err := list(250); err != nil {
 			t.Fatal(err)
 		}
-		const rows, groups = `SELECT count(*) FROM audit_event WHERE operation = 'people'`, `SELECT count(DISTINCT xmin::text) FROM audit_event WHERE operation = 'people'`
+		const rows, groups = `SELECT count(*) FROM stego.audit_event WHERE operation = 'people'`, `SELECT count(DISTINCT xmin::text) FROM stego.audit_event WHERE operation = 'people'`
 		if n, tx := e.count(t, rows), e.count(t, groups); n != 250 || tx != 1 {
 			t.Errorf("a page of 250 wrote %d audit rows in %d transactions, want 250 in 1", n, tx)
 		}
 		// The insert of the 200th row fails: the page gives no result and leaves no row.
 		e.insert(t, `CREATE FUNCTION app.stop() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.resource_id = 'p-0200' THEN RAISE EXCEPTION 'stop'; END IF; RETURN NEW; END $$`)
-		e.insert(t, `CREATE TRIGGER stop BEFORE INSERT ON `+audit.EventsTable+` FOR EACH ROW EXECUTE FUNCTION app.stop()`)
+		e.insert(t, `CREATE TRIGGER stop BEFORE INSERT ON `+audit.RecordSchema+"."+audit.EventsTable+` FOR EACH ROW EXECUTE FUNCTION app.stop()`)
 		if err := list(250); err == nil {
 			t.Error("a page whose audit was not written gave a result")
 		}

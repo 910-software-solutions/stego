@@ -494,19 +494,20 @@ func (e *env) start(dsn, endpoint, spiceKey string) {
 	auditDDL, err := audit.DDL(audit.Config{RuntimeRole: roles[0], AnchorPeriod: time.Hour, RetentionMonths: 12})
 	must(t, err)
 	// The idempotency purge role of the test service, one role of the server, which the migration makes.
-	keysDDL, err := idempotency.Migration("crud_check_idempotency_purge", roles[0])
+	keysDDL, err := idempotency.Migration(idempotency.KeySchema, "crud_check_idempotency_purge", roles[0])
 	must(t, err)
 	viewersDDL, err := query.ViewersMigration(roles[0])
 	must(t, err)
 	setup := []string{
 		viewersDDL,
 		queueDDL,
+		"CREATE SCHEMA stego; GRANT USAGE ON SCHEMA stego TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		"CREATE SCHEMA authz",
 		"GRANT USAGE ON SCHEMA authz TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		authzDDL,
 		auditDDL,
 		keysDDL,
-		"GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO " + roles[0],
+		"GRANT SELECT, INSERT, UPDATE ON stego.idempotency_keys TO " + roles[0],
 		tablesSQL,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON " + strings.Join(tables, ", ") + " TO " + roles[0],
 		"GRANT " + roles[0] + " TO " + roles[1],
@@ -945,7 +946,7 @@ func maintainAudit(t *testing.T, ctx context.Context, pool *sql.DB) {
 				return err
 			}
 			defer tx.Rollback()
-			if err := tx.QueryRowContext(ctx, `SELECT step_left FROM `+audit.MaintainFunction+`()`).Scan(&more); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT step_left FROM `+audit.RecordSchema+"."+audit.MaintainFunction+`()`).Scan(&more); err != nil {
 				return err
 			}
 			return tx.Commit()
@@ -1452,14 +1453,14 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM orders WHERE id = $1::uuid`, id); n != 1 {
 			t.Errorf("%d order rows of the ID in any tenant, want 1", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'create' AND resource_type = 'order' AND resource_id = $2 AND outcome = 'ok' AND idempotency_key = $3`, a.tenant.ID(), id, key); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'create' AND resource_type = 'order' AND resource_id = $2 AND outcome = 'ok' AND idempotency_key = $3`, a.tenant.ID(), id, key); n != 1 {
 			t.Errorf("%d ok audit rows of the create, want 1", n)
 		}
-		if n := e.count(`SELECT count(*) FROM idempotency_keys WHERE tenant_id = $1 AND principal_id = $2 AND key = $3 AND status = 'completed' AND response_code = 201`, a.tenant.ID(), a.principal.Subject().String(), key); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.idempotency_keys WHERE tenant_id = $1 AND principal_id = $2 AND key = $3 AND status = 'completed' AND response_code = 201`, a.tenant.ID(), a.principal.Subject().String(), key); n != 1 {
 			t.Errorf("%d completed key rows, want 1", n)
 		}
 		// The order row, its audit row and its key row are of one transaction: they have one xmin.
-		if n := e.count(`SELECT count(DISTINCT x) FROM (SELECT xmin::text AS x FROM orders WHERE id = $1::uuid UNION ALL SELECT xmin::text FROM audit_event WHERE resource_id = $2 AND action = 'create' UNION ALL SELECT xmin::text FROM idempotency_keys WHERE key = $3) s`, id, id, key); n != 1 {
+		if n := e.count(`SELECT count(DISTINCT x) FROM (SELECT xmin::text AS x FROM orders WHERE id = $1::uuid UNION ALL SELECT xmin::text FROM stego.audit_event WHERE resource_id = $2 AND action = 'create' UNION ALL SELECT xmin::text FROM stego.idempotency_keys WHERE key = $3) s`, id, id, key); n != 1 {
 			t.Errorf("the order row, its audit row and its key row are of %d transactions, want 1", n)
 		}
 		replay := e.send(a, http.MethodPost, "/api/v1/orders", key, `{"sku":"s-1","qty":2}`)
@@ -1491,13 +1492,13 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM orders WHERE tenant_id = $1`, a.tenant.ID()); n != 0 {
 			t.Errorf("%d order rows after the refusal, want 0", n)
 		}
-		if n := e.count(`SELECT count(*) FROM idempotency_keys WHERE tenant_id = $1 AND key = $2`, a.tenant.ID(), key); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.idempotency_keys WHERE tenant_id = $1 AND key = $2`, a.tenant.ID(), key); n != 0 {
 			t.Errorf("%d key rows after the refusal, want 0", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1`, a.tenant.ID()); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1`, a.tenant.ID()); n != 1 {
 			t.Errorf("%d audit rows of the tenant, want only the denied row", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'create' AND outcome = 'denied' AND idempotency_key = $2`, a.tenant.ID(), key); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'create' AND outcome = 'denied' AND idempotency_key = $2`, a.tenant.ID(), key); n != 1 {
 			t.Errorf("%d denied audit rows of the create, want 1", n)
 		}
 		accepted := e.send(a, http.MethodPost, "/api/v1/orders", "accepted-"+uuid.NewString(), `{"sku":"accepted","qty":1}`)
@@ -1546,10 +1547,10 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND title = 'keep'`, todo); n != 1 {
 			t.Errorf("the todo changed: %d rows as created, want 1", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND outcome = 'ok' AND action IN ('update', 'patch', 'delete')`, tenantID); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND outcome = 'ok' AND action IN ('update', 'patch', 'delete')`, tenantID); n != 0 {
 			t.Errorf("%d ok audit rows of a refused write, want 0", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND actor_id = $2 AND outcome = 'denied'`, tenantID, other.principal.Subject().String()); n != 7 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND actor_id = $2 AND outcome = 'denied'`, tenantID, other.principal.Subject().String()); n != 7 {
 			t.Errorf("%d denied audit rows of the refused writes, want 7", n)
 		}
 		// A deleted row whose owner tuple stays is allowed by the decision and then not found: it is 404 too, so the
@@ -1594,7 +1595,7 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM orders WHERE tenant_id = $1`, a.tenant.ID()); n != 0 {
 			t.Errorf("%d order rows after the halt, want 0", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND outcome = 'ok'`, a.tenant.ID()); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND outcome = 'ok'`, a.tenant.ID()); n != 0 {
 			t.Errorf("%d ok audit rows after the halt, want 0", n)
 		}
 		e.create(a, "orders", "order", `{"sku":"written","qty":1}`)
@@ -1736,7 +1737,7 @@ func TestCrud(t *testing.T) {
 			}
 		}
 		// Nor does a sealed copy hold it: the answers and the messages open to no value.
-		answers, err := e.admin.QueryContext(e.ctx, `SELECT principal_id, key, response_body FROM idempotency_keys WHERE tenant_id = $1 AND status = 'completed'`, a.tenant.ID())
+		answers, err := e.admin.QueryContext(e.ctx, `SELECT principal_id, key, response_body FROM stego.idempotency_keys WHERE tenant_id = $1 AND status = 'completed'`, a.tenant.ID())
 		must(t, err)
 		defer answers.Close()
 		opened := 0
@@ -1832,7 +1833,7 @@ func TestCrud(t *testing.T) {
 		byCommand := e.create(a, "customers", "customer", `{"name":"`+mark+`","api_token":"tok","plan":"free"}`)
 		stays := e.create(a, "customers", "customer", `{"name":"C","api_token":"tok","plan":"free"}`)
 		// The backup of T0: the row with each table that holds a copy of it.
-		dump := []string{"customers", "idempotency_keys", "idempotency_rows", "stego_outbox.messages"}
+		dump := []string{"customers", "stego.idempotency_keys", "stego.idempotency_rows", "stego_outbox.messages"}
 		for i, table := range dump {
 			_, err := e.admin.ExecContext(e.ctx, fmt.Sprintf("DROP TABLE IF EXISTS dump_%d; CREATE TABLE dump_%d AS SELECT * FROM %s WHERE tenant_id = '%s'", i, i, table, a.tenant.ID()))
 			must(t, err)
@@ -1873,7 +1874,7 @@ func TestCrud(t *testing.T) {
 		// The entries that the docs name: the outcome ok, a state before and none after, whatever the action. The audit
 		// is not a part of the dump, as with the HTTPS sink.
 		removed := map[string]string{}
-		rows, err := e.admin.QueryContext(e.ctx, `SELECT resource_id, action FROM audit_event WHERE tenant_id = $1 AND resource_type = 'customer' AND outcome = 'ok' AND before IS NOT NULL AND after IS NULL`, a.tenant.ID())
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT resource_id, action FROM stego.audit_event WHERE tenant_id = $1 AND resource_type = 'customer' AND outcome = 'ok' AND before IS NOT NULL AND after IS NULL`, a.tenant.ID())
 		must(t, err)
 		for rows.Next() {
 			var row, action string
@@ -1965,10 +1966,10 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT (SELECT count(*) FROM orders WHERE tenant_id = 't2') + (SELECT count(*) FROM customers WHERE tenant_id = 't2') + (SELECT count(*) FROM todos WHERE tenant_id = 't2')`); n != 0 {
 			t.Errorf("%d rows with tenant t2, want 0", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't2'`); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't2'`); n != 0 {
 			t.Errorf("%d audit rows with tenant t2, want 0", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND outcome = 'ok' AND action IN ('create', 'patch', 'update', 'delete')`, a.tenant.ID()); n != 9 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND outcome = 'ok' AND action IN ('create', 'patch', 'update', 'delete')`, a.tenant.ID()); n != 9 {
 			t.Errorf("%d ok audit rows with the caller's tenant, want 9", n)
 		}
 	}
@@ -2048,11 +2049,11 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT (SELECT count(*) FROM orders WHERE tenant_id = 't2') + (SELECT count(*) FROM customers WHERE tenant_id = 't2') + (SELECT count(*) FROM todos WHERE tenant_id = 't2')`); n != 0 {
 			t.Errorf("%d rows with tenant t2, want 0", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't2'`); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't2'`); n != 0 {
 			t.Errorf("%d audit rows with tenant t2, want 0", n)
 		}
 		// Only the four creates without a tenant member wrote a row, and no refused write changed one.
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND outcome = 'ok' AND action IN ('create', 'patch', 'update', 'delete')`, a.tenant.ID()); n != 4 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND outcome = 'ok' AND action IN ('create', 'patch', 'update', 'delete')`, a.tenant.ID()); n != 4 {
 			t.Errorf("%d ok audit rows with the caller's tenant, want 4", n)
 		}
 	})
@@ -2164,7 +2165,7 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM todos WHERE tenant_id = $1 AND title = 'write the check'`, a.tenant.ID()); n != 1 {
 			t.Errorf("%d Todo rows, want 1", n)
 		}
-		if n := e.count(`SELECT count(*) FROM idempotency_keys WHERE tenant_id = $1 AND principal_id = $2 AND key = $3 AND status = 'completed'`, a.tenant.ID(), a.principal.Subject().String(), key); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.idempotency_keys WHERE tenant_id = $1 AND principal_id = $2 AND key = $3 AND status = 'completed'`, a.tenant.ID(), a.principal.Subject().String(), key); n != 1 {
 			t.Errorf("%d completed key rows scoped by the tenant, the principal and the key, want 1", n)
 		}
 	})
@@ -2184,7 +2185,7 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM todos WHERE title = $1`, title); n != 3 {
 			t.Errorf("%d Todo rows, want 3", n)
 		}
-		if n := e.count(`SELECT count(*) FROM idempotency_keys WHERE key = $1`, key); n != 3 {
+		if n := e.count(`SELECT count(*) FROM stego.idempotency_keys WHERE key = $1`, key); n != 3 {
 			t.Errorf("%d key rows, want 3", n)
 		}
 	})
@@ -2200,10 +2201,10 @@ func TestCrud(t *testing.T) {
 			t.Fatalf("the delete answered %d %s, want 204", r.status, r.body)
 		}
 		for _, action := range []string{"create", "update", "delete"} {
-			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = $3 AND outcome = 'ok'`, a.tenant.ID(), id, action); n != 1 {
+			if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = $3 AND outcome = 'ok'`, a.tenant.ID(), id, action); n != 1 {
 				t.Errorf("%d ok audit rows with the action %s, want 1", n, action)
 			}
-			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = $3`, a.tenant.ID(), id, action); n != 1 {
+			if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = $3`, a.tenant.ID(), id, action); n != 1 {
 				t.Errorf("%d audit rows with the action %s, want 1", n, action)
 			}
 		}
@@ -2235,7 +2236,7 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM todos WHERE id = $1::uuid AND title = 'fits' AND length(meta->>'text') = 340000`, id); n != 1 {
 			t.Errorf("%d rows as created, want 1", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND outcome = 'failed' AND error_code = 'too_large'`, a.tenant.ID()); n != 3 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND outcome = 'failed' AND error_code = 'too_large'`, a.tenant.ID()); n != 3 {
 			t.Errorf("%d failed audit rows with the code too_large, want 3", n)
 		}
 		// The key is not used up: a smaller body with the same key makes the row.
@@ -2264,10 +2265,10 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM customers WHERE id = $1::uuid AND plan = 'free'`, id); n != 1 {
 			t.Errorf("the change was not rolled back: %d rows with the old plan, want 1", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = 'update'`, a.tenant.ID(), id); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = 'update'`, a.tenant.ID(), id); n != 1 {
 			t.Errorf("%d audit rows of the update, want 1", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = 'update' AND outcome = 'denied' AND error_code = 'slot_refused'`, a.tenant.ID(), id); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = 'update' AND outcome = 'denied' AND error_code = 'slot_refused'`, a.tenant.ID(), id); n != 1 {
 			t.Errorf("%d denied audit rows with the code slot_refused, want 1", n)
 		}
 	})
@@ -2276,21 +2277,21 @@ func TestCrud(t *testing.T) {
 		e := service(t)
 		a := e.as("u-1", newTenant())
 		id := e.create(a, "customers", "customer", `{"name":"Cy","api_token":"tok-1","plan":"free"}`)
-		before := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'read'`, a.tenant.ID())
+		before := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read'`, a.tenant.ID())
 		if r := e.send(a, http.MethodGet, "/api/v1/customers/"+id, "", ""); r.status != http.StatusOK {
 			t.Fatalf("the read answered %d %s, want 200", r.status, r.body)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'read'`, a.tenant.ID()) - before; n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read'`, a.tenant.ID()) - before; n != 1 {
 			t.Errorf("%d new read audit rows, want 1", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_type = 'customer' AND resource_id = $2`, a.tenant.ID(), id); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_type = 'customer' AND resource_id = $2`, a.tenant.ID(), id); n != 1 {
 			t.Errorf("%d read audit rows of the customer, want 1", n)
 		}
 		order := e.create(a, "orders", "order", `{"sku":"s-1","qty":1}`)
 		if r := e.send(a, http.MethodGet, "/api/v1/orders/"+order, "", ""); r.status != http.StatusOK {
 			t.Fatalf("the read of the order answered %d %s, want 200", r.status, r.body)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_id = $2`, a.tenant.ID(), order); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_id = $2`, a.tenant.ID(), order); n != 0 {
 			t.Errorf("%d read audit rows of an entity with no pii field, want 0", n)
 		}
 	})
@@ -2312,7 +2313,7 @@ func TestCrud(t *testing.T) {
 			return out
 		}
 		reads := func() int {
-			return e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'read'`, a.tenant.ID())
+			return e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read'`, a.tenant.ID())
 		}
 		start := reads()
 		first := e.send(a, http.MethodGet, "/api/v1/customers?pageSize=2", "", "")
@@ -2334,10 +2335,10 @@ func TestCrud(t *testing.T) {
 			t.Errorf("%d read rows for both lists, want 4", n)
 		}
 		returned := append(ids(first), ids(second)...)
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_type = 'customer' AND resource_id = ANY($2)`, a.tenant.ID(), returned); n != 4 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_type = 'customer' AND resource_id = ANY($2)`, a.tenant.ID(), returned); n != 4 {
 			t.Errorf("%d read rows name a returned customer, want 4", n)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'read' AND NOT (resource_id = ANY($2))`, a.tenant.ID(), returned); n != 0 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read' AND NOT (resource_id = ANY($2))`, a.tenant.ID(), returned); n != 0 {
 			t.Errorf("%d read rows name a resource that no list returned, or the collection", n)
 		}
 	})
@@ -2355,7 +2356,7 @@ func TestCrud(t *testing.T) {
 			t.Fatalf("the list of customers with jsonb values answered %d %s, want 200", r.status, r.body)
 		}
 		var states []string
-		rows, err := e.admin.QueryContext(e.ctx, `SELECT after::text FROM audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_id = $2 ORDER BY seq`, a.tenant.ID(), id)
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT after::text FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_id = $2 ORDER BY seq`, a.tenant.ID(), id)
 		must(t, err)
 		for rows.Next() {
 			var state string
@@ -2381,7 +2382,7 @@ func TestCrud(t *testing.T) {
 				t.Errorf("the read audit row holds a pii value: %s", state)
 			}
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_id = $2 AND after->'prefs' = 'null'::jsonb`, a.tenant.ID(), bare); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'read' AND resource_id = $2 AND after->'prefs' = 'null'::jsonb`, a.tenant.ID(), bare); n != 1 {
 			t.Errorf("%d read audit rows of the customer with no prefs hold prefs null, want 1 (the list)", n)
 		}
 	})
@@ -2974,10 +2975,10 @@ func TestCrud(t *testing.T) {
 		rows := func(last int) string {
 			t.Helper()
 			var all string
-			must(t, e.admin.QueryRowContext(e.ctx, `SELECT coalesce(string_agg(xmin::text || ' ' || row_to_json(a)::text, E'\n' ORDER BY seq), '') FROM audit_event a WHERE tenant_id = $1 AND seq <= $2`, a.tenant.ID(), last).Scan(&all))
+			must(t, e.admin.QueryRowContext(e.ctx, `SELECT coalesce(string_agg(xmin::text || ' ' || row_to_json(a)::text, E'\n' ORDER BY seq), '') FROM stego.audit_event a WHERE tenant_id = $1 AND seq <= $2`, a.tenant.ID(), last).Scan(&all))
 			return all
 		}
-		last := e.count(`SELECT max(seq) FROM audit_event WHERE tenant_id = $1`, a.tenant.ID())
+		last := e.count(`SELECT max(seq) FROM stego.audit_event WHERE tenant_id = $1`, a.tenant.ID())
 		copied := rows(last)
 		if n := strings.Count(copied, `"action":"update"`) + strings.Count(copied, `"action":"create"`); n != 3 || strings.Contains(copied, name) {
 			t.Fatalf("%d audit rows of the three changes, or one that holds the name:\n%s", n, copied)
@@ -2996,7 +2997,7 @@ func TestCrud(t *testing.T) {
 		if after := rows(last); after != copied {
 			t.Errorf("the erasure changed an audit row:\n%s\nwant\n%s", after, copied)
 		}
-		now := e.count(`SELECT max(seq) FROM audit_event WHERE tenant_id = $1`, a.tenant.ID())
+		now := e.count(`SELECT max(seq) FROM stego.audit_event WHERE tenant_id = $1`, a.tenant.ID())
 		if all := rows(now); now < last+3 || strings.Contains(all, name) {
 			t.Errorf("%d audit rows, want at least %d and none that holds the name:\n%s", now, last+3, all)
 		}
@@ -3029,7 +3030,7 @@ func TestCrud(t *testing.T) {
 				t.Errorf("the answer of the %s holds the secret jsonb field: %s", name, body)
 			}
 		}
-		rows, err := e.admin.QueryContext(e.ctx, `SELECT row_to_json(a)::text FROM audit_event a WHERE tenant_id = $1`, a.tenant.ID())
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT row_to_json(a)::text FROM stego.audit_event a WHERE tenant_id = $1`, a.tenant.ID())
 		must(t, err)
 		defer rows.Close()
 		n := 0
@@ -3052,7 +3053,7 @@ func TestCrud(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM stego_outbox.messages WHERE tenant_id = $1 AND (position(convert_to($2, 'UTF8') in payload) > 0 OR position(convert_to($3, 'UTF8') in payload) > 0 OR position(convert_to('vault', 'UTF8') in payload) > 0)`, a.tenant.ID(), first, second); n != 0 {
 			t.Errorf("%d outbox messages of the tenant hold the secret jsonb field, want 0", n)
 		}
-		if n := e.count(`SELECT count(*) FROM idempotency_keys WHERE tenant_id = $1 AND key = $2 AND status = 'completed' AND position(convert_to($3, 'UTF8') in coalesce(response_body, '')) = 0 AND position(convert_to('vault', 'UTF8') in coalesce(response_body, '')) = 0`, a.tenant.ID(), key, first); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.idempotency_keys WHERE tenant_id = $1 AND key = $2 AND status = 'completed' AND position(convert_to($3, 'UTF8') in coalesce(response_body, '')) = 0 AND position(convert_to('vault', 'UTF8') in coalesce(response_body, '')) = 0`, a.tenant.ID(), key, first); n != 1 {
 			t.Errorf("%d completed key rows whose stored response holds no secret jsonb field, want 1", n)
 		}
 		// The source row holds the secret jsonb sealed, never in clear (decision ST-DECL-Q44).
@@ -3071,7 +3072,7 @@ func TestCrud(t *testing.T) {
 			t.Fatalf("the update answered %d %s, want 200", r.status, r.body)
 		}
 		var before, after, patch, row string
-		must(t, e.admin.QueryRowContext(e.ctx, `SELECT before::text, after::text, patch::text, row_to_json(a)::text FROM audit_event a WHERE tenant_id = $1 AND action = 'update' AND resource_id = $2`, a.tenant.ID(), id).Scan(&before, &after, &patch, &row))
+		must(t, e.admin.QueryRowContext(e.ctx, `SELECT before::text, after::text, patch::text, row_to_json(a)::text FROM stego.audit_event a WHERE tenant_id = $1 AND action = 'update' AND resource_id = $2`, a.tenant.ID(), id).Scan(&before, &after, &patch, &row))
 		for name, state := range map[string]string{"before": before, "after": after} {
 			var m map[string]any
 			must(t, json.Unmarshal([]byte(state), &m))
@@ -4646,7 +4647,7 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		if strings.Contains(string(r.body), second) {
 			t.Errorf("the response holds the secret value: %s", r.body)
 		}
-		rows, err := e.admin.QueryContext(e.ctx, `SELECT row_to_json(a)::text, coalesce(before::text, ''), coalesce(after::text, ''), coalesce(patch::text, '') FROM audit_event a WHERE tenant_id = $1`, a.tenant.ID())
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT row_to_json(a)::text, coalesce(before::text, ''), coalesce(after::text, ''), coalesce(patch::text, '') FROM stego.audit_event a WHERE tenant_id = $1`, a.tenant.ID())
 		must(t, err)
 		defer rows.Close()
 		n := 0
@@ -5640,7 +5641,7 @@ SELECT $1, ('ffffffff-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'red', 
 		}
 		// Each answer has its read audit row, and names no state.
 		for op, want := range map[string]int{"activity": 2, "viewers": 2} {
-			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = 'read' AND operation = $3 AND outcome = 'ok' AND before IS NULL AND after IS NULL`, tn, m, op); n != want {
+			if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND resource_id = $2 AND action = 'read' AND operation = $3 AND outcome = 'ok' AND before IS NULL AND after IS NULL`, tn, m, op); n != want {
 				t.Errorf("%d audit rows of the answered reads of %s, want %d", n, op, want)
 			}
 		}

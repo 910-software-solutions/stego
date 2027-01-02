@@ -42,7 +42,7 @@ INSERT INTO stego_schema.migrations (version, digest) VALUES ('001_initial', 'd'
 			if err := Migrate(ctx, MigrationSettings{DatabaseURL: f.database, SpiceDB: spice}, m); err != nil {
 				t.Fatalf("%s: %v", when, err)
 			}
-			if err := f.admin.QueryRow("SELECT to_regclass('public.audit_event_activity') IS NOT NULL").Scan(&index); err != nil {
+			if err := f.admin.QueryRow("SELECT to_regclass('stego.audit_event_activity') IS NOT NULL").Scan(&index); err != nil {
 				t.Fatal(err)
 			}
 			return slices.Contains(s.names, StepAuditActivityIndex), index
@@ -103,7 +103,7 @@ INSERT INTO stego_schema.migrations (version, digest) VALUES ('001_initial', 'd'
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := held.Exec("LOCK TABLE public.audit_event IN ACCESS SHARE MODE"); err != nil {
+		if _, err := held.Exec("LOCK TABLE stego.audit_event IN ACCESS SHARE MODE"); err != nil {
 			t.Fatal(err)
 		}
 		if step, index := migrate("a later release that serves none, beside a long read", false); !step || !index {
@@ -153,7 +153,7 @@ func TestMigrateViewers(t *testing.T) {
 		}
 
 		// The controller mode removes the entries past the kept time and no other.
-		if _, err := f.admin.Exec(`INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1');
+		if _, err := f.admin.Exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1');
 INSERT INTO stego_viewers.entries VALUES ('t1', 'order', 'o1', 'user:a', now() - interval '40 days', now() - interval '31 days'),
  ('t1', 'order', 'o1', 'user:b', now() - interval '40 days', now() - interval '29 days')`); err != nil {
 			t.Fatal(err)
@@ -163,7 +163,7 @@ INSERT INTO stego_viewers.entries VALUES ('t1', 'order', 'o1', 'user:a', now() -
 			KeysFile: writeFile(t, "keys.json", authntest.Document(signing.JWK())), SpiceDB: spice,
 			CursorKey: []byte(strings.Repeat("k", 32)), ServiceVersion: "1.0.0"}
 		declared := parts(nil, nil)
-		declared.Schema, declared.ViewersKept, declared.Workers.TenantSchema = ordersManifest(), kept, "public"
+		declared.Schema, declared.ViewersKept, declared.Workers.TenantSchema = ordersManifest(), kept, "stego"
 		svc, err := New(ctx, settings, declared)
 		if err != nil {
 			t.Fatal(err)

@@ -22,21 +22,21 @@ func newDirectoryPG(t *testing.T) (*pgEnv, string) {
 	env := newRolesPG(t)
 	// The accounts are another package, which this one cannot import: the directory calls this one function of it.
 	adminExec(t, env.ownerDB, `CREATE TABLE test_sign_ins (issuer text, subject text, account_id uuid);
-CREATE FUNCTION public.stego_account_of(p_issuer text, p_subject text) RETURNS TABLE (o_account uuid, o_sign_in uuid)
+CREATE FUNCTION stego.stego_account_of(p_issuer text, p_subject text) RETURNS TABLE (o_account uuid, o_sign_in uuid)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$ SELECT account_id, account_id FROM public.test_sign_ins WHERE issuer = p_issuer AND subject = p_subject $$`)
 	for range 2 {
-		domains, err := DomainsMigration("public", env.runtime, "admin")
+		domains, err := DomainsMigration("stego", env.runtime, "admin")
 		if err != nil {
 			t.Fatal(err)
 		}
-		directory, err := DirectoryMigration("public", env.runtime, "admin", true)
+		directory, err := DirectoryMigration("stego", env.runtime, "admin", true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		adminExec(t, env.ownerDB, domains)
 		adminExec(t, env.ownerDB, directory)
 	}
-	if ready, err := DirectoryReady(context.Background(), env.runtimeDB, "public"); err != nil || !ready {
+	if ready, err := DirectoryReady(context.Background(), env.runtimeDB, "stego"); err != nil || !ready {
 		t.Fatalf("the directories are ready: %t, %v", ready, err)
 	}
 	env.admins(t, "t1", "user:a")
@@ -54,7 +54,7 @@ func (e *pgEnv) connect(t *testing.T, id string) string {
 	t.Helper()
 	d := Directory{ID: uuid.NewString(), Issuer: directoryIssuer, Company: "corp", MadeBy: "user:a", DirectorySettings: DirectorySettings{DefaultRole: "editor"}}
 	e.must(t, id, func(ctx context.Context, q Querier, tenant Tenant) error {
-		return ConnectDirectory(ctx, q, "public", tenant, d)
+		return ConnectDirectory(ctx, q, "stego", tenant, d)
 	})
 	return d.ID
 }
@@ -72,7 +72,7 @@ func directorySignIn(sub string) [SignInDigestSize]byte {
 // put sends u, and sets each member right as the command runtime does.
 func (e *pgEnv) put(t *testing.T, id, directory string, u DirectoryUser, made bool) error {
 	return e.change(t, id, func(ctx context.Context, q Querier, tenant Tenant) error {
-		if err := PutDirectoryUser(ctx, q, "public", tenant, directory, "user", u, made); err != nil {
+		if err := PutDirectoryUser(ctx, q, "stego", tenant, directory, "user", u, made); err != nil {
 			return err
 		}
 		return settle(ctx, q, tenant)
@@ -80,21 +80,21 @@ func (e *pgEnv) put(t *testing.T, id, directory string, u DirectoryUser, made bo
 }
 
 func settle(ctx context.Context, q Querier, tenant Tenant) error {
-	drifted, err := Drift(ctx, q, "public", tenant, []string{"editor", "manager"}, 100)
+	drifted, err := Drift(ctx, q, "stego", tenant, []string{"editor", "manager"}, 100)
 	if err != nil {
 		return err
 	}
 	for _, d := range drifted {
 		if d.Out {
-			err = EndByDirectory(ctx, q, "public", tenant, d.Person)
+			err = EndByDirectory(ctx, q, "stego", tenant, d.Person)
 		} else {
-			_, err = GrantByDirectory(ctx, q, "public", tenant, d.Person, d.Roles, false)
+			_, err = GrantByDirectory(ctx, q, "stego", tenant, d.Person, d.Roles, false)
 		}
 		if err != nil {
 			return err
 		}
 	}
-	_, err = RaiseBackup(ctx, q, "public", tenant)
+	_, err = RaiseBackup(ctx, q, "stego", tenant)
 	return err
 }
 
@@ -102,21 +102,21 @@ func settle(ctx context.Context, q Querier, tenant Tenant) error {
 func (e *pgEnv) visit(t *testing.T, id, who, sub, company string) error {
 	return e.change(t, id, func(ctx context.Context, q Querier, tenant Tenant) error {
 		j := DirectoryJoiner{SignIn: directorySignIn(sub), Company: company, Person: who}
-		in, err := DirectoryOpens(ctx, q, "public", tenant, j, []string{"editor", "manager"})
+		in, err := DirectoryOpens(ctx, q, "stego", tenant, j, []string{"editor", "manager"})
 		if err != nil {
 			return err
 		}
 		came := newcomer(who, "")
 		came.Digest = j.SignIn
-		already, err := Admit(ctx, q, "public", tenant, Admission{Newcomer: came, Way: ByDirectory, Source: in.Record, Roles: in.Roles, MaxMembers: 100})
+		already, err := Admit(ctx, q, "stego", tenant, Admission{Newcomer: came, Way: ByDirectory, Source: in.Record, Roles: in.Roles, MaxMembers: 100})
 		if err != nil {
 			return err
 		}
-		if _, err := GrantByDirectory(ctx, q, "public", tenant, who, in.Roles, !already); err != nil {
+		if _, err := GrantByDirectory(ctx, q, "stego", tenant, who, in.Roles, !already); err != nil {
 			return err
 		}
 		if in.AdminAgain {
-			return AdminAgain(ctx, q, "public", tenant, who)
+			return AdminAgain(ctx, q, "stego", tenant, who)
 		}
 		return nil
 	})
@@ -127,10 +127,10 @@ func TestDirectory(t *testing.T) {
 	group := func(t *testing.T, env *pgEnv, directory, id string, c GroupChange, roles ...string) {
 		t.Helper()
 		env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			if err := PutDirectoryGroup(ctx, q, "public", tenant, directory, id, c, true); err != nil {
+			if err := PutDirectoryGroup(ctx, q, "stego", tenant, directory, id, c, true); err != nil {
 				return err
 			}
-			if err := SetGroupRoles(ctx, q, "public", tenant, id, roles); err != nil {
+			if err := SetGroupRoles(ctx, q, "stego", tenant, id, roles); err != nil {
 				return err
 			}
 			return settle(ctx, q, tenant)
@@ -187,12 +187,12 @@ func TestDirectory(t *testing.T) {
 		}
 		// The delete leaves the digest alone.
 		env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			if err := EndByDirectory(ctx, q, "public", tenant, "user:b"); err != nil {
+			if err := EndByDirectory(ctx, q, "stego", tenant, "user:b"); err != nil {
 				return err
 			}
-			return DropDirectoryUser(ctx, q, "public", tenant, d, sent("bob", true).ID)
+			return DropDirectoryUser(ctx, q, "stego", tenant, d, sent("bob", true).ID)
 		})
-		if _, err := env.admit(t, "t1", byDomain); !errors.Is(err, ErrBlocked) || env.count(t, "SELECT count(*) FROM stego_directory_users") != 0 {
+		if _, err := env.admit(t, "t1", byDomain); !errors.Is(err, ErrBlocked) || env.count(t, "SELECT count(*) FROM stego.stego_directory_users") != 0 {
 			t.Errorf("after the delete the domain gave %v, or the record stays", err)
 		}
 	})
@@ -252,7 +252,7 @@ func TestDirectory(t *testing.T) {
 		}
 		set := func(on bool) {
 			env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-				if err := SetDirectory(ctx, q, "public", tenant, DirectorySettings{DefaultRole: "editor", GivesAdmin: on}); err != nil {
+				if err := SetDirectory(ctx, q, "stego", tenant, DirectorySettings{DefaultRole: "editor", GivesAdmin: on}); err != nil {
 					return err
 				}
 				return settle(ctx, q, tenant)
@@ -264,7 +264,7 @@ func TestDirectory(t *testing.T) {
 		}
 		set(false)
 		env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			if err := DropDirectoryGroup(ctx, q, "public", tenant, d, id); err != nil {
+			if err := DropDirectoryGroup(ctx, q, "stego", tenant, d, id); err != nil {
 				return err
 			}
 			return settle(ctx, q, tenant)
@@ -282,10 +282,10 @@ func TestDirectory(t *testing.T) {
 		}
 		env.admins(t, "t1", "user:ann")
 		env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			if err := SetBackups(ctx, q, "public", tenant, []string{"user:nobody"}); !errors.Is(err, ErrNoMember) {
+			if err := SetBackups(ctx, q, "stego", tenant, []string{"user:nobody"}); !errors.Is(err, ErrNoMember) {
 				t.Errorf("a backup person who is no member gave %v", err)
 			}
-			return SetBackups(ctx, q, "public", tenant, []string{"user:bob", "user:cid"})
+			return SetBackups(ctx, q, "stego", tenant, []string{"user:bob", "user:cid"})
 		})
 		for _, step := range []struct{ sub, want string }{{"ann", "user:bob=admin+editor user:cid=editor"}, {"bob", "user:cid=admin+editor"}, {"cid", ""}} {
 			if err := env.put(t, "t1", d, sent(step.sub, false), false); err != nil {
@@ -310,27 +310,27 @@ func TestDirectory(t *testing.T) {
 		ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
 		for i, id := range ids {
 			err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-				return AddDirectorySecret(ctx, q, "public", tenant, id, digest(id), "user:a")
+				return AddDirectorySecret(ctx, q, "stego", tenant, id, digest(id), "user:a")
 			})
 			if (i < 2) != (err == nil) || i == 2 && !errors.Is(err, ErrDirectoryLimit) {
 				t.Fatalf("the secret %d gave %v", i, err)
 			}
 		}
-		key, err := DirectoryBySecret(ctx, env.runtimeDB, "public", digest(ids[0]))
+		key, err := DirectoryBySecret(ctx, env.runtimeDB, "stego", digest(ids[0]))
 		if err != nil || key.Tenant.ID() != "t1" || key.Issuer != directoryIssuer || key.Secret != ids[0] {
 			t.Fatalf("the secret gave %+v, %v", key, err)
 		}
 		env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			return AddDirectoryToken(ctx, q, "public", key, uuid.NewString(), digest("token"), time.Hour)
+			return AddDirectoryToken(ctx, q, "stego", key, uuid.NewString(), digest("token"), time.Hour)
 		})
-		if key, err := DirectoryBySecret(ctx, env.runtimeDB, "public", digest("token")); err != nil || key.Secret != ids[0] {
+		if key, err := DirectoryBySecret(ctx, env.runtimeDB, "stego", digest("token")); err != nil || key.Secret != ids[0] {
 			t.Errorf("the token gave %+v, %v", key, err)
 		}
 		env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			return EndDirectorySecret(ctx, q, "public", tenant, ids[0])
+			return EndDirectorySecret(ctx, q, "stego", tenant, ids[0])
 		})
 		for _, text := range []string{ids[0], "token", "unknown"} {
-			if _, err := DirectoryBySecret(ctx, env.runtimeDB, "public", digest(text)); !errors.Is(err, ErrNoDirectory) {
+			if _, err := DirectoryBySecret(ctx, env.runtimeDB, "stego", digest(text)); !errors.Is(err, ErrNoDirectory) {
 				t.Errorf("%s gave %v, want ErrNoDirectory", text, err)
 			}
 		}
@@ -345,21 +345,21 @@ func TestDirectory(t *testing.T) {
 		bob, id := sent("bob", true), uuid.NewString()
 		group(t, env, d, id, GroupChange{Name: &name, Add: []string{bob.ID}}, "manager")
 		env.must(t, "t2", func(ctx context.Context, q Querier, tenant Tenant) error {
-			if users, total, err := DirectoryUsers(ctx, q, "public", tenant, d, DirectoryFilter{Limit: 10}); err != nil || total != 0 || len(users) != 0 {
+			if users, total, err := DirectoryUsers(ctx, q, "stego", tenant, d, DirectoryFilter{Limit: 10}); err != nil || total != 0 || len(users) != 0 {
 				t.Errorf("t2 reads %d people, %v", total, err)
 			}
-			if groups, total, err := DirectoryGroups(ctx, q, "public", tenant, d, DirectoryFilter{Limit: 10}); err != nil || total != 0 || len(groups) != 0 {
+			if groups, total, err := DirectoryGroups(ctx, q, "stego", tenant, d, DirectoryFilter{Limit: 10}); err != nil || total != 0 || len(groups) != 0 {
 				t.Errorf("t2 reads %d groups, %v", total, err)
 			}
-			if members, err := DirectoryGroupMembers(ctx, q, "public", tenant, d, []string{id}); err != nil || len(members) != 0 {
+			if members, err := DirectoryGroupMembers(ctx, q, "stego", tenant, d, []string{id}); err != nil || len(members) != 0 {
 				t.Errorf("t2 reads %v, %v", members, err)
 			}
 			for what, err := range map[string]error{
-				"put user":    PutDirectoryUser(ctx, q, "public", tenant, d, "user", sent("bob", false), false),
-				"drop user":   DropDirectoryUser(ctx, q, "public", tenant, d, bob.ID),
-				"put group":   PutDirectoryGroup(ctx, q, "public", tenant, d, id, GroupChange{Reset: true}, false),
-				"drop group":  DropDirectoryGroup(ctx, q, "public", tenant, d, id),
-				"group roles": SetGroupRoles(ctx, q, "public", tenant, id, []string{"editor"}),
+				"put user":    PutDirectoryUser(ctx, q, "stego", tenant, d, "user", sent("bob", false), false),
+				"drop user":   DropDirectoryUser(ctx, q, "stego", tenant, d, bob.ID),
+				"put group":   PutDirectoryGroup(ctx, q, "stego", tenant, d, id, GroupChange{Reset: true}, false),
+				"drop group":  DropDirectoryGroup(ctx, q, "stego", tenant, d, id),
+				"group roles": SetGroupRoles(ctx, q, "stego", tenant, id, []string{"editor"}),
 			} {
 				if !errors.Is(err, ErrNoDirectory) {
 					t.Errorf("%s gave %v, want ErrNoDirectory", what, err)
@@ -368,13 +368,13 @@ func TestDirectory(t *testing.T) {
 			return nil
 		})
 		for _, table := range []string{"stego_directories", "stego_directory_secrets", "stego_directory_users", "stego_directory_groups", "stego_directory_group_members", "stego_directory_grants", "stego_backup_persons"} {
-			if _, err := env.runtimeDB.ExecContext(ctx, "SELECT 1 FROM "+table); err == nil {
+			if _, err := env.runtimeDB.ExecContext(ctx, "SELECT 1 FROM stego."+table); err == nil {
 				t.Errorf("the runtime role reads %s", table)
 			}
 		}
 		for _, function := range directoryInner {
 			var may bool
-			if err := env.ownerDB.QueryRowContext(ctx, "SELECT has_function_privilege('"+env.runtime+"', 'public."+function+"', 'EXECUTE')").Scan(&may); err != nil || may {
+			if err := env.ownerDB.QueryRowContext(ctx, "SELECT has_function_privilege('"+env.runtime+"', 'stego."+function+"', 'EXECUTE')").Scan(&may); err != nil || may {
 				t.Errorf("the runtime role may call %s: %t, %v", function, may, err)
 			}
 		}
@@ -385,22 +385,22 @@ func TestDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
-			if came, err := DirectoryMembers(ctx, q, "public", tenant, "", 10); err != nil || !slices.Equal(came, []string{"user:b"}) {
+			if came, err := DirectoryMembers(ctx, q, "stego", tenant, "", 10); err != nil || !slices.Equal(came, []string{"user:b"}) {
 				t.Errorf("the members of the directory are %v, %v", came, err)
 			}
-			return Disconnect(ctx, q, "public", tenant)
+			return Disconnect(ctx, q, "stego", tenant)
 		})
-		if got := env.listed(t, "t1"); got != "user:a=admin user:b=editor" || env.count(t, "SELECT count(*) FROM stego_directory_users") != 0 {
+		if got := env.listed(t, "t1"); got != "user:a=admin user:b=editor" || env.count(t, "SELECT count(*) FROM stego.stego_directory_users") != 0 {
 			t.Errorf("the members are %q, or a record stays", got)
 		}
 		d = env.connect(t, "t1")
 		if err := env.put(t, "t1", d, sent("bob", true), true); err != nil {
 			t.Fatal(err)
 		}
-		if err := Retire(ctx, env.runtimeDB, "public", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error { return EndMembers(ctx, q, "public", tenant) }}); err != nil {
+		if err := Retire(ctx, env.runtimeDB, "stego", mustRequested(t, "t1"), []Hook{func(ctx context.Context, q Querier, tenant Tenant) error { return EndMembers(ctx, q, "stego", tenant) }}); err != nil {
 			t.Fatal(err)
 		}
-		if n := env.count(t, "SELECT (SELECT count(*) FROM stego_directories) + (SELECT count(*) FROM stego_directory_users) + (SELECT count(*) FROM stego_members)"); n != 0 {
+		if n := env.count(t, "SELECT (SELECT count(*) FROM stego.stego_directories) + (SELECT count(*) FROM stego.stego_directory_users) + (SELECT count(*) FROM stego.stego_members)"); n != 0 {
 			t.Errorf("a retired tenant keeps %d rows", n)
 		}
 	})
@@ -426,12 +426,12 @@ func TestDirectory(t *testing.T) {
 		if err := env.change(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
 			who := newcomer("user:b", "")
 			who.Digest = directorySignIn("bob")
-			_, err := Accept(ctx, q, "public", tenant, digest, who, []string{"editor"}, 100)
+			_, err := Accept(ctx, q, "stego", tenant, digest, who, []string{"editor"}, 100)
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := errors.Join(PutDirectoryUser(ctx, q, "public", target, d, "user", sent("bob", false), false), settle(ctx, q, target), tx.Commit()); err != nil {
+		if err := errors.Join(PutDirectoryUser(ctx, q, "stego", target, d, "user", sent("bob", false), false), settle(ctx, q, target), tx.Commit()); err != nil {
 			t.Fatal(err)
 		}
 		if got := env.listed(t, "t1"); got != "user:a=admin" {
@@ -459,10 +459,10 @@ func TestDirectory(t *testing.T) {
 		moved.ID = sent("bob", true).ID
 		env.must(t, "t1", func(ctx context.Context, q Querier, tenant Tenant) error {
 			// The caller ends the member of the record before, because the record is another person now.
-			if err := EndByDirectory(ctx, q, "public", tenant, "user:b"); err != nil {
+			if err := EndByDirectory(ctx, q, "stego", tenant, "user:b"); err != nil {
 				return err
 			}
-			return PutDirectoryUser(ctx, q, "public", tenant, d, "user", moved, false)
+			return PutDirectoryUser(ctx, q, "stego", tenant, d, "user", moved, false)
 		})
 		if err := env.visit(t, "t1", "user:b", "bob", "corp"); !errors.Is(err, ErrNotOpen) {
 			t.Errorf("the person before gave %v, want ErrNotOpen", err)

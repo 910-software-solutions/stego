@@ -95,7 +95,7 @@ func newReconcileFixture(t *testing.T, ids ...string) *reconcileFixture {
 	t.Helper()
 	e := newEnv(t)
 	base := e.provisioning(t)
-	identity, err := tenant.IdentityMigration("public", e.roles[0])
+	identity, err := tenant.IdentityMigration("stego", e.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func newReconcileFixture(t *testing.T, ids ...string) *reconcileFixture {
 		reader:  &fakeTuples{relations: []string{"member", "worker_apply_partner_replies", "worker_old_sync", "worker_sync_partner_orders"}},
 		workers: []string{"sync-partner-orders", "apply-partner-replies"}}
 	for _, id := range ids {
-		if err := tenant.Provision(e.ctx, e.pool, "public", mustTenant(t, id), nil); err != nil {
+		if err := tenant.Provision(e.ctx, e.pool, "stego", mustTenant(t, id), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,14 +118,14 @@ func newReconcileFixture(t *testing.T, ids ...string) *reconcileFixture {
 // identity writes the release identity row as the migration job does.
 func (f *reconcileFixture) identity(id tenant.ReleaseIdentity) {
 	f.t.Helper()
-	if err := tenant.WriteIdentity(f.e.ctx, f.e.admin, "public", id); err != nil {
+	if err := tenant.WriteIdentity(f.e.ctx, f.e.admin, "stego", id); err != nil {
 		f.t.Fatal(err)
 	}
 }
 
 func (f *reconcileFixture) reconcile() *WorkerReconcile {
 	f.t.Helper()
-	r, err := NewWorkerReconcile(f.rt, "public", f.workers, f.reader, reconcileRelease)
+	r, err := NewWorkerReconcile(f.rt, "stego", f.workers, f.reader, reconcileRelease)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func (f *reconcileFixture) staged(tenantID string) []string {
 
 // writes counts the outbox messages and the audit rows of the database.
 func (f *reconcileFixture) writes() int {
-	return f.e.count(`SELECT (SELECT count(*) FROM stego_outbox.messages) + (SELECT count(*) FROM audit_event)`)
+	return f.e.count(`SELECT (SELECT count(*) FROM stego_outbox.messages) + (SELECT count(*) FROM stego.audit_event)`)
 }
 
 // awaitLockWait waits, with no deadline, until a session of the database waits for an advisory lock, and gives false
@@ -274,7 +274,7 @@ func TestWorkerTuples(t *testing.T) {
 		r := f.reconcile()
 		r.page = 2
 		audited := func(tenantID string) int {
-			return e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = $2 AND actor_kind = 'system'
+			return e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = $2 AND actor_kind = 'system'
  AND actor_id = 'service_account:stego-controller' AND resource_type = 'tenant' AND resource_id = $1 AND outcome = 'ok'`, tenantID, ReconcileCommand)
 		}
 		// A failed read of the schema writes nothing at all.
@@ -323,7 +323,7 @@ func TestWorkerTuples(t *testing.T) {
 		}
 		// A retired tenant is not visited. With 4 active tenants, a page of 2 divides them exactly: each is visited
 		// once, and the run ends after the empty page.
-		if err := tenant.Retire(e.ctx, e.pool, "public", mustTenant(t, "org-e"), nil); err != nil {
+		if err := tenant.Retire(e.ctx, e.pool, "stego", mustTenant(t, "org-e"), nil); err != nil {
 			t.Fatal(err)
 		}
 		var visited []string
@@ -345,7 +345,7 @@ func TestWorkerTuples(t *testing.T) {
 		reader.onRead = func(resourceID string) {
 			if resourceID == strings.TrimPrefix(f.resourceOf("org-d"), "tenant:") {
 				once.Do(func() {
-					if err := tenant.Retire(e.ctx, e.pool, "public", mustTenant(t, "org-d"), nil); err != nil {
+					if err := tenant.Retire(e.ctx, e.pool, "stego", mustTenant(t, "org-d"), nil); err != nil {
 						t.Error(err)
 					}
 				})
@@ -360,7 +360,7 @@ func TestWorkerTuples(t *testing.T) {
 		}
 		// A failure in one tenant does not stop the next; the run fails with the count and the first class, and its
 		// one log line names no tenant and no tuple.
-		if err := tenant.Provision(e.ctx, e.pool, "public", mustTenant(t, "org-f"), nil); err != nil {
+		if err := tenant.Provision(e.ctx, e.pool, "stego", mustTenant(t, "org-f"), nil); err != nil {
 			t.Fatal(err)
 		}
 		reader.set(f.syncT("org-a"), f.apply("org-a"), f.syncT("org-c"), f.apply("org-c"))
@@ -389,7 +389,7 @@ func TestWorkerTuples(t *testing.T) {
 		}
 		// The reconcile refuses what Provision refuses.
 		for _, workers := range [][]string{{"a-b", "a_b"}, {"*"}, {"a/b"}} {
-			if _, err := NewWorkerReconcile(f.rt, "public", workers, reader, reconcileRelease); err == nil || !strings.Contains(err.Error(), "worker") {
+			if _, err := NewWorkerReconcile(f.rt, "stego", workers, reader, reconcileRelease); err == nil || !strings.Contains(err.Error(), "worker") {
 				t.Errorf("the workers %q gave %v, want a refusal that names the worker", workers, err)
 			}
 		}
@@ -408,7 +408,7 @@ func TestWorkerTuples(t *testing.T) {
 		}
 		// No row, a row of another release and a row of another worker set: the run writes nothing and logs one
 		// notice each with both identities and no tenant.
-		e.exec(`DELETE FROM public.stego_release_identity`)
+		e.exec(`DELETE FROM stego.stego_release_identity`)
 		others := []tenant.ReleaseIdentity{{Release: "step_0003_add-y_expand", Workers: own.Workers},
 			{Release: reconcileRelease, Workers: tenant.WorkersDigest([]string{"sync-partner-orders"})}}
 		for i, row := range append([]tenant.ReleaseIdentity{{}}, others...) {
@@ -470,7 +470,7 @@ func TestWorkerTuples(t *testing.T) {
 			row *tenant.ReleaseIdentity
 		}{{"org-a", nil}, {"org-b", &others[0]}, {"org-c", &own}} {
 			if c.row == nil {
-				e.exec(`DELETE FROM public.stego_release_identity`)
+				e.exec(`DELETE FROM stego.stego_release_identity`)
 			} else {
 				f.identity(*c.row)
 			}
@@ -553,7 +553,7 @@ func TestWorkerTuples(t *testing.T) {
 		f.identity(tenant.ReleaseIdentity{Release: reconcileRelease, Workers: tenant.WorkersDigest(nil)})
 		reader.relations = []string{"member", TenantServiceRelation}
 		reader.set()
-		if err := tenant.Retire(e.ctx, e.pool, "public", mustTenant(t, "org-c"), nil); err != nil {
+		if err := tenant.Retire(e.ctx, e.pool, "stego", mustTenant(t, "org-c"), nil); err != nil {
 			t.Fatal(err)
 		}
 		serviceT := func(id string) string {
@@ -590,7 +590,7 @@ func TestWorkerTuples(t *testing.T) {
 			if strings.Contains(serviceT(id), "@service:orders") {
 				t.Fatalf("the tuple %s names the unqualified service-level resource", serviceT(id))
 			}
-			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = $2 AND actor_kind = 'system'`, id, ReconcileCommand); n != 1 {
+			if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = $2 AND actor_kind = 'system'`, id, ReconcileCommand); n != 1 {
 				t.Fatalf("the reconcile wrote %d audit rows for %s, want 1", n, id)
 			}
 		}
@@ -661,7 +661,7 @@ func TestWorkerTuples(t *testing.T) {
 		if got := send("/stego/tenants/org-a/retire", "k-retire-org-a", ""); got != http.StatusOK {
 			t.Fatalf("the retire of org-a in a service with no definition tenant answered %d, want 200", got)
 		}
-		r, err := NewWorkerReconcile(f.rt, "public", nil, none, reconcileRelease)
+		r, err := NewWorkerReconcile(f.rt, "stego", nil, none, reconcileRelease)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -677,7 +677,7 @@ func TestWorkerTuples(t *testing.T) {
 		if got := send("/stego/tenants/org-b/retire", "k-retire-org-b", ""); got != http.StatusOK {
 			t.Fatalf("the retire of org-b with a failed read of the schema answered %d, want 200", got)
 		}
-		if n := e.count(`SELECT count(*) FROM stego_tenants WHERE tenant_id = 'org-b' AND retired_at IS NOT NULL`); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.stego_tenants WHERE tenant_id = 'org-b' AND retired_at IS NOT NULL`); n != 1 {
 			t.Fatal("the retire of org-b with a failed read of the schema did not retire it")
 		}
 		if got, want := f.staged("org-b"), []string{"delete " + f.syncT("org-b"), "delete " + f.apply("org-b")}; !slices.Equal(got, want) {

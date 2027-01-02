@@ -88,7 +88,7 @@ func openDatabase(t *testing.T) *database {
 	config.Tracer = rec
 	d := &database{db: stdlib.OpenDB(*config), other: stdlib.OpenDB(*plain), proxy: p, rec: rec}
 	t.Cleanup(func() { _ = d.db.Close(); _ = d.other.Close() })
-	for _, ddl := range []string{lease.LeasesTable, "CREATE SCHEMA stego_schema", lease.BackfillsTable, lease.BackfillFunctions} {
+	for _, ddl := range []string{pgtest.RuntimeSchema(), lease.LeasesTable, "CREATE SCHEMA stego_schema", lease.BackfillsTable, lease.BackfillFunctions} {
 		d.exec(t, ddl)
 	}
 	return d
@@ -361,7 +361,7 @@ func TestModeReadiness(t *testing.T) {
 		if err := readiness.Ready(ctx, Controller); err != nil {
 			t.Fatalf("while another holder has the lease, controller gave %v, want ready", err)
 		}
-		d.exec(t, "UPDATE leases SET expires_at=now()-interval '1 second'")
+		d.exec(t, "UPDATE stego.leases SET expires_at=now()-interval '1 second'")
 		self, err := lease.New(d.db, "stego.controller", "self", lease.Settings{})
 		if err != nil {
 			t.Fatal(err)
@@ -659,7 +659,7 @@ func TestModeShutdown(t *testing.T) {
 				}
 			case s.sql == "commit" && i >= int(stopAt.Load()) && batchCommit < 0:
 				batchCommit = i
-			case strings.HasPrefix(s.sql, "UPDATE public.leases SET expires_at='-infinity'"):
+			case strings.HasPrefix(s.sql, "UPDATE stego.leases SET expires_at='-infinity'"):
 				if released < 0 {
 					released = i
 				}
@@ -671,7 +671,7 @@ func TestModeShutdown(t *testing.T) {
 		var holder string
 		var expired bool
 		var lastKey []byte
-		if err := d.other.QueryRowContext(ctx, "SELECT holder, expires_at < now() FROM leases").Scan(&holder, &expired); err != nil || holder != "h1" || !expired {
+		if err := d.other.QueryRowContext(ctx, "SELECT holder, expires_at < now() FROM stego.leases").Scan(&holder, &expired); err != nil || holder != "h1" || !expired {
 			t.Fatalf("the lease row names %s, expired %v (%v), want h1 released", holder, expired, err)
 		}
 		if err := d.other.QueryRowContext(ctx, "SELECT last_key FROM stego_schema.backfills").Scan(&lastKey); err != nil || string(lastKey) != "200" {

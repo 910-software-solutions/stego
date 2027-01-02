@@ -35,12 +35,14 @@ import (
 	"github.com/910-software-solutions/stego/registry/runtime/health"
 	"github.com/910-software-solutions/stego/registry/runtime/idempotency"
 	"github.com/910-software-solutions/stego/registry/runtime/internal/fault"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 	"github.com/910-software-solutions/stego/registry/runtime/modes"
 	"github.com/910-software-solutions/stego/registry/runtime/otel"
 	"github.com/910-software-solutions/stego/registry/runtime/outbox"
 	"github.com/910-software-solutions/stego/registry/runtime/pgconn"
+	"github.com/910-software-solutions/stego/registry/runtime/pgconn/pgadapter"
 	"github.com/910-software-solutions/stego/registry/runtime/probe"
 	"github.com/910-software-solutions/stego/registry/runtime/query"
 	"github.com/910-software-solutions/stego/registry/runtime/sealed"
@@ -600,10 +602,10 @@ var ErrMigrationLedger = errors.New("the ledger holds a migration of a later rel
 // earlier generator), the release names only its last migration, so only the rows after it are checked. A row with no set, as a release before the sets wrote it or as a
 // ledger with no column compatible_with holds it, needs an exact match, so it refuses. The main case is a rollback:
 // an older release starts on a database after the contract step of a later release, whose schema it does not
-// satisfy (decision on ST-SUP-Q252 (b)). The refusal names the migrations only, no digest and no other value of the
+// satisfy (decision on ST-SUP-Q252 (b)). The row pgadapter.RuntimeSchemaRow is no migration, and passes. The refusal names the migrations only, no digest and no other value of the
 // ledger, on a log line of the level error and in its error; New writes nothing before it.
 func checkAhead(ctx context.Context, db *sql.DB, release string, digests map[string]string) error {
-	held := map[string]bool{release: true}
+	held := map[string]bool{release: true, pgadapter.RuntimeSchemaRow: true}
 	for name := range digests {
 		held[name] = true
 	}
@@ -1538,7 +1540,7 @@ const chargeConnections = 4
 func identityManifest(p Parts, runtimeRole string) manifest.Manifest {
 	schema := p.Workers.TenantSchema
 	if schema == "" {
-		schema = "public"
+		schema = runtimeschema.Schema
 	}
 	return manifest.Manifest{Tables: []manifest.Table{{
 		Schema: schema, Name: tenant.IdentityTable,

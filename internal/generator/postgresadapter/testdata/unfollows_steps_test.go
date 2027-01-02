@@ -17,7 +17,6 @@ import (
 	"example.com/tables-check/unfbase"
 	"example.com/tables-check/unfcon"
 	"example.com/tables-check/unfexp"
-	runtimetenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -32,7 +31,7 @@ func TestUnfollowsSteps(t *testing.T) {
 		t.Helper()
 		own, db := database(t, cfg, admin)
 		migrate(t, own, db, func(ctx context.Context, conn *sql.Conn) error { return unfbase.Migrate(ctx, conn) }, "unfbase_access.json")
-		list, err := runtimetenant.Migration("public", tenancy.RuntimeRole)
+		list, err := runtimeTables(tenancy.RuntimeRole)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +40,7 @@ func TestUnfollowsSteps(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback()
-		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO public.stego_tenants (tenant_id, retired_at) VALUES ('active', NULL), ('other', NULL), ('retired', now())"} {
+		for _, statement := range []string{"SET LOCAL ROLE " + pgx.Identifier{tenancy.OwnerRole}.Sanitize(), list, "INSERT INTO stego.stego_tenants (tenant_id, retired_at) VALUES ('active', NULL), ('other', NULL), ('retired', now())"} {
 			if _, err := tx.Exec(statement); err != nil {
 				t.Fatalf("%.60s: %v", statement, err)
 			}

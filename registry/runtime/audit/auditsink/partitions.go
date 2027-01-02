@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/910-software-solutions/stego/registry/runtime/internal/catalogfirst"
+	"github.com/910-software-solutions/stego/registry/runtime/internal/runtimeschema"
 	"github.com/910-software-solutions/stego/registry/runtime/lease"
 	"github.com/910-software-solutions/stego/registry/runtime/manifest"
 )
@@ -28,9 +29,9 @@ const (
 	otherPartition  = Table + "_other"
 	formerPartition = Table + "_before"
 	// MaintainFunction is the owner function that makes the partitions of the next months and removes each entry whose
-	// retention ended. It is in the schema public, beside audit_maintain, so the runtime role, which calls it in the
+	// retention ended. It is in the schema stego, beside audit_maintain, so the runtime role, which calls it in the
 	// controller mode, needs no right on the schema of the sink.
-	MaintainFunction = "public.audit_sink_maintain"
+	MaintainFunction = runtimeschema.Schema + ".audit_sink_maintain"
 	// expireBatch is the most entries that one call removes one by one.
 	expireBatch = 5000
 )

@@ -282,9 +282,9 @@ func filesLeftSQL(ctx gen.Context, old tableModel, change types.SchemaChange, la
 			sqlString("stego: the drop of "+name+" waits while object storage holds an object of the service, which no release after this one would remove; run the release before with STEGO_FILES_HOME=database until its bucket holds none") +
 			"; END IF; END IF; "
 	}
-	return "DO $files$ DECLARE t text; BEGIN IF pg_catalog.to_regclass('stego_files.files') IS NULL OR pg_catalog.to_regclass('public.stego_tenants') IS NULL OR " +
+	return "DO $files$ DECLARE t text; BEGIN IF pg_catalog.to_regclass('stego_files.files') IS NULL OR pg_catalog.to_regclass('stego.stego_tenants') IS NULL OR " +
 		"pg_catalog.to_regclass(" + sqlString(table) + ") IS NULL THEN RETURN; END IF; " +
-		"FOR t IN SELECT s.tenant_id FROM public.stego_tenants s ORDER BY s.tenant_id COLLATE \"C\" LOOP " +
+		"FOR t IN SELECT s.tenant_id FROM stego.stego_tenants s ORDER BY s.tenant_id COLLATE \"C\" LOOP " +
 		"PERFORM pg_catalog.set_config('app.tenant', t, true); " + loop +
 		"IF EXISTS (SELECT 1 FROM stego_files.files f WHERE " + held + ") THEN RAISE EXCEPTION USING ERRCODE = 'restrict_violation', MESSAGE = " +
 		message(held) + "; END IF; " +
@@ -363,10 +363,10 @@ func filesGone(ctx gen.Context, old tableModel, change types.SchemaChange) ([]co
 // the tenant setting of that tenant, as rowsLeft reads the rows; a database with no table of the counts or no tenant
 // list has no count. It runs again with no error after a run that deleted the counts.
 func purgeCountsSQL(where string) string {
-	return "DO $purge$ DECLARE t text; BEGIN IF pg_catalog.to_regclass('public.attempt_counts') IS NULL OR " +
-		"pg_catalog.to_regclass('public.stego_tenants') IS NULL THEN RETURN; END IF; " +
-		"FOR t IN SELECT s.tenant_id FROM public.stego_tenants s ORDER BY s.tenant_id COLLATE \"C\" LOOP " +
-		"PERFORM pg_catalog.set_config('app.tenant', t, true); DELETE FROM public.attempt_counts WHERE tenant_id = t AND " + where + "; " +
+	return "DO $purge$ DECLARE t text; BEGIN IF pg_catalog.to_regclass('stego.attempt_counts') IS NULL OR " +
+		"pg_catalog.to_regclass('stego.stego_tenants') IS NULL THEN RETURN; END IF; " +
+		"FOR t IN SELECT s.tenant_id FROM stego.stego_tenants s ORDER BY s.tenant_id COLLATE \"C\" LOOP " +
+		"PERFORM pg_catalog.set_config('app.tenant', t, true); DELETE FROM stego.attempt_counts WHERE tenant_id = t AND " + where + "; " +
 		"END LOOP; PERFORM pg_catalog.set_config('app.tenant', '', true); END $purge$"
 }
 

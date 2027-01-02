@@ -36,7 +36,7 @@ func TestPurgeTrash(t *testing.T) {
 			`INSERT INTO mark_projects (tenant_id, id, name) VALUES ('t2', 'other', 'other')`,
 			`UPDATE mark_projects SET trashed_at = now() - interval '31 days', trashed_by = 'u-9' WHERE id <> 'p230'`,
 			old("mark_nodes", "due", "30 days 1 minute"), old("mark_nodes", "young", "29 days 23 hours"))
-		report, err := PurgeTrash(e.ctx, e.rt, "public", nil, purges(e)...)
+		report, err := PurgeTrash(e.ctx, e.rt, "stego", nil, purges(e)...)
 		if err != nil || report.Deleted != 1+229+1 || len(report.Late) != 0 {
 			t.Fatalf("the purge gave %+v and %v", report, err)
 		}
@@ -44,7 +44,7 @@ func TestPurgeTrash(t *testing.T) {
 		if got := e.text(`SELECT string_agg(id, ',') FROM mark_projects`); got != "p230" {
 			t.Errorf("the projects are %q", got)
 		}
-		if got := e.text(`SELECT concat_ws(' ', actor_id, actor_kind, action, on_behalf_of, before::jsonb ->> 'trashed_by', before::jsonb ? 'trashed_at', after IS NULL) FROM audit_event WHERE resource_id = 'due'`); got != "service_account:trash-purge service trash-purge u-7 u-7 t t" {
+		if got := e.text(`SELECT concat_ws(' ', actor_id, actor_kind, action, on_behalf_of, before::jsonb ->> 'trashed_by', before::jsonb ? 'trashed_at', after IS NULL) FROM stego.audit_event WHERE resource_id = 'due'`); got != "service_account:trash-purge service trash-purge u-7 u-7 t t" {
 			t.Errorf("the audit row says %q", got)
 		}
 		if got := e.events("due"); got != "deleted" {
@@ -53,7 +53,7 @@ func TestPurgeTrash(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM stego_outbox.messages WHERE destination = $1 AND convert_from(payload, 'UTF8') LIKE '%' || $2 || '%'`, authz.DestinationName, "node"); n == 0 {
 			t.Error("the relationships of the row stay")
 		}
-		if report, err = PurgeTrash(e.ctx, e.rt, "public", nil, purges(e)...); err != nil || report.Deleted != 0 {
+		if report, err = PurgeTrash(e.ctx, e.rt, "stego", nil, purges(e)...); err != nil || report.Deleted != 0 {
 			t.Errorf("a second purge gave %+v and %v", report, err)
 		}
 	})
@@ -65,7 +65,7 @@ func TestPurgeTrash(t *testing.T) {
 			old("mark_projects", "used", "30 days 23 hours"), old("mark_projects", "free", "30 days 1 hour"))
 		run := func(want int64, late ...string) {
 			t.Helper()
-			report, err := PurgeTrash(e.ctx, e.rt, "public", nil, purges(e)...)
+			report, err := PurgeTrash(e.ctx, e.rt, "stego", nil, purges(e)...)
 			if err != nil || report.Deleted != want || !slices.Equal(report.Late, late) {
 				t.Fatalf("the purge gave %+v and %v, want %d rows and late %v", report, err, want, late)
 			}
@@ -95,7 +95,7 @@ func TestPurgeTrash(t *testing.T) {
 			}
 		}
 		rt := e.runtime(func(c *Config) { c.Tenants, c.Children = tenantsOf{}, e.rt.cfg.Children })
-		if report, err := PurgeTrash(e.ctx, rt, "public", nil, purges(e)...); err != nil || report.Deleted != 2 || len(report.Late) != 0 {
+		if report, err := PurgeTrash(e.ctx, rt, "stego", nil, purges(e)...); err != nil || report.Deleted != 2 || len(report.Late) != 0 {
 			t.Fatalf("the purge gave %+v and %v", report, err)
 		}
 		left("f:2 f2:2 gone:2 listed:2 live:2")
@@ -103,7 +103,7 @@ func TestPurgeTrash(t *testing.T) {
 		e.removeBelow(rt, te.removal())
 		left("gone:2 listed:2 live:2")
 		e.wantState("gone- listed- live top top1<top")
-		if got := e.text(`SELECT count(*)::text FROM audit_event WHERE before::jsonb ? 'node_id' AND action = 'trash-purge' AND after IS NULL`); got != "254" {
+		if got := e.text(`SELECT count(*)::text FROM stego.audit_event WHERE before::jsonb ? 'node_id' AND action = 'trash-purge' AND after IS NULL`); got != "254" {
 			t.Errorf("%s deletes of a note are audited, want 254", got)
 		}
 		if got := e.events("due-1"); got != "deleted" {
@@ -136,7 +136,7 @@ func TestPurgeTrash(t *testing.T) {
 			`INSERT INTO mark_nodes (tenant_id, id, parent_id, name) SELECT 't2', 'q' || i, 'r1', 'q' FROM generate_series(1, 450) i`,
 			old("mark_nodes", "n1", "31 days"), old("mark_nodes", "r", "31 days"))
 		rt := e.runtime(func(c *Config) { c.Tenants = tenantsOf{"t2": true} })
-		if report, err := PurgeTrash(e.ctx, rt, "public", nil, purges(e)...); err != nil || report.Deleted != 2 {
+		if report, err := PurgeTrash(e.ctx, rt, "stego", nil, purges(e)...); err != nil || report.Deleted != 2 {
 			t.Fatalf("the purge gave %+v and %v", report, err)
 		}
 		e.wantState("n1-! n2<n1 n3<n2")
@@ -146,11 +146,11 @@ func TestPurgeTrash(t *testing.T) {
 		if a, b := e.outboxRows("t1", TreeRemovalDestination), e.outboxRows("t2", TreeRemovalDestination); a != 1 || b != 0 {
 			t.Errorf("the purge staged %d messages for the active tenant and %d for the retired one, want 1 and 0", a, b)
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = 't2' AND action = 'trash-purge' AND on_behalf_of = 'u-7'`); n != 452 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = 't2' AND action = 'trash-purge' AND on_behalf_of = 'u-7'`); n != 452 {
 			t.Errorf("%d rows of the retired tenant are audited, want 452", n)
 		}
 		// The next run finds the folder that left the tree and lets the worker go on.
-		if report, err := PurgeTrash(e.ctx, rt, "public", nil, purges(e)...); err != nil || report.Deleted != 0 || len(report.Late) != 0 {
+		if report, err := PurgeTrash(e.ctx, rt, "stego", nil, purges(e)...); err != nil || report.Deleted != 0 || len(report.Late) != 0 {
 			t.Errorf("a second purge gave %+v and %v", report, err)
 		}
 		te := &treeEnv{env: e.env}
@@ -202,7 +202,7 @@ func TestPurgeTrash(t *testing.T) {
 		rt := e.runtime(func(c *Config) { c.Tenants = tenantsOf{"t2": true} })
 		purge := func(want int64) {
 			t.Helper()
-			report, err := PurgeTrash(e.ctx, rt, "public", trees, TrashPurge{Entity: projects, Deleted: "marks.project.deleted"})
+			report, err := PurgeTrash(e.ctx, rt, "stego", trees, TrashPurge{Entity: projects, Deleted: "marks.project.deleted"})
 			if err != nil || report.Deleted != want || !slices.Equal(report.Late, []string{"Project"}) {
 				t.Fatalf("the purge gave %+v and %v, want %d rows and the project late that a task refers to", report, err, want)
 			}
@@ -233,7 +233,7 @@ func TestPurgeTrash(t *testing.T) {
 			t.Errorf("the worker left %q", got)
 		}
 		for _, tenant := range []string{"t1", "t2"} {
-			if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = '` + tenant + `' AND action = 'trash-purge' AND on_behalf_of = 'u-7' AND after IS NULL`); n != 244 {
+			if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = '` + tenant + `' AND action = 'trash-purge' AND on_behalf_of = 'u-7' AND after IS NULL`); n != 244 {
 				t.Errorf("%d deletes of the tenant %s are audited, want 244", n, tenant)
 			}
 		}
@@ -261,7 +261,7 @@ func TestPurgeTrash(t *testing.T) {
 			var report TrashReport
 			wg.Go(func() { changed = e.do(paused) })
 			<-done
-			wg.Go(func() { report, purged = PurgeTrash(e.ctx, e.rt, "public", nil, purges(e)...) })
+			wg.Go(func() { report, purged = PurgeTrash(e.ctx, e.rt, "stego", nil, purges(e)...) })
 			e.waitLockWaits(1)
 			close(release)
 			wg.Wait()
@@ -276,7 +276,7 @@ func TestPurgeTrash(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := PurgeTrash(e.ctx, e.rt, "public", nil, TrashPurge{Entity: keeps}); err == nil {
+		if _, err := PurgeTrash(e.ctx, e.rt, "stego", nil, TrashPurge{Entity: keeps}); err == nil {
 			t.Error("the purge of an entity with no time is taken")
 		}
 	})
@@ -284,7 +284,7 @@ func TestPurgeTrash(t *testing.T) {
 	t.Run("ST-SUP-RP10-LC72-T06 An upload to a row in the trash gets the answer of a missing row, the files of the row stay and count, and they go with the purge", func(t *testing.T) {
 		u := newUploadsOf(t, nil, markedPicture)
 		u.exec(`ALTER TABLE pictures ADD COLUMN trashed_at timestamptz, ADD COLUMN trashed_by text, ADD COLUMN archived_at timestamptz, ADD COLUMN archived_by text`,
-			`CREATE TABLE stego_tenants (tenant_id text PRIMARY KEY, retired_at timestamptz)`, `INSERT INTO stego_tenants (tenant_id) VALUES ('t1')`, "GRANT SELECT ON stego_tenants TO "+u.roles[0])
+			`CREATE TABLE stego.stego_tenants (tenant_id text PRIMARY KEY, retired_at timestamptz)`, `INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')`, "GRANT SELECT ON stego.stego_tenants TO "+u.roles[0])
 		body := bytes.Repeat([]byte("x"), 2*files.SmallBytes)
 		if a := u.put("p1", "extra", "text/plain", body, nil); a.status != http.StatusCreated {
 			t.Fatalf("the upload gave %+v", a)
@@ -311,7 +311,7 @@ func TestPurgeTrash(t *testing.T) {
 			}
 		}
 		u.exec(`UPDATE pictures SET trashed_at = now() - interval '31 days' WHERE id = 'p1'`)
-		if report, err := PurgeTrash(u.ctx, u.rt, "public", nil, TrashPurge{Entity: u.pictures}); err != nil || report.Deleted != 1 {
+		if report, err := PurgeTrash(u.ctx, u.rt, "stego", nil, TrashPurge{Entity: u.pictures}); err != nil || report.Deleted != 1 {
 			t.Fatalf("the purge gave %+v and %v", report, err)
 		}
 		if got := u.stored(); got != ([3]int{}) {

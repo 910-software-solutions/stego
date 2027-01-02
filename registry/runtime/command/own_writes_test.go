@@ -158,7 +158,7 @@ func TestAwaitOwnWrites(t *testing.T) {
 		if _, err := rpc(ctx, mustStruct(t, map[string]any{"order_id": "ow5"})); status.Code(err) != codes.Unavailable || status.Convert(err).Message() != "revocation_pending" {
 			t.Fatalf("a gRPC amend over the limit gave %v, want Unavailable revocation_pending", err)
 		}
-		if r.count(`SELECT count(*) FROM audit_event WHERE action = 'amend'`) != 0 {
+		if r.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'amend'`) != 0 {
 			t.Fatal("an amend over the limit ran")
 		}
 		// u-8 of the tenant has no pending write: it waits for nothing, takes no place and is answered as before.
@@ -275,7 +275,7 @@ func TestAwaitOwnWrites(t *testing.T) {
 			t.Fatalf("the amend before the change answered %d (ran %v), want 200", answer.Code, ran)
 		}
 		ran = false
-		before := r.count(`SELECT count(*) FROM audit_event WHERE action = 'amend'`)
+		before := r.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'amend'`)
 		if _, err := r.admin.ExecContext(r.ctx, "REVOKE SELECT ON authz.authz_revocations FROM "+r.roles[0]); err != nil {
 			t.Fatal(err)
 		}
@@ -287,7 +287,7 @@ func TestAwaitOwnWrites(t *testing.T) {
 		if _, err := rpc(ctx, mustStruct(t, map[string]any{"order_id": "ow7"})); status.Code(err) != codes.Internal && status.Code(err) != codes.Unavailable {
 			t.Fatalf("a gRPC amend whose read of the pending writes failed gave %v, want Internal or Unavailable", err)
 		}
-		if ran || r.count(`SELECT count(*) FROM audit_event WHERE action = 'amend'`) != before {
+		if ran || r.count(`SELECT count(*) FROM stego.audit_event WHERE action = 'amend'`) != before {
 			t.Fatalf("the amend ran (%v) or wrote an audit row after its read of the pending writes failed", ran)
 		}
 	})

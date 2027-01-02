@@ -145,10 +145,11 @@ func TestLongText(t *testing.T) {
 			return ctx
 		}
 		// The search indexes are in the C collation from the code-point order (2026-12-17); with no COLLATE the text
-		// is the one of 6.32.0, whose digest the migration job takes as an earlier digest.
+		// is the one of 6.32.0, whose digest the migration job takes as an earlier digest. That release had the tables of
+		// the runtime in public, which the purge of the contract step names.
 		want := golden("note_summary_drop_6.32.0_migrations.sql")
 		got := migrationsText(t, drop("string, optional, max_length 1000, after title, searchable"))
-		if postgresadapter.DefaultCollationBody(got) != want || !strings.Contains(got, `CREATE INDEX "notes_summary_search" ON public."notes" ("tenant_id" COLLATE pg_catalog."C", "summary" COLLATE pg_catalog."C");`) {
+		if postgresadapter.PublicSchemaBody(postgresadapter.DefaultCollationBody(got)) != want || !strings.Contains(got, `CREATE INDEX "notes_summary_search" ON public."notes" ("tenant_id" COLLATE pg_catalog."C", "summary" COLLATE pg_catalog."C");`) {
 			t.Errorf("the drop with the item searchable gives the migrations\n%s\nwant the ones of 6.32.0 with the search indexes in the C collation\n%s", got, want)
 		}
 		if got := migrationsText(t, drop("string, optional, max_length 1000, after title")); got == want || strings.Contains(got, "notes_summary_search") {

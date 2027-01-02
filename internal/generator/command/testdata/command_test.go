@@ -175,16 +175,17 @@ func (e *env) database(dsn string) {
 	auditDDL, err := audit.DDL(audit.Config{RuntimeRole: roles[0], AnchorPeriod: time.Hour, RetentionMonths: 12})
 	must(t, err)
 	// The idempotency purge role of the test service, one role of the server, which the migration makes.
-	keysDDL, err := idempotency.Migration("cmd_check_idempotency_purge", roles[0])
+	keysDDL, err := idempotency.Migration(idempotency.KeySchema, "cmd_check_idempotency_purge", roles[0])
 	must(t, err)
 	setup := []string{
 		queueDDL,
+		"CREATE SCHEMA stego; GRANT USAGE ON SCHEMA stego TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		"CREATE SCHEMA authz",
 		"GRANT USAGE ON SCHEMA authz TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		authzDDL,
 		auditDDL,
 		keysDDL,
-		"GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO " + roles[0],
+		"GRANT SELECT, INSERT, UPDATE ON stego.idempotency_keys TO " + roles[0],
 		tablesSQL,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON " + strings.Join(tables, ", ") + " TO " + roles[0],
 		"GRANT " + roles[0] + " TO " + roles[1],
@@ -356,7 +357,7 @@ func maintainAudit(t *testing.T, ctx context.Context, pool *sql.DB) {
 				return err
 			}
 			defer tx.Rollback()
-			if err := tx.QueryRowContext(ctx, `SELECT step_left FROM `+audit.MaintainFunction+`()`).Scan(&more); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT step_left FROM `+audit.RecordSchema+"."+audit.MaintainFunction+`()`).Scan(&more); err != nil {
 				return err
 			}
 			return tx.Commit()
@@ -483,7 +484,7 @@ func (e *env) count(query string, args ...any) int {
 
 // auditRows counts the audit rows of reserve-and-charge of the tenant with the outcome on the resource.
 func (e *env) auditRows(c caller, outcome, resourceID string) int {
-	return e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND actor_id = $2 AND outcome = $3 AND (resource_id = $4 OR $4 = '')`,
+	return e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND actor_id = $2 AND outcome = $3 AND (resource_id = $4 OR $4 = '')`,
 		c.tenant.ID(), c.principal.Subject().String(), outcome, resourceID)
 }
 
@@ -493,7 +494,7 @@ func (e *env) rows(table, orderID string) int {
 }
 
 func (e *env) keyRows(key string) int {
-	return e.count(`SELECT count(*) FROM idempotency_keys WHERE key = $1`, key)
+	return e.count(`SELECT count(*) FROM stego.idempotency_keys WHERE key = $1`, key)
 }
 
 // holdTuple is one authz outbox message of a Hold: op relation@subject_type:subject_id, and its revocation.
@@ -834,10 +835,10 @@ func TestCommand(t *testing.T) {
 		var reservation, charge string
 		must(t, e.admin.QueryRowContext(e.ctx, `SELECT r.xmin::text, c.xmin::text FROM reservations r, charges c WHERE r.order_id = $1 AND c.order_id = $1`, order).Scan(&reservation, &charge))
 		var key, effect string
-		must(t, e.admin.QueryRowContext(e.ctx, `SELECT xmin::text FROM idempotency_keys WHERE key = 'oc05-t02'`).Scan(&key))
+		must(t, e.admin.QueryRowContext(e.ctx, `SELECT xmin::text FROM stego.idempotency_keys WHERE key = 'oc05-t02'`).Scan(&key))
 		must(t, e.admin.QueryRowContext(e.ctx, `SELECT xmin::text FROM stego_outbox.messages WHERE destination = 'billing' AND tenant_id = $1 ORDER BY created_at DESC LIMIT 1`, a.tenant.ID()).Scan(&effect))
 		var audits []string
-		rows, err := e.admin.QueryContext(e.ctx, `SELECT xmin::text FROM audit_event WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND outcome = 'ok' AND resource_type IN ('Reservation', 'Charge') AND request_id = (SELECT request_id FROM audit_event WHERE resource_type = 'Charge' AND tenant_id = $1 ORDER BY occurred_at DESC LIMIT 1)`, a.tenant.ID())
+		rows, err := e.admin.QueryContext(e.ctx, `SELECT xmin::text FROM stego.audit_event WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND outcome = 'ok' AND resource_type IN ('Reservation', 'Charge') AND request_id = (SELECT request_id FROM stego.audit_event WHERE resource_type = 'Charge' AND tenant_id = $1 ORDER BY occurred_at DESC LIMIT 1)`, a.tenant.ID())
 		must(t, err)
 		for rows.Next() {
 			var x string
@@ -1169,7 +1170,9 @@ func TestCommand(t *testing.T) {
 		ok, denied, failed := e.order(a), e.order(a, "someone-else"), e.order(a)
 		e.behave(t, reservecharge.ReserveAndCharge)
 		// rowsOfTenant counts every audit row of the tenant, so a call that leaves a row more than its own is seen.
-		rowsOfTenant := func() int { return e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1`, a.tenant.ID()) }
+		rowsOfTenant := func() int {
+			return e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1`, a.tenant.ID())
+		}
 		before := rowsOfTenant()
 		if got := e.post(a.token, "oc07-ok", ok, body); got.status != http.StatusCreated {
 			t.Fatalf("the allowed command answered %d %s", got.status, got.body)
@@ -1188,9 +1191,9 @@ func TestCommand(t *testing.T) {
 		afterFailed := rowsOfTenant()
 		// The committed command leaves one ok row for its Reservation and one for its Charge, each with the action
 		// reserve-and-charge and the actor user:u-7 (auditRowsOK), and no other row.
-		reservations := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND actor_id = $2 AND outcome = 'ok' AND resource_id IN (SELECT id::text FROM reservations WHERE order_id = $3)`,
+		reservations := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND actor_id = $2 AND outcome = 'ok' AND resource_id IN (SELECT id::text FROM reservations WHERE order_id = $3)`,
 			a.tenant.ID(), a.principal.Subject().String(), ok)
-		charges := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND actor_id = $2 AND outcome = 'ok' AND resource_id IN (SELECT id::text FROM charges WHERE order_id = $3)`,
+		charges := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND actor_id = $2 AND outcome = 'ok' AND resource_id IN (SELECT id::text FROM charges WHERE order_id = $3)`,
 			a.tenant.ID(), a.principal.Subject().String(), ok)
 		if n := e.auditRowsOK(a, ok); n != 2 || reservations != 1 || charges != 1 || afterOK-before != 2 {
 			t.Errorf("the committed command left %d ok rows (%d of its Reservation, %d of its Charge) and %d rows in all, want 2: one of each and no other", n, reservations, charges, afterOK-before)
@@ -1268,7 +1271,7 @@ func TestCommand(t *testing.T) {
 			key    string
 		}{{internal, first, 500, "internal", "oc09-a"}, {refused, second, 409, "reservation.short_stock", "oc09-b"}} {
 			var code, row string
-			must(t, e.admin.QueryRowContext(e.ctx, `SELECT error_code, row_to_json(a)::text FROM audit_event a WHERE tenant_id = $1 AND resource_id = $2 AND outcome = 'failed'`, a.tenant.ID(), c.order).Scan(&code, &row))
+			must(t, e.admin.QueryRowContext(e.ctx, `SELECT error_code, row_to_json(a)::text FROM stego.audit_event a WHERE tenant_id = $1 AND resource_id = $2 AND outcome = 'failed'`, a.tenant.ID(), c.order).Scan(&code, &row))
 			logged := e.completionCode(c.key)
 			if c.got.status != c.status || !bytes.Contains(c.got.body, []byte(`"code":"`+c.code+`"`)) || code != c.code || logged != c.code {
 				t.Errorf("the answer %d %s, the audit code %q and the completion log code %q, want %d and %s", c.got.status, c.got.body, code, logged, c.status, c.code)
@@ -1330,7 +1333,7 @@ func TestCommand(t *testing.T) {
 		if e.calls.Load() != 2 {
 			t.Errorf("the gRPC command ran the fill %d times, want twice", e.calls.Load())
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND outcome = 'failed' AND error_code = 'conflict'`, a.tenant.ID(), order); n != 2 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND resource_id = $2 AND outcome = 'failed' AND error_code = 'conflict'`, a.tenant.ID(), order); n != 2 {
 			t.Errorf("the conflicts left %d audit rows failed conflict, want 2", n)
 		}
 		// A call whose request is cancelled still leaves its audit row, written in its own short transaction.
@@ -1340,7 +1343,7 @@ func TestCommand(t *testing.T) {
 		if _, err := rpc(gone, &commands.ReserveAndChargeRequest{OrderId: cancelled, Sku: "sku-1", Qty: 2}); err == nil {
 			t.Error("the cancelled call succeeded")
 		}
-		if n := e.count(`SELECT count(*) FROM audit_event WHERE tenant_id = $1 AND resource_id = $2 AND outcome = 'failed'`, a.tenant.ID(), cancelled); n != 1 {
+		if n := e.count(`SELECT count(*) FROM stego.audit_event WHERE tenant_id = $1 AND resource_id = $2 AND outcome = 'failed'`, a.tenant.ID(), cancelled); n != 1 {
 			t.Errorf("the cancelled call left %d failed audit rows, want 1", n)
 		}
 		reservecharge.Behavior = reservecharge.ReserveAndCharge
@@ -1472,6 +1475,6 @@ func TestCommandLists(t *testing.T) {
 
 // auditRowsOK counts the ok audit rows of reserve-and-charge of the caller's writes under the order.
 func (e *env) auditRowsOK(c caller, orderID string) int {
-	return e.count(`SELECT count(*) FROM audit_event a WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND actor_id = $2 AND outcome = 'ok' AND resource_id IN (SELECT id::text FROM reservations WHERE order_id = $3 UNION SELECT id::text FROM charges WHERE order_id = $3)`,
+	return e.count(`SELECT count(*) FROM stego.audit_event a WHERE tenant_id = $1 AND action = 'reserve-and-charge' AND actor_id = $2 AND outcome = 'ok' AND resource_id IN (SELECT id::text FROM reservations WHERE order_id = $3 UNION SELECT id::text FROM charges WHERE order_id = $3)`,
 		c.tenant.ID(), c.principal.Subject().String(), orderID)
 }

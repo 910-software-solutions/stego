@@ -53,12 +53,12 @@ func newOutsides(t *testing.T) *outsides {
 		t.Fatal(err)
 	}
 	o.exec(text)
-	list, err := tenant.Migration("public", o.roles[0])
+	list, err := tenant.Migration("stego", o.roles[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	o.exec(list, "INSERT INTO public.stego_tenants (tenant_id) VALUES ('t1')")
-	o.exec(lease.LeasesTable, "GRANT SELECT, UPDATE ON public.leases TO "+o.roles[0])
+	o.exec(list, "INSERT INTO stego.stego_tenants (tenant_id) VALUES ('t1')")
+	o.exec(lease.LeasesTable, "GRANT SELECT, UPDATE ON stego.leases TO "+o.roles[0])
 	if err := lease.Declare(ctx, o.admin, "files"); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func newOutsides(t *testing.T) *outsides {
 	if o.held, err = holder.Acquire(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if o.mover, err = files.NewMover(files.MoveConfig{DB: o.rt.cfg.DB, Schema: "public", Store: o.store, To: "bucket", Above: files.MoveAbove,
+	if o.mover, err = files.NewMover(files.MoveConfig{DB: o.rt.cfg.DB, Schema: "stego", Store: o.store, To: "bucket", Above: files.MoveAbove,
 		Leave: func(ctx context.Context, tx *sql.Tx, objects []files.Object) error {
 			return filesoutbox.Leave(ctx, o.rt.cfg.Outbox, tx, objects)
 		}, Oldest: filesoutbox.Oldest}); err != nil {

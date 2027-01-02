@@ -71,12 +71,12 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list, err := tenant.Migration("public", e.role)
+	list, err := tenant.Migration("stego", e.role)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"CREATE ROLE " + e.role + " LOGIN PASSWORD 'files-test' NOSUPERUSER NOBYPASSRLS", list,
-		"INSERT INTO public.stego_tenants (tenant_id) VALUES ('a'), ('b')", migration, migration} {
+	for _, text := range []string{"CREATE ROLE " + e.role + " LOGIN PASSWORD 'files-test' NOSUPERUSER NOBYPASSRLS", pgtest.RuntimeSchema(e.role), list,
+		"INSERT INTO stego.stego_tenants (tenant_id) VALUES ('a'), ('b')", migration, migration} {
 		if _, err := admin.ExecContext(ctx, text); err != nil {
 			t.Fatalf("%v in %.200s", err, text)
 		}
@@ -99,7 +99,7 @@ func newEnv(t *testing.T) *env {
 // in runs fn in a transaction of the tenant as the runtime role and commits it when fn gives no error.
 func (e *env) in(t *testing.T, of string, fn func(ctx context.Context, tx Tx) error) error {
 	t.Helper()
-	all, err := tenant.ListAll(context.Background(), e.db, "public")
+	all, err := tenant.ListAll(context.Background(), e.db, "stego")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,10 +374,10 @@ func TestStore(t *testing.T) {
 		if _, err := e.admin.ExecContext(ctx, `UPDATE stego_files.files SET touched_at = now() - interval '61 minutes' WHERE row_id LIKE 'old%' AND NOT resumable OR row_id = 'ready'`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.admin.ExecContext(ctx, `UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
 			t.Fatal(err)
 		}
-		n, err := Clean(ctx, e.db, "public", Cleaning{})
+		n, err := Clean(ctx, e.db, "stego", Cleaning{})
 		if err != nil || n != CleanBatch+3 {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, CleanBatch+3)
 		}
@@ -446,11 +446,11 @@ func TestStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		kept = append(kept, e.scalar(t, `SELECT id::text FROM stego_files.files WHERE store = 'bucket'`))
-		if _, err := e.admin.ExecContext(ctx, `UPDATE public.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
+		if _, err := e.admin.ExecContext(ctx, `UPDATE stego.stego_tenants SET retired_at = now() WHERE tenant_id = 'b'`); err != nil {
 			t.Fatal(err)
 		}
 		const gone = 45 + 63 + 1 + 1
-		if n, err := Clean(ctx, e.db, "public", Cleaning{Guard: Guard{Share: 100}}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
+		if n, err := Clean(ctx, e.db, "stego", Cleaning{Guard: Guard{Share: 100}}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != gone {
 			t.Fatalf("Clean = %d, %v; want %d", n, err, gone)
 		}
 		if n := e.count(t, `SELECT count(*) FROM stego_files.files WHERE id::text = ANY($1)`, kept); int(n) != len(kept) || e.count(t, `SELECT count(*) FROM stego_files.files`) != n {
@@ -462,7 +462,7 @@ func TestStore(t *testing.T) {
 		if a, b := e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'a'`), e.count(t, `SELECT bytes FROM stego_files.usage WHERE tenant_id = 'b'`); a != 10*int64(len(kept)-1) || b != 10 {
 			t.Errorf("the space after the cleaning is %d and %d", a, b)
 		}
-		if n, err := Clean(ctx, e.db, "public", Cleaning{}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
+		if n, err := Clean(ctx, e.db, "stego", Cleaning{}, Entity{ID: "Photo", Table: "photos"}); err != nil || n != 0 {
 			t.Errorf("a second Clean = %d, %v", n, err)
 		}
 	})
@@ -495,7 +495,7 @@ func TestStore(t *testing.T) {
 		}
 		run := func(when string, removed int64, waiting int64) {
 			t.Helper()
-			n, err := Clean(ctx, e.db, "public", Cleaning{RowGone: 24 * time.Hour}, Entity{ID: "Photo", Table: "photos"})
+			n, err := Clean(ctx, e.db, "stego", Cleaning{RowGone: 24 * time.Hour}, Entity{ID: "Photo", Table: "photos"})
 			if left := e.count(t, `SELECT count(*) FROM stego_files.files WHERE row_gone_at IS NOT NULL`); err != nil || n != removed || left != waiting {
 				t.Errorf("%s: %d files went and %d wait, %v; want %d and %d", when, n, left, err, removed, waiting)
 			}

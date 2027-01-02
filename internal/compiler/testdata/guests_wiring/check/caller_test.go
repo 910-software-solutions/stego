@@ -34,7 +34,7 @@ func TestCallerGuests(t *testing.T) {
 			}
 		}
 		var actor string
-		must(t, w.admin.QueryRow(`SELECT actor_id FROM audit_event WHERE resource_id = $1 AND outcome = 'ok' AND after ? 'updated_by' ORDER BY recorded_at DESC, seq DESC LIMIT 1`, id).Scan(&actor))
+		must(t, w.admin.QueryRow(`SELECT actor_id FROM stego.audit_event WHERE resource_id = $1 AND outcome = 'ok' AND after ? 'updated_by' ORDER BY recorded_at DESC, seq DESC LIMIT 1`, id).Scan(&actor))
 		if _, subject, _ := strings.Cut(actor, ":"); subject != updated {
 			t.Errorf("%s: the audit has the actor %s, and the row names %s", step, actor, updated)
 		}

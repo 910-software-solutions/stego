@@ -123,11 +123,11 @@ func newPGOn(t *testing.T, server string) *pgEnv {
 			" WITH CHECK (tenant_id = current_setting('app.tenant', true))",
 		"GRANT SELECT, INSERT ON items TO "+env.runtime,
 	)
-	migration, err := tenant.Migration("public", env.runtime)
+	migration, err := tenant.Migration("stego", env.runtime)
 	if err != nil {
 		t.Fatal(err)
 	}
-	adminExec(t, env.ownerDB, migration)
+	adminExec(t, env.ownerDB, pgtest.RuntimeSchema(env.runtime), migration)
 	env.runtimeDB = openURL(t, env.url(env.runtime, rolePassword), nil)
 	return env
 }
@@ -343,11 +343,11 @@ func TestTenantConnectors(t *testing.T) {
 		// A role of another name that owns a purge function counts as a purge role too.
 		ownerMember := env.role(t, "fnmember", "INHERIT")
 		fnOwner := env.role(t, "fnowner", "NOLOGIN NOINHERIT")
-		adminExec(t, env.db, "CREATE FUNCTION public.idempotency_keys_purge(timestamptz, integer) RETURNS bigint LANGUAGE sql AS 'SELECT 0::bigint'",
-			"ALTER FUNCTION public.idempotency_keys_purge(timestamptz, integer) OWNER TO "+fnOwner)
+		adminExec(t, env.db, "CREATE FUNCTION stego.idempotency_keys_purge(timestamptz, integer) RETURNS bigint LANGUAGE sql AS 'SELECT 0::bigint'",
+			"ALTER FUNCTION stego.idempotency_keys_purge(timestamptz, integer) OWNER TO "+fnOwner)
 		adminExec(t, env.admin, "GRANT "+fnOwner+" TO "+ownerMember)
 		t.Cleanup(func() {
-			_, _ = env.db.Exec("DROP FUNCTION IF EXISTS public.idempotency_keys_purge(timestamptz, integer)")
+			_, _ = env.db.Exec("DROP FUNCTION IF EXISTS stego.idempotency_keys_purge(timestamptz, integer)")
 		})
 		for role, want := range map[string]string{
 			bypassMember: "holds BYPASSRLS through its membership of " + bypassGroup,

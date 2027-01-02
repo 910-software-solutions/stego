@@ -328,7 +328,7 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statements := []string{queueDDL, "CREATE SCHEMA authz", "GRANT USAGE ON SCHEMA authz TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
+	statements := []string{pgtest.RuntimeSchema(), queueDDL, "CREATE SCHEMA authz", "GRANT USAGE ON SCHEMA authz TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		authzDDL, auditDDL, "CREATE SCHEMA app", "GRANT USAGE ON SCHEMA app TO " + roles[0]}
 	for _, table := range []string{
 		"reservations (tenant_id text NOT NULL, id text NOT NULL, sku text NOT NULL, PRIMARY KEY (tenant_id, id))",
@@ -352,7 +352,7 @@ func newEnv(t *testing.T) *env {
 		}
 	}
 	for more := true; more; {
-		if err := admin.QueryRowContext(ctx, "SELECT bool_or(step_left) FROM "+audit.MaintainFunction+"()").Scan(&more); err != nil {
+		if err := admin.QueryRowContext(ctx, "SELECT bool_or(step_left) FROM "+audit.RecordSchema+"."+audit.MaintainFunction+"()").Scan(&more); err != nil {
 			t.Fatalf("audit_maintain: %v", err)
 		}
 	}

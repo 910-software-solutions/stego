@@ -44,7 +44,7 @@ func TestAuditChainStandard(t *testing.T) {
 		for i, e := range stored {
 			var prevHash, hash []byte
 			if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-				return tx.QueryRowContext(f.ctx, "SELECT prev_hash, hash FROM "+EventsTable+" WHERE id = $1", e.ID.String()).Scan(&prevHash, &hash)
+				return tx.QueryRowContext(f.ctx, "SELECT prev_hash, hash FROM "+RecordSchema+"."+EventsTable+" WHERE id = $1", e.ID.String()).Scan(&prevHash, &hash)
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -73,7 +73,7 @@ func TestAuditChainStandard(t *testing.T) {
 		// though audit.pii is keep.
 		var text string
 		if err := f.inTx(f.owner, "t1", func(tx *sql.Tx) error {
-			return tx.QueryRowContext(f.ctx, "SELECT string_agg(row_to_json(e)::text, ' ') FROM "+EventsTable+" e").Scan(&text)
+			return tx.QueryRowContext(f.ctx, "SELECT string_agg(row_to_json(e)::text, ' ') FROM "+RecordSchema+"."+EventsTable+" e").Scan(&text)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestAuditChainStandard(t *testing.T) {
 		if len(anchors) != 1 || anchors[0].Kind != AnchorPeriodic || anchors[0].Count != int64(len(stored)) || !bytes.Equal(anchors[0].Head, stored[len(stored)-1].Hash) {
 			t.Fatalf("the sink holds the anchors %+v, want one periodic anchor with the head %x and the count %d", anchors, stored[len(stored)-1].Hash, len(stored))
 		}
-		f.tamper("t1", "DELETE FROM "+EventsTable+" WHERE seq = $1", int64(len(stored)))
+		f.tamper("t1", "DELETE FROM "+RecordSchema+"."+EventsTable+" WHERE seq = $1", int64(len(stored)))
 		if got := f.verify("t1", nil); len(got) != 0 {
 			t.Fatalf("the chain walk alone finds %v after the last row was cut, want nothing: the rule asks for the anchor because of this", got)
 		}

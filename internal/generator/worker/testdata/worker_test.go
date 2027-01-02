@@ -335,28 +335,29 @@ func newTracedEnv(t *testing.T, telemetry *otel.Runtime, runtimeTrace, auditTrac
 	must(t, err)
 	auditDDL, err := audit.DDL(audit.Config{RuntimeRole: roles[0], AnchorPeriod: time.Hour, RetentionMonths: 12})
 	must(t, err)
-	tenantsDDL, err := tenant.Migration("public", roles[0])
+	tenantsDDL, err := tenant.Migration("stego", roles[0])
 	must(t, err)
 	// The key table of the idempotency runtime, which RunConsumer writes the message identity to.
-	keysDDL, err := idempotency.Migration("wk_purge_"+tag, roles[0])
+	keysDDL, err := idempotency.Migration(idempotency.KeySchema, "wk_purge_"+tag, roles[0])
 	must(t, err)
 	setup := []string{
 		queueDDL,
+		"CREATE SCHEMA stego; GRANT USAGE ON SCHEMA stego TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		"CREATE SCHEMA authz",
 		"GRANT USAGE ON SCHEMA authz TO " + roles[0] + ", " + roles[1] + ", " + roles[2],
 		authzDDL,
 		auditDDL,
 		tenantsDDL,
 		lease.LeasesTable,
-		"GRANT SELECT, UPDATE ON leases TO " + roles[0],
-		"INSERT INTO leases (name) VALUES ('" + service.WorkerLeasePrefix + worker + "')",
+		"GRANT SELECT, UPDATE ON stego.leases TO " + roles[0],
+		"INSERT INTO stego.leases (name) VALUES ('" + service.WorkerLeasePrefix + worker + "')",
 		tablesSQL,
 		"GRANT SELECT, INSERT, UPDATE, DELETE ON orders TO " + roles[0],
 		"ALTER TABLE orders ENABLE ROW LEVEL SECURITY",
 		"ALTER TABLE orders FORCE ROW LEVEL SECURITY",
 		"CREATE POLICY orders_tenant ON orders USING (tenant_id = current_setting('app.tenant', true)) WITH CHECK (tenant_id = current_setting('app.tenant', true))",
 		keysDDL,
-		"GRANT SELECT, INSERT, UPDATE ON idempotency_keys TO " + roles[0],
+		"GRANT SELECT, INSERT, UPDATE ON stego.idempotency_keys TO " + roles[0],
 		// The outbox worker runs the consumers in its own transactions, as the worker role, with the runtime role's
 		// grants; the grants of the worker role itself are proved by the runtime wiring test (ST-SUP-Q141).
 		"GRANT " + roles[0] + " TO " + roles[1],
@@ -440,7 +441,7 @@ func maintainAudit(t *testing.T, ctx context.Context, pool *sql.DB) {
 				return err
 			}
 			defer tx.Rollback()
-			if err := tx.QueryRowContext(ctx, `SELECT step_left FROM `+audit.MaintainFunction+`()`).Scan(&more); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT step_left FROM `+audit.RecordSchema+"."+audit.MaintainFunction+`()`).Scan(&more); err != nil {
 				return err
 			}
 			return tx.Commit()
@@ -590,7 +591,7 @@ func startWith(t *testing.T, e *env, c *clock, leaseOf func(name string, ttl tim
 		}
 	})
 	env := service.TickerEnv{Runtime: e.rt, Clock: c,
-		Tenants: func(ctx context.Context) ([]tenant.Tenant, error) { return tenant.List(ctx, e.pool, "public") },
+		Tenants: func(ctx context.Context) ([]tenant.Tenant, error) { return tenant.List(ctx, e.pool, "stego") },
 		Lease:   leaseOf,
 	}
 	rec := newRecorder(t)
@@ -703,7 +704,7 @@ func stageReply(t *testing.T, e *env, tenantID, payload string) uuid.UUID {
 func stageReplyAs(t *testing.T, e *env, tenantID, payload string, caller authz.Principal) uuid.UUID {
 	t.Helper()
 	var target tenant.Tenant
-	tenants, err := tenant.List(e.ctx, e.pool, "public")
+	tenants, err := tenant.List(e.ctx, e.pool, "stego")
 	must(t, err)
 	for _, tn := range tenants {
 		if tn.ID() == tenantID {
@@ -853,12 +854,12 @@ func (e *env) tenants(t *testing.T, n int) (string, []string) {
 	ids := make([]string, n)
 	for i := range ids {
 		ids[i] = prefix + "t" + string(rune('1'+i))
-		e.exec(`INSERT INTO stego_tenants (tenant_id) VALUES ($1)`, ids[i])
+		e.exec(`INSERT INTO stego.stego_tenants (tenant_id) VALUES ($1)`, ids[i])
 		e.exec(`INSERT INTO orders (tenant_id, id, status, synced) VALUES ($1, $2, 'new', false)`, ids[i], order)
 	}
 	t.Cleanup(func() {
-		e.exec(`UPDATE stego_tenants SET retired_at = now() WHERE starts_with(tenant_id, $1)`, prefix)
-		e.exec(`UPDATE leases SET holder = '', expires_at = '-infinity' WHERE name = $1`, service.WorkerLeasePrefix+worker)
+		e.exec(`UPDATE stego.stego_tenants SET retired_at = now() WHERE starts_with(tenant_id, $1)`, prefix)
+		e.exec(`UPDATE stego.leases SET holder = '', expires_at = '-infinity' WHERE name = $1`, service.WorkerLeasePrefix+worker)
 		setBody(prefix, nil)
 	})
 	return prefix, ids
@@ -1081,7 +1082,7 @@ func checkTenantTx(t *testing.T, pool string, i int, tx *tracedTx, ids []string)
 }
 
 // fenceStatement is the statement of lease.Held.Fence, which locks the lease row in the transaction of a run.
-const fenceStatement = "SELECT token, holder FROM public.leases WHERE name=$1 FOR SHARE"
+const fenceStatement = "SELECT token, holder FROM stego.leases WHERE name=$1 FOR SHARE"
 
 // fences tells whether a statement of tx is the lease fence.
 func (tx *tracedTx) fences() bool {
@@ -1117,7 +1118,7 @@ func allowedOutside(text string) bool {
 		return true
 	case strings.HasPrefix(lower, "select") && strings.Contains(lower, "stego_tenants") && !strings.Contains(lower, "orders"):
 		return true
-	case strings.Contains(lower, "public.leases") && !strings.Contains(lower, "orders"):
+	case strings.Contains(lower, "stego.leases") && !strings.Contains(lower, "orders"):
 		return true
 	}
 	return false
@@ -1310,7 +1311,7 @@ func TestWorker(t *testing.T) {
 		due, renew := ticks1.nextDue(), leases.Now().Add(leaseRenew)
 		first(clockWait{ticks1, due})
 		var holder string
-		must(t, e.admin.QueryRow(`SELECT holder FROM leases WHERE name = $1`, service.WorkerLeasePrefix+worker).Scan(&holder))
+		must(t, e.admin.QueryRow(`SELECT holder FROM stego.leases WHERE name = $1`, service.WorkerLeasePrefix+worker).Scan(&holder))
 		if holder != "h1" {
 			t.Fatalf("the lease stego.worker.%s is held by %q while h1 waits for a tick, want h1", worker, holder)
 		}
@@ -1335,13 +1336,13 @@ func TestWorker(t *testing.T) {
 		// h2 takes the row: when the lease clock moves, the renew of h1 fails, so h1 stops ticking and waits to take
 		// the lease again, and h2 takes the lease at its retry and waits for the next due time.
 		e.reset(prefix)
-		e.exec(`UPDATE leases SET holder = 'h2', token = token + 1, expires_at = now() + interval '1 hour' WHERE name = $1`, service.WorkerLeasePrefix+worker)
+		e.exec(`UPDATE stego.leases SET holder = 'h2', token = token + 1, expires_at = now() + interval '1 hour' WHERE name = $1`, service.WorkerLeasePrefix+worker)
 		first(clockWait{leases, renew})
 		leases.advance(leaseRenew)
 		next := due.Add(interval)
 		first(clockWait{ticks1, ticks1.Now().Add(leaseRetry)})
 		first(clockWait{ticks2, next})
-		must(t, e.admin.QueryRow(`SELECT holder FROM leases WHERE name = $1`, service.WorkerLeasePrefix+worker).Scan(&holder))
+		must(t, e.admin.QueryRow(`SELECT holder FROM stego.leases WHERE name = $1`, service.WorkerLeasePrefix+worker).Scan(&holder))
 		if holder != "h2" {
 			t.Fatalf("the lease stego.worker.%s is held by %q after the renew of h1 failed, want h2", worker, holder)
 		}

@@ -276,7 +276,9 @@ func start(t *testing.T) *shop {
 		}
 	}
 	t.Cleanup(func() {
-		_, _ = root.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)")
+		if _, err := root.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", database, err)
+		}
 		for _, role := range roles {
 			_, _ = root.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+role)
 		}
@@ -304,7 +306,7 @@ func start(t *testing.T) *shop {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statements := []string{queueDDL, "CREATE SCHEMA authz", "GRANT USAGE ON SCHEMA authz TO " + strings.Join(roles[:], ", "),
+	statements := []string{queueDDL, "CREATE SCHEMA stego", "CREATE SCHEMA authz", "GRANT USAGE ON SCHEMA authz TO " + strings.Join(roles[:], ", "),
 		authzDDL, auditDDL, tablesSQL}
 	for _, table := range []string{"orders", "charges"} {
 		statements = append(statements,
@@ -320,7 +322,7 @@ func start(t *testing.T) *shop {
 		}
 	}
 	for more := true; more; {
-		if err := admin.QueryRowContext(ctx, "SELECT bool_or(step_left) FROM "+audit.MaintainFunction+"()").Scan(&more); err != nil {
+		if err := admin.QueryRowContext(ctx, "SELECT bool_or(step_left) FROM "+audit.RecordSchema+"."+audit.MaintainFunction+"()").Scan(&more); err != nil {
 			t.Fatalf("audit_maintain: %v", err)
 		}
 	}
@@ -783,7 +785,7 @@ func TestService(t *testing.T) {
 			return s.codes[len(s.codes)-1]
 		}
 		var auditBefore int
-		if err := s.admin.QueryRow("SELECT count(*) FROM audit_event").Scan(&auditBefore); err != nil {
+		if err := s.admin.QueryRow("SELECT count(*) FROM stego.audit_event").Scan(&auditBefore); err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
@@ -813,12 +815,12 @@ func TestService(t *testing.T) {
 		// The read audit rows stay as the reads were: no row takes the code of the outcome, and none holds the
 		// private text (ST-SUP-Q95, option (a)).
 		var rows int
-		if err := s.admin.QueryRow(`SELECT count(*) FROM audit_event WHERE error_code IN ('internal', 'order.unknown')
+		if err := s.admin.QueryRow(`SELECT count(*) FROM stego.audit_event WHERE error_code IN ('internal', 'order.unknown')
  OR to_jsonb(audit_event)::text LIKE '%a@example.com%' OR to_jsonb(audit_event)::text LIKE '%select 1%'`).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		var auditAfter int
-		if err := s.admin.QueryRow("SELECT count(*) FROM audit_event").Scan(&auditAfter); err != nil {
+		if err := s.admin.QueryRow("SELECT count(*) FROM stego.audit_event").Scan(&auditAfter); err != nil {
 			t.Fatal(err)
 		}
 		if rows != 0 || auditAfter != auditBefore {
@@ -976,7 +978,7 @@ func TestService(t *testing.T) {
 		var audits, entries int
 		count := func() (int, int) {
 			var a, e int
-			if err := s.admin.QueryRow("SELECT count(*) FROM audit_event WHERE action = 'read' AND operation = 'list-charges'").Scan(&a); err != nil {
+			if err := s.admin.QueryRow("SELECT count(*) FROM stego.audit_event WHERE action = 'read' AND operation = 'list-charges'").Scan(&a); err != nil {
 				t.Fatal(err)
 			}
 			if err := s.admin.QueryRow("SELECT count(*) FROM stego_outbox.messages WHERE kind = 'audit_event'").Scan(&e); err != nil {
@@ -994,7 +996,7 @@ func TestService(t *testing.T) {
 			t.Fatalf("the read of two Charges wrote %d read audit rows and %d sink entries, want two of each", a-audits, e-entries)
 		}
 		var rows int
-		if err := s.admin.QueryRow("SELECT count(*) FROM audit_event WHERE operation = 'list-charges' AND resource_id IN ($1, $2) AND before::text NOT LIKE '%4242%' AND after::text NOT LIKE '%4242%' AND after::text NOT LIKE '%1881%'", c1, c2).Scan(&rows); err != nil {
+		if err := s.admin.QueryRow("SELECT count(*) FROM stego.audit_event WHERE operation = 'list-charges' AND resource_id IN ($1, $2) AND before::text NOT LIKE '%4242%' AND after::text NOT LIKE '%4242%' AND after::text NOT LIKE '%1881%'", c1, c2).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		if rows != 2 {
@@ -1002,7 +1004,7 @@ func TestService(t *testing.T) {
 		}
 		for _, table := range changed(before, s.snapshot(t)) {
 			// The audit rows are the partitions of audit_event and the head of each tenant's hash chain.
-			if !strings.HasPrefix(table, `"public"."audit_`) && table != `"stego_outbox"."messages"` {
+			if !strings.HasPrefix(table, `"stego"."audit_`) && table != `"stego_outbox"."messages"` {
 				t.Errorf("the read of personal data changed %s, want only the audit rows and their sink entries", table)
 			}
 		}
