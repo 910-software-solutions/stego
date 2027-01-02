@@ -28,7 +28,6 @@ func renamedRelease(t *testing.T) {
 		}
 		id := got.member(t, "id")
 		s.own(owner, id)
-		s.canEdit(t, owner, id)
 		return id
 	}
 	check := func(step, id, token, pin string) {

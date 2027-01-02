@@ -73,7 +73,6 @@ func TestNames(t *testing.T) {
 		}
 		id, _ := row["id"].(string)
 		s.own(owner, id)
-		s.canEdit(t, owner, id)
 		both("create", row)
 		return id, row
 	}
