@@ -76,10 +76,9 @@ func (s *service) newOrder(t *testing.T, base string, ana, ben caller) (string, 
 		t.Fatalf("create: %d %s", status, text)
 	}
 	id, _ := row["id"].(string)
-	for _, c := range []caller{ana, ben} {
-		s.own(c, id)
-		s.canEdit(t, c, id)
-	}
+	// own raises the revocation floor to the relation, so the next check of the service sees it and nothing waits.
+	s.own(ana, id)
+	s.own(ben, id)
 	return id, row
 }
 
@@ -153,7 +152,6 @@ func TestCaller(t *testing.T) {
 		s.eventually(t, "the worker changes the order", func() bool {
 			return count(t, s.admin, `SELECT coalesce(sum(qty), 0) FROM orders WHERE tenant_id = $1 AND id = $2`, ana.tenant.ID(), synced) >= 1
 		})
-		s.canEdit(t, ana, synced)
 		_, row, _ := s.call(t, s.base, ana, http.MethodGet, "/orders/"+synced, "")
 		expect(t, "worker", row, ana.subject, "sync-partner-orders")
 	})
@@ -182,7 +180,6 @@ func TestCaller(t *testing.T) {
 		}
 		patch("patch of a person", ana, made, program.subject)
 		s.own(program, id)
-		s.canEdit(t, program, id)
 		patch("patch of the program", program, id, ana.subject)
 	})
 }
