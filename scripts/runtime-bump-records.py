@@ -12,6 +12,10 @@ A change that lands before the bump cannot know its version, so its row names "t
 column. The bump gives each such row the new versions and puts it after the new runtime row, in the order of the file.
 It writes nothing while a page of docs/ still says "the next stego release" in its text, or that a version follows in
 the bump: a reader of the release cannot tell which version that is.
+
+Each row of the table of versions has an Action, which is "None." when a reader has nothing to do. The bump writes
+"None.", because a change of a test needs no action; whoever bumps for another change writes what to do. It writes
+nothing while a row has no Action.
 """
 
 import os
@@ -48,6 +52,24 @@ def unnamed(path, text):
     return ["%s:%d" % (path, text.count("\n", 0, found.start()) + 1) for found in UNNAMED.finditer(text)]
 
 
+TABLE = "| rest-crud |"
+# A | in a span of code, or after a backslash, is text and not the end of a cell.
+CELL_TEXT = re.compile(r"`[^`]*`|\\.")
+
+
+def without_action(path, text):
+    """Give path:line of each row of the table of versions whose fifth cell, the Action, is missing or empty."""
+    lines = text.split("\n")
+    at = next((i for i, line in enumerate(lines) if line.startswith(TABLE)), len(lines))
+    places = []
+    while at < len(lines) and lines[at].startswith("|"):
+        cells = CELL_TEXT.sub("x", lines[at]).split("|")[1:-1]
+        if len(cells) != 5 or not cells[4].strip():
+            places.append("%s:%d" % (path, at + 1))
+        at += 1
+    return places
+
+
 def upgrade_rows(text, old_rest, old_version, new_rest, new_browser, new_version, new_sum, note):
     """Give the text of docs/upgrade.md with the runtime row of new_rest after the last row of old_rest, and after it
     each row of the next stego release, with the new versions.
@@ -69,7 +91,7 @@ def upgrade_rows(text, old_rest, old_version, new_rest, new_browser, new_version
     row = (
         "| {new_rest} | {new_browser} | {new_browser} | Runtime {new_version}. It holds each change of {old_rest} too. "
         "The archetypes pin `github.com/910-software-solutions/stego/registry/runtime` {new_version} at {new_sum}. "
-        "Runtime {new_version} is {old_version} with {note}; no package of the runtime changes. |").format(
+        "Runtime {new_version} is {old_version} with {note}; no package of the runtime changes. | None. |").format(
             new_rest=new_rest, new_browser=new_browser, new_version=new_version, old_rest=old_rest,
             new_sum=new_sum, old_version=old_version, note=note)
     versions = "| %s | %s | %s |" % (new_rest, new_browser, new_browser)
@@ -102,6 +124,9 @@ def main(environ):
     if left:
         return ("runtime-bump: name the version in place of \"%s\" or of a version that follows in the bump: %s"
                 % (NEXT, ", ".join(left)))
+    places = without_action(upgrade_path, upgrade)
+    if places:
+        return "runtime-bump: write what to do, or None., in the Action of %s" % ", ".join(places)
     with open(identity_path, "w", encoding="utf-8") as output:
         output.write(identity)
     with open(upgrade_path, "w", encoding="utf-8") as output:
