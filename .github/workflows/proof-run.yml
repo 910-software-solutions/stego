@@ -1,6 +1,6 @@
 name: Proof run
 
-# Attest a proof run (ST-ASR-UC01). The tests jobs run the Go and Python suites at the commit in eighteen parts at once,
+# Attest a proof run (ST-ASR-UC01). The tests jobs run the Go and Python suites at the commit in nineteen parts at once,
 # and in the suites job assure record writes an outcome for every automated test record in the spec at that commit.
 # The attest job runs no code of the repository: it names the commit as the subject, and GitHub's attestation action
 # signs the proof run with this workflow's keyless identity, the trusted signer of a proof run, and keeps it. Only
@@ -45,7 +45,7 @@ env:
   LATHE_REF: c9a591d85abc350f0d9854f6e7af11e4a1b5f777
 
 jobs:
-  # The Go and Python suites run in eighteen parts at once, each on a runner of its own, so the proof run takes about
+  # The Go and Python suites run in nineteen parts at once, each on a runner of its own, so the proof run takes about
   # as long as its slowest part, not the sum of all. A part holds a fixed set of Go packages. The three longest
   # packages are each in parts by the names of their top-level tests, so each part stays well under the 20 minutes of
   # a package on a slow runner (main a5343e3eb and f4bc3326b failed at 20 minutes with the packages in one part each):
@@ -65,10 +65,11 @@ jobs:
   #   1002 and 1021 seconds;
   # - internal/assure: assure-local-a and assure-local-b run the tests that match ASSURE_LOCAL_A_TESTS and
   #   ASSURE_LOCAL_B_TESTS, and assure every other one, with cmd/assure and the Python suites.
-  # runtime and runtime-command are the runtime library, registry/runtime, a module of its own that go test ./... at the
-  # root does not reach. runtime-command is its package command, which took 767 to 988 seconds beside the others, and
-  # runtime is every other package from go list at the commit, so a new package always runs. Together, they took 1308
-  # of the step's 1500 seconds (run 53231977091).
+  # runtime-command, runtime-service and runtime are the runtime library, registry/runtime, a module of its own that go
+  # test ./... at the root does not reach. runtime-command is its package command, which took 767 to 988 seconds beside
+  # the others, runtime-service is its packages service and manifest, the longest after it, and runtime is every other
+  # package from go list at the commit, so a new package always runs. In one part, they took 1308 of the step's 1500
+  # seconds (run 53231977091), and without command still 1159 (run 53237732176).
   # compiler-builds runs no Go suite: it runs only ST-DIS-INV09-T (scripts/test_compiler_artifact.py IsolatedBuilds),
   # which builds the compiler twice with the pinned Go SDK and takes minutes, more than the assure part's Python step
   # holds. The test skips unless STEGO_RUN_COMPILER_BUILDS=1, which only this part (and the compiler-builds job of
@@ -94,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [stego-build, stego-scaffold, stego-fill, stego-records, stego, compiler-wiring, compiler-moves, compiler-guests, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure, runtime-command, runtime, compiler-builds]
+        part: [stego-build, stego-scaffold, stego-fill, stego-records, stego, compiler-wiring, compiler-moves, compiler-guests, compiler-runtime, compiler, generators, rest, assure-local-a, assure-local-b, assure, runtime-command, runtime-service, runtime, compiler-builds]
     services:
       postgres:
         # postgres:18.6-alpine from mirror.gcr.io, Docker Hub's image by the same digest (see the step that takes
@@ -313,13 +314,15 @@ jobs:
                 go test -C "$module" -json "${race[@]}" -vet=off -mod=readonly -list '.*' ./... >> "$RUNNER_TEMP/part/list-$PART.json" || true
               done
               exit 0 ;;
-            runtime-command)
-              go list -C registry/runtime -mod=readonly ./command > "$list"
+            runtime-command | runtime-service)
+              packages="./command"
+              if [ "$PART" = runtime-service ]; then packages="./manifest ./service"; fi
+              go list -C registry/runtime -mod=readonly $packages > "$list"
               go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m $(cat "$list") > "$out" || true
               exit 0 ;;
             runtime)
               go list -C registry/runtime -mod=readonly ./... > "$RUNNER_TEMP/part/packages-runtime-module.txt"
-              grep -v -x -F -e github.com/910-software-solutions/stego/registry/runtime/command \
+              grep -v -x -F $(printf -- '-e github.com/910-software-solutions/stego/registry/runtime/%s ' command manifest service) \
                 "$RUNNER_TEMP/part/packages-runtime-module.txt" > "$list"
               go test -C registry/runtime -json -race -count=1 -mod=readonly -timeout=20m $(cat "$list") > "$out" || true
               exit 0 ;;
@@ -392,7 +395,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # The suites job records the proof run from the eighteen parts. It runs no code of the change: it builds assure record
+  # The suites job records the proof run from the nineteen parts. It runs no code of the change: it builds assure record
   # from the first parent of the run's commit (on a pull request, the base of the merge commit; on a push, the commit
   # before the one pushed), with a Go setup that restores no cache, and
   # runs it in a checkout of the commit on the outputs of the parts, the root module's parts first, then Assuring's
@@ -447,7 +450,7 @@ jobs:
           pattern: tests-*
           path: ${{ runner.temp }}/parts
       # A part that is missing, cut short or not whole fails the job, so nothing is attested: the folders must be
-      # exactly those of the eighteen parts; each file must be there; each line of a go test output, of a test list and
+      # exactly those of the nineteen parts; each file must be there; each line of a go test output, of a test list and
       # the Python output must be JSON; each package of the root module and of registry/runtime must be in a part; each package that a part
       # lists must have its result (pass, fail or skip) in that part's output; no top-level test of a package may
       # run in two parts; and for each package that runs in parts (cmd/stego, internal/compiler, and the modules
@@ -469,7 +472,7 @@ jobs:
             echo "::error::$1 (listed above). Nothing is attested."
             exit 1
           }
-          all_parts="stego-build stego-scaffold stego-fill stego-records stego compiler-wiring compiler-moves compiler-guests compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime-command runtime"
+          all_parts="stego-build stego-scaffold stego-fill stego-records stego compiler-wiring compiler-moves compiler-guests compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime-command runtime-service runtime"
           root_parts="stego-build stego-scaffold stego-fill stego-records stego compiler-wiring compiler-moves compiler-guests compiler-runtime compiler generators rest"
           expected="$(for part in $all_parts compiler-builds; do echo "tests-$part"; done | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
           found="$(cd "$parts" && ls -A | LC_ALL=C sort | tr '\n' ' ')"
@@ -504,7 +507,7 @@ jobs:
           if [ -n "$unplaced" ]; then
             refuse "No part ran some packages of the root module" "$unplaced"
           fi
-          unplaced="$(LC_ALL=C sort -u "$parts/tests-runtime/packages-runtime-module.txt" | LC_ALL=C comm -23 - <(LC_ALL=C sort -u "$parts/tests-runtime-command/packages-runtime-command.txt" "$parts/tests-runtime/packages-runtime.txt"))"
+          unplaced="$(LC_ALL=C sort -u "$parts/tests-runtime/packages-runtime-module.txt" | LC_ALL=C comm -23 - <(LC_ALL=C sort -u "$parts/tests-runtime-command/packages-runtime-command.txt" "$parts/tests-runtime-service/packages-runtime-service.txt" "$parts/tests-runtime/packages-runtime.txt"))"
           if [ -n "$unplaced" ]; then
             refuse "No part ran some packages of the module registry/runtime" "$unplaced"
           fi
@@ -536,7 +539,7 @@ jobs:
               refuse "The parts $split_parts ran top-level tests that go test -list does not give" "$unlisted"
             fi
           done
-          for part in rest generators compiler-wiring compiler-moves compiler-guests compiler-runtime compiler stego-build stego-scaffold stego-fill stego-records stego assure-local-a assure-local-b assure runtime-command runtime; do
+          for part in rest generators compiler-wiring compiler-moves compiler-guests compiler-runtime compiler stego-build stego-scaffold stego-fill stego-records stego assure-local-a assure-local-b assure runtime-command runtime-service runtime; do
             cat "$parts/tests-$part/go-test-$part.json"
           done > "$RUNNER_TEMP/go-test.json"
       - name: Record the proof run
@@ -574,7 +577,7 @@ jobs:
           printf 'part\tpackage\ttest\tresult\tseconds\n' > "$times"
           summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
           echo "## Times of the parts" >> "$summary"
-          for part in stego-build stego-scaffold stego-fill stego-records stego compiler-wiring compiler-moves compiler-guests compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime-command runtime; do
+          for part in stego-build stego-scaffold stego-fill stego-records stego compiler-wiring compiler-moves compiler-guests compiler-runtime compiler generators rest assure-local-a assure-local-b assure runtime-command runtime-service runtime; do
             file="$parts/tests-$part/go-test-$part.json"
             jq -r --arg part "$part" 'select((.Action == "pass" or .Action == "fail" or .Action == "skip") and (.Test == null or (.Test | contains("/") | not))) | [$part, .Package, (.Test // "(package)"), .Action, (.Elapsed // 0)] | @tsv' \
               "$file" >> "$times"

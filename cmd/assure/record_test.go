@@ -666,7 +666,7 @@ var partPackages = map[string]string{"rest": "root/a", "generators": "root/b", "
 	"stego-scaffold": "root/stego", "stego-fill": "root/stego", "stego-records": "root/stego", "stego": "root/stego",
 	"compiler-wiring": "root/compiler", "compiler-moves": "root/compiler", "compiler-guests": "root/compiler", "compiler-runtime": "root/compiler", "compiler": "root/compiler",
 	"assure-local-a": "assure", "assure-local-b": "assure", "assure": "assure",
-	"runtime-command": "runtime/command", "runtime": "runtime/a"}
+	"runtime-command": "runtime/command", "runtime-service": "runtime/service", "runtime": "runtime/a"}
 
 // pythonParts are the parts of the tests jobs that run no Go suite: compiler-builds runs only ST-DIS-INV09-T, a
 // Python test of minutes, and writes its Python output, which the suites job joins with the assure part's.
@@ -695,7 +695,7 @@ func listOutput(pkg, line string) string {
 func partFiles() map[string]string {
 	files := map[string]string{
 		"tests-rest/packages-root.txt":                            "example.test/root/a\nexample.test/root/b\nexample.test/root/compiler\nexample.test/root/stego\n",
-		"tests-runtime/packages-runtime-module.txt":               "example.test/runtime/a\nexample.test/runtime/command\n",
+		"tests-runtime/packages-runtime-module.txt":               "example.test/runtime/a\nexample.test/runtime/command\nexample.test/runtime/service\n",
 		"tests-assure/python-tests.json":                          `{"format": 1, "tests": [{"test": "t.T.test_x", "name": "test_x", "result": "passed"}]}` + "\n",
 		"tests-compiler-builds/python-tests-compiler-builds.json": `{"format": 1, "tests": [{"test": "t.B.test_b", "name": "test_b", "result": "passed"}]}` + "\n",
 	}
