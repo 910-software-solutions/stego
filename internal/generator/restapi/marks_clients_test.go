@@ -51,9 +51,9 @@ func TestMarkClients(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := func(t *testing.T, g gen.Generator, namespace string) map[string]string {
+	client := func(t *testing.T, g gen.Generator, namespace string) (map[string]string, *gen.Wiring) {
 		t.Helper()
-		files, _, err := g.Generate(gen.Context{ModuleName: ctx.ModuleName, OutDirName: "out", OutputNamespace: namespace, ServiceName: "crud",
+		files, wiring, err := g.Generate(gen.Context{ModuleName: ctx.ModuleName, OutDirName: "out", OutputNamespace: namespace, ServiceName: "crud",
 			ComponentConfig: map[string]any{}, ServiceOpenAPI: document, Entities: ctx.Entities, Collections: ctx.Collections})
 		if err != nil {
 			t.Fatal(err)
@@ -62,10 +62,11 @@ func TestMarkClients(t *testing.T) {
 		for _, f := range files {
 			out[f.Path] = string(f.Bytes())
 		}
-		return out
+		return out, wiring
 	}
 	t.Run("ST-SUP-RC20-OC75-T49 The browser client has the requests of the marks, each with the version of the row, and the values of a restore", func(t *testing.T) {
-		types := client(t, new(typescriptsdk.Generator), "ts")["ts/index.d.ts"]
+		files, _ := client(t, new(typescriptsdk.Generator), "ts")
+		types := files["ts/index.d.ts"]
 		for _, want := range []string{
 			`"SpaceNodesRestoreRequest": ({ "kind"?: (("Node")) & (string); "number"?: ((string) | null); "rows"?: (Array<({ "id": (string); "number"?: ((string) | null); })>); });`,
 			`"trashSpaceNodes"(input: { `, `"archiveSpaceNodes"(input: { `, `"unarchiveSpaceNodes"(input: { `, `"listTrashSpaceNodes"(input: { `, `"listArchiveSpaceNodes"(input: { `,
@@ -84,11 +85,15 @@ func TestMarkClients(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC20-OC75-T50 The Go client has the requests of the marks, and a restore gives no value, a null and a value apart", func(t *testing.T) {
-		files := crudFiles(t, ctx)
-		for name, text := range client(t, new(gosdk.Generator), "sdk") {
-			files[name] = []byte(text)
+		p := newCrudProject(t, ctx, crudFiles(t, ctx))
+		sdk, wiring := client(t, new(gosdk.Generator), "sdk")
+		for name, text := range sdk {
+			p.write("out/"+name, []byte(text))
 		}
-		p := newCrudProject(t, ctx, files)
+		// The versions that stego apply writes into go.mod, so go mod tidy selects no other one.
+		for module, version := range wiring.GoModRequires {
+			p.mustGo("mod", "edit", "-require="+module+"@"+version)
+		}
 		p.write("check/crud_test.go", []byte(markClientUse))
 		p.tidy()
 		if output, err := p.goCommand(nil, "test", "-count=1", "-run", "^TestRestoreBody$", "-v", "./check"); err != nil || !strings.Contains(output, "--- PASS: TestRestoreBody") {
@@ -96,7 +101,8 @@ func TestMarkClients(t *testing.T) {
 		}
 	})
 	t.Run("ST-SUP-RC20-OC75-T51 The CLI has a command for each request of the marks, which names the version of the row", func(t *testing.T) {
-		commands := client(t, new(cliapplication.Generator), "cli")["cli/app/commands.go"]
+		files, _ := client(t, new(cliapplication.Generator), "cli")
+		commands := files["cli/app/commands.go"]
 		path := `Path: "/api/v1/spaces/{space_id}/nodes`
 		for _, op := range []string{"trash", "restore", "archive", "unarchive"} {
 			// The row is read at another path, and a row in the trash at none, so the command takes --if-version.
