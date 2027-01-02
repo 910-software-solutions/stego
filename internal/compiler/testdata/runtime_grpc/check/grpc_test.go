@@ -236,7 +236,11 @@ func start(t *testing.T) *service {
 	_, _ = rand.Read(suffix)
 	name := "grpc_" + hex.EncodeToString(suffix)
 	execAll(t, root, "CREATE DATABASE "+name)
-	t.Cleanup(func() { _, _ = root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+	t.Cleanup(func() {
+		if _, err := root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", name, err)
+		}
+	})
 	u := *server
 	u.Path = "/" + name
 	s.admin, err = sql.Open("pgx", u.String())

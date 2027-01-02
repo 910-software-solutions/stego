@@ -239,7 +239,11 @@ func newDatabase(t *testing.T, root *sql.DB, server *url.URL) (*sql.DB, *url.URL
 	_, _ = rand.Read(suffix)
 	name := "wiring_" + hex.EncodeToString(suffix)
 	execAll(t, root, "CREATE DATABASE "+name)
-	t.Cleanup(func() { _, _ = root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+	t.Cleanup(func() {
+		if _, err := root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", name, err)
+		}
+	})
 	u := *server
 	u.Path = "/" + name
 	admin, err := sql.Open("pgx", u.String())

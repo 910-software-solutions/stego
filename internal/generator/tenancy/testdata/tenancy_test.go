@@ -488,7 +488,9 @@ func TestOpenSessions(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_, _ = server.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
+			if _, err := server.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+				t.Errorf("drop the database %s: %v", name, err)
+			}
 			for _, role := range []string{foreign, tenancy.RuntimeRole, tenancy.WorkerRole, tenancy.RelayRole, tenancy.PurgeRole, tenancy.OutboxRelayRole, tenancy.OwnerRole} {
 				_, _ = server.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize())
 			}
@@ -645,7 +647,9 @@ func TestRelayRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_, _ = server.ExecContext(context.Background(), "DROP DATABASE "+pgx.Identifier{nameB}.Sanitize()+" WITH (FORCE)")
+			if _, err := server.ExecContext(context.Background(), "DROP DATABASE "+pgx.Identifier{nameB}.Sanitize()+" WITH (FORCE)"); err != nil {
+				t.Errorf("drop the database %s: %v", nameB, err)
+			}
 		})
 		hc := cfg.Copy()
 		hc.User, hc.Password, hc.Database = a.owner, password, nameB
@@ -796,7 +800,9 @@ func TestForeignRoles(t *testing.T) {
 		other := "tenancy_other_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 		exec("CREATE DATABASE " + other)
 		t.Cleanup(func() {
-			_, _ = server.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+other+" WITH (FORCE)")
+			if _, err := server.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+other+" WITH (FORCE)"); err != nil {
+				t.Errorf("drop the database %s: %v", other, err)
+			}
 		})
 		foreign := "foreign_group_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 		exec("CREATE ROLE " + foreign + " NOLOGIN")
@@ -1035,7 +1041,9 @@ func TestRoleAutocommit(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			_, _ = server.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
+			if _, err := server.ExecContext(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+				t.Errorf("drop the database %s: %v", name, err)
+			}
 			for _, role := range []string{tenancy.RuntimeRole, tenancy.WorkerRole, tenancy.RelayRole, tenancy.PurgeRole, tenancy.OutboxRelayRole, tenancy.OwnerRole} {
 				_, _ = server.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+pgx.Identifier{role}.Sanitize())
 			}

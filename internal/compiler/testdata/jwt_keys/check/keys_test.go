@@ -151,7 +151,11 @@ func start(t *testing.T, binary string, extra ...string) *service {
 	_, _ = rand.Read(suffix)
 	name := "keys_" + hex.EncodeToString(suffix)
 	execAll(t, root, "CREATE DATABASE "+name)
-	t.Cleanup(func() { _, _ = root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+	t.Cleanup(func() {
+		if _, err := root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", name, err)
+		}
+	})
 	server, err := url.Parse(dsn)
 	must(t, err)
 	server.Path = "/" + name

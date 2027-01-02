@@ -141,7 +141,9 @@ func startWith(t *testing.T, endpoint string) *service {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
+		if _, err := root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", name, err)
+		}
 		for _, role := range roles {
 			_, _ = root.Exec("DROP ROLE IF EXISTS " + quote(role))
 		}

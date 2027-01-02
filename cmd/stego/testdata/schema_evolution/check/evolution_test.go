@@ -227,7 +227,11 @@ func emptyOn(t *testing.T, spicedb spiceDBVariables) *database {
 	name := "td04_" + hex.EncodeToString(suffix)
 	_, err = root.Exec("CREATE DATABASE " + name)
 	must(t, err)
-	t.Cleanup(func() { _, _ = root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)") })
+	t.Cleanup(func() {
+		if _, err := root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", name, err)
+		}
+	})
 	u := *server
 	u.Path = "/" + name
 	d := &database{t: t}

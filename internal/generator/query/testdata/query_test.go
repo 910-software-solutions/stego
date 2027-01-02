@@ -276,7 +276,9 @@ func start(t *testing.T) *shop {
 		}
 	}
 	t.Cleanup(func() {
-		_, _ = root.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)")
+		if _, err := root.ExecContext(context.Background(), "DROP DATABASE IF EXISTS "+database+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop the database %s: %v", database, err)
+		}
 		for _, role := range roles {
 			_, _ = root.ExecContext(context.Background(), "DROP ROLE IF EXISTS "+role)
 		}
