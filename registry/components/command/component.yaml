@@ -92,7 +92,9 @@ name: command
 # v0.271.0.
 # Version 1.43.0 gives a field with value_from last_caller_id the caller of each write, also of a change to the trash or
 # the archive (ST-SUP-RP10-LC70). It needs runtime v0.272.0.
-version: 1.43.0
+# Version 1.44.0 ends the shares of a row with the function of the schema stego (ST-SUP-RP14-LC29). It needs runtime
+# v0.273.0.
+version: 1.44.0
 stage: ga
 output_namespace: commands
 

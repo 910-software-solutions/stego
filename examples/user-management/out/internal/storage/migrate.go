@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	stegopgadapter "github.com/910-software-solutions/stego/registry/runtime/pgconn/pgadapter"
 	runtimetenant "github.com/910-software-solutions/stego/registry/runtime/tenant"
 	stegotenancy "github.com/example/service/out/internal/tenancy"
 )
@@ -204,10 +205,10 @@ func RegisterSealStep(name, body, change string) {
 			return err
 		}
 		var leases bool
-		if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass('public.leases') IS NOT NULL").Scan(&leases); err != nil || !leases {
+		if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.to_regclass('stego.leases') IS NOT NULL").Scan(&leases); err != nil || !leases {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO public.leases (name) VALUES ($1) ON CONFLICT (name) DO NOTHING", "stego.backfill."+change)
+		_, err := tx.ExecContext(ctx, "INSERT INTO stego.leases (name) VALUES ($1) ON CONFLICT (name) DO NOTHING", "stego.backfill."+change)
 		return err
 	}})
 }
@@ -249,7 +250,8 @@ func applySealCheckpoints(ctx context.Context, tx *sql.Tx) error {
 // RegisterEarlierDigests adds digests to the earlier digests of the registered
 // migration name, which the ledger accepts as well as the digest of its body:
 // the digests of the bodies that earlier versions of the adapter wrote for it,
-// with the text of the seal checkpoints in them (ST-SUP-RC01-OC51).
+// with the text of the seal checkpoints in them (ST-SUP-RC01-OC51), or with a
+// shared table of the runtime in the schema public.
 func RegisterEarlierDigests(name string, digests ...string) {
 	for i := range migrations {
 		if migrations[i].Name == name {
@@ -989,17 +991,19 @@ func arrayLiteral(names []string) string {
 // version, as orderedMigrations sorts the names, whatever the collation of
 // the database. It fails closed when the ledger is missing or unreadable.
 // A ledger that has no column compatible_with yet, which a release before
-// it wrote, holds rows with no set (ST-SUP-RC01-OC29).
+// it wrote, holds rows with no set (ST-SUP-RC01-OC29). The row of the
+// runtime library that keeps each release before the schema stego away is
+// no migration, so it is left out (ST-SUP-RP14-LC29).
 func appliedMigrations(ctx context.Context, tx *sql.Tx) ([]Migration, error) {
 	var column bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = 'stego_schema.migrations'::pg_catalog.regclass AND attname = 'compatible_with' AND attnum > 0 AND NOT attisdropped)").Scan(&column); err != nil {
 		return nil, ErrMigrationLedger
 	}
-	query := "SELECT version, digest, NULL::pg_catalog.text[] FROM stego_schema.migrations ORDER BY version COLLATE \"C\""
+	query := "SELECT version, digest, NULL::pg_catalog.text[] FROM stego_schema.migrations WHERE version <> $1 ORDER BY version COLLATE \"C\""
 	if column {
-		query = "SELECT version, digest, compatible_with FROM stego_schema.migrations ORDER BY version COLLATE \"C\""
+		query = "SELECT version, digest, compatible_with FROM stego_schema.migrations WHERE version <> $1 ORDER BY version COLLATE \"C\""
 	}
-	rows, err := tx.QueryContext(ctx, query)
+	rows, err := tx.QueryContext(ctx, query, stegopgadapter.RuntimeSchemaRow)
 	if err != nil {
 		return nil, ErrMigrationLedger
 	}

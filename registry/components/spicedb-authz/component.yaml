@@ -27,7 +27,7 @@ name: spicedb-authz
 # Version 1.13.0 holds the two routes of the choice about guests in the operation-to-permission table. It needs runtime
 # v0.272.0.
 # Version 1.14.0 names the schema stego for the tables of the runtime and the schema public for the protected tables
-# (EntitySchema). It needs a runtime version after v0.272.0.
+# (EntitySchema). It needs runtime v0.273.0.
 version: 1.14.0
 stage: ga
 output_namespace: internal/authz
