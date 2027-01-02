@@ -662,7 +662,7 @@ func runPredicateCheck(t *testing.T, commit, about string) error {
 
 // partPackages are the parts of the tests jobs, each with the package it runs in the files of partFiles. The parts
 // of one package run top-level tests of other names.
-var partPackages = map[string]string{"rest": "root/a", "generators": "root/b", "stego-build": "root/stego",
+var partPackages = map[string]string{"rest": "root/a", "rest-long": "root/c", "generators": "root/b", "stego-build": "root/stego",
 	"stego-scaffold": "root/stego", "stego-fill": "root/stego", "stego-records": "root/stego", "stego": "root/stego",
 	"compiler-wiring": "root/compiler", "compiler-moves": "root/compiler", "compiler-guests": "root/compiler", "compiler-runtime": "root/compiler", "compiler": "root/compiler",
 	"assure-local-a": "assure", "assure-local-b": "assure", "assure": "assure",
@@ -694,7 +694,7 @@ func listOutput(pkg, line string) string {
 // part.
 func partFiles() map[string]string {
 	files := map[string]string{
-		"tests-rest/packages-root.txt":                            "example.test/root/a\nexample.test/root/b\nexample.test/root/compiler\nexample.test/root/stego\n",
+		"tests-rest/packages-root.txt":                            "example.test/root/a\nexample.test/root/b\nexample.test/root/c\nexample.test/root/compiler\nexample.test/root/stego\n",
 		"tests-runtime/packages-runtime-module.txt":               "example.test/runtime/a\nexample.test/runtime/command\nexample.test/runtime/service\n",
 		"tests-assure/python-tests.json":                          `{"format": 1, "tests": [{"test": "t.T.test_x", "name": "test_x", "result": "passed"}]}` + "\n",
 		"tests-compiler-builds/python-tests-compiler-builds.json": `{"format": 1, "tests": [{"test": "t.B.test_b", "name": "test_b", "result": "passed"}]}` + "\n",
