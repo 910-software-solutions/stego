@@ -300,7 +300,14 @@ func TestAttempts(t *testing.T) {
 					defer wg.Done()
 					ready.Done()
 					<-start
-					if matched, err := withdraw(get.read, "0000"); matched || !errors.Is(err, errWrongPIN) {
+					matched, err := withdraw(get.read, "0000")
+					// The locked requests hash their PINs one after another, so on a busy machine the last
+					// of them can wait longer than DefaultLockTimeout. Such a call ran no check and answers
+					// a conflict, and a client sends it again. The count of checks below stays exact.
+					for again := 0; again < requests && errors.Is(err, ErrConflict); again++ {
+						matched, err = withdraw(get.read, "0000")
+					}
+					if matched || !errors.Is(err, errWrongPIN) {
 						errs <- fmt.Errorf("matched %v, error %v", matched, err)
 					}
 				}()

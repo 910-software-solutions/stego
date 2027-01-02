@@ -271,7 +271,7 @@ var partsClassifiedFor = map[string]string{
 	// v0.272.0 is v0.271.0 with the permanent IDs of the callers, the choice of a tenant to forbid guests, and processes
 	// that wait at their start. It has no new public package. Parts and WorkerParts have no new field. Guests of Parts has
 	// the new fields Administrator and NotInNewTenants, and the migration job reads Guests.
-	"v0.272.0": "h1:lUfPxVdL8k09bw5eI8RL6Uq5qE5nJQefSBe56Kos6h4=",
+	"v0.272.0": "h1:9DBSwZYWDWBMKUumqZah8014XPCInDhMSZXcysRFt7k=",
 }
 
 // partsNotRead are the fields of service.Parts that the migration job (service.Migrate, runtime library
